@@ -12,11 +12,14 @@ still slower.
 
 Every number in this file was measured on this tree against 31aa3f1
 ("before"), same machine, the two trees back to back and alternating --
-frozen copies of both, `<scratch>/wt/bake-residue/base/` (31aa3f1) and
-`c2/` (this package's code). The probes are in `<scratch>/wt/bake-residue/
-work/`, the real-Blender scripts in its `bl/`, outputs in `out/`, `logs/`
-and `bl/out/`. The machine has four cores and was shared with other
-engineers throughout; the load is quoted with each table.
+frozen copies: `<scratch>/wt/bake-residue/base/` (31aa3f1), `c2/` (commit
+cc1a663, on which the timings and the real-Blender runs were taken) and
+`c3/` (af30c84, the final code: c2 with the kept seam plan stored per
+face, on which the bitwise comparisons and the tests were run again). The
+probes are in `<scratch>/wt/bake-residue/work/`, the real-Blender scripts
+in its `bl/`, outputs in `out/`, `logs/` and `bl/out/`. The machine has
+four cores and was shared with other engineers throughout; the load is
+quoted with each table.
 
 ## CHANGELOG fragment
 
@@ -73,7 +76,7 @@ engineers throughout; the load is quoted with each table.
   with Cast Shadow off, refused.
 - **Worker Processes share the maps instead of copying them**
   (`core/parallel.SharedMaps`, `core/worker`). The parent baked once, but
-  the maps rode inside the scene's pickle: 200 MB for two 2048 cubes,
+  the maps rode inside the scene's pickle: 154 MB for two 2048 cubes,
   written down four pipes and unpickled four times, and each worker then
   built its own pyramids. They are placed in one shared-memory segment
   now, the pyramids with them, and each worker maps it (Python 3.13's
@@ -89,7 +92,7 @@ engineers throughout; the load is quoted with each table.
   baked whenever its lamp moves and a traced shadow is not, so the gap is
   widest where the picture is smallest. In the rendered viewport on the
   CPU device a DRAFT (131x86) after a lamp nudge still costs 0.3 to 0.5 s
-  under Shadow Maps against 0.13 to 0.2 s traced on a 65,000-triangle
+  under Shadow Maps against 0.06 to 0.2 s traced on a 65,000-triangle
   scene, whatever the Map Size: its cube is bound by the triangles (the
   clipper and the per-triangle set-up, a quarter of a second), not by the
   texels this release made cheaper. The refine that follows gained (a
@@ -218,9 +221,9 @@ most of the fill.
   0.27 ms for the same rows in chunks of 4096. Chunks are NOT bitwise the
   whole product: a chunk's trailing row goes through another kernel and
   rounds otherwise (4097 rows in chunks of 4096: the last row differs by
-  1.4e-7 relative). The product is left alone; on a quiet machine it is a
-  fraction of a millisecond, and every bake number in this file carries
-  it on both trees.
+  1.4e-7 relative). The product is left alone. What it costs on a quiet
+  machine was not measured; every bake number in this file carries it,
+  on both trees.
 
 ### 2. A depth plane is linearised in blocks (`core/lights.ShadowMap._linearise`)
 
@@ -242,9 +245,9 @@ point: 360,000 at a 600 map).
 ### 3. The reach pyramid's build (`core/softmap._seam_plan`, `_pool_blocks`, `_height_rows`, `_dilate3`)
 
 *What the user saw.* A lamp WITH a size, dragged: every step is a new map,
-and its first lookup builds the map's reach pyramid again -- 0.15 to 0.2 s
-per 2048 cube on top of the bake (465 ms in line on the loaded machine),
-which the bake-speed numbers never included.
+and its first lookup builds the map's reach pyramid again -- 0.15 to 0.36 s
+per 2048 cube on top of the bake, by the machine's load (465 ms in line at
+a load of 15), which the bake-speed numbers never included.
 
 *What was wrong.* Three things, by the line profile (`work/p9_pyr.py`):
 
@@ -269,10 +272,10 @@ which the bake-speed numbers never included.
   the neighbour of each face, the tile (or box of tiles) under each ring
   tile's image, the divisor -- in `_SEAM_PLANS` (three sizes kept: a
   draft's, a refine's, an F12's; 3.3 MB at 2048, 13 MB at 4096, the
-  indices as int16 with the axes they are constant along collapsed). A
-  build gathers through the plan: one fancy read and one division per
-  direction. The indices and divisors are the very arrays the old
-  statements gave, so the ring is the same floats. (The "separable
+  indices as int16, each face's with the axis it is constant along
+  collapsed). A build gathers through the plan: a fancy read per face and
+  one division per direction. The indices and divisors are the very
+  arrays the old statements gave, so the ring is the same floats. (The "separable
   formulation" the soft-search write-up proposes would cut the geometry to
   about a third; keeping it removes it from every build after the first,
   with no new arithmetic to prove.)
@@ -353,9 +356,10 @@ frame with 2048 point-lamp maps was slower than the same frame traced:
 3.48 s against 1.45 s in the bake-speed table.
 
 *What was wrong.* The parent baked once, but the maps travelled inside
-the scene's pickle: 200 MB for two 2048 cubes (154 MB when some faces are
-blank), written down four pipes and unpickled four times; and every
-worker then built its own reach pyramid for every sized lamp.
+the scene's pickle: 154 MB for the two 2048 cubes of the timing scene
+(seven faces with casters, two blank planes, 3 MB of scene), written down
+four pipes and unpickled four times; and every worker then built its own
+reach pyramid for every sized lamp.
 
 *What it does now.* The depth planes, and the pyramids -- which the parent
 now builds once for the lamps whose lookup reads one
@@ -449,8 +453,13 @@ figure is long -- the three rows of a block were taken one after another):
 | Radius 0.3, after | 4.06 s | 1.70 s | 0.48 s | 1.89 s |
 | Radius 0.3, after, `SHARE_MAPS` off | 4.27 s | 0.93 s | 1.40 s | 1.95 s |
 
-The upload is what the sharing removes (200 MB of maps: 2.5 -> 0.33 s
-here). For sized lamps most of the gain over the fork point is the faster
+The upload is what the sharing removes: 2.5 -> 0.33 s here. What crosses
+(`work/p14_payload.py`): the pickle with the maps inside is 154.3 MB;
+with references it is 3.28 MB, beside a segment of 117 MB (156 MB with
+the two pyramids) that the parent makes and fills in 0.1 to 0.2 s and no
+worker copies. (The second commit's message says 200 MB: that was the
+twelve faces counted whole, blank ones included.) For sized lamps most of
+the gain over the fork point is the faster
 pyramid in every worker (bands 5.28 -> 1.95 s with the sharing off);
 building the two pyramids once in the parent and sharing them is then
 worth another 0.2 s of that frame, no more: four workers built theirs side
@@ -494,79 +503,79 @@ the same code on both trees and moves by tens of percent between runs
 
 <!-- tables -->
 
-**POINT, 512 maps, size 0** (2 runs a tree; load at their ends 5.7 to 8.1; traced at 5.1 to 5.1)
+**POINT, 512 maps, size 0** (2 runs a tree; load at their ends 5.7 to 8.1; traced at 5.1 to 5.6)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 1.01 (0.23) | 1.04 (0.19) | 1.0 | 3.68 | 0.28 |
-| cold, tree on disk |  |  |  | 3.26 |  |
-| warm | 0.53 | 0.56 | 1.0 | 2.13 | 0.26 |
+| cold | 1.01 (0.23) | 1.04 (0.19) | 1.0 | 2.60 | 0.40 |
+| cold, tree on disk |  |  |  | 2.04 |  |
+| warm | 0.53 | 0.56 | 1.0 | 2.01 | 0.28 |
 | lamp nudged | 0.64 (0.09) | 0.61 (0.07) | 1.1 | 1.88 | 0.32 |
-| object moved, first step | 1.08 (0.25) | 0.90 (0.20) | 1.2 | 2.53 | 0.36 |
-| object moved, next steps | 0.79 (0.05) | 0.74 (0.04) | 1.1 | 2.37 | 0.31 |
+| object moved, first step | 1.08 (0.25) | 0.90 (0.20) | 1.2 | 2.42 | 0.37 |
+| object moved, next steps | 0.79 (0.05) | 0.74 (0.04) | 1.1 | 2.30 | 0.32 |
 | viewport draft, 160x120 | 0.13 (0.09) | 0.11 (0.07) | 1.2 | 0.10 | 1.04 |
 | viewport nudge: 131x86 draft + 262x173 refine | 0.22 (0.11) | 0.19 (0.08) | 1.2 | 0.32 | 0.58 |
-| worker pool (4), cold | 1.21 | 0.76 | 1.6 | 2.07 | 0.37 |
+| worker pool (4), cold | 1.21 | 0.76 | 1.6 | 1.03 | 0.73 |
 
-**POINT, 512 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 5.7 to 8.1; traced at 5.1 to 5.1)
+**POINT, 512 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 5.7 to 8.1; traced at 5.1 to 5.6)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 1.35 (0.22, 0.03) | 1.28 (0.20, 0.02) | 1.1 | 5.87 | 0.22 |
-| cold, tree on disk |  |  |  | 5.86 |  |
-| warm | 0.97 | 0.89 | 1.1 | 5.73 | 0.15 |
-| lamp nudged | 1.07 (0.12, 0.02) | 0.95 (0.08, 0.01) | 1.1 | 5.93 | 0.16 |
-| size dragged | 0.95 | 0.85 (0.01) | 1.1 | 6.95 | 0.12 |
-| object moved, first step | 1.44 (0.22, 0.03) | 1.31 (0.28, 0.02) | 1.1 | 8.01 | 0.16 |
-| object moved, next steps | 1.21 (0.04, 0.03) | 1.09 (0.04, 0.02) | 1.1 | 6.43 | 0.17 |
+| cold | 1.35 (0.22, 0.03) | 1.28 (0.20, 0.02) | 1.1 | 5.85 | 0.22 |
+| cold, tree on disk |  |  |  | 5.45 |  |
+| warm | 0.97 | 0.89 | 1.1 | 5.45 | 0.16 |
+| lamp nudged | 1.07 (0.12, 0.02) | 0.95 (0.08, 0.01) | 1.1 | 5.41 | 0.17 |
+| size dragged | 0.95 | 0.85 (0.01) | 1.1 | 5.49 | 0.16 |
+| object moved, first step | 1.44 (0.22, 0.03) | 1.31 (0.28, 0.02) | 1.1 | 5.60 | 0.23 |
+| object moved, next steps | 1.21 (0.04, 0.03) | 1.09 (0.04, 0.02) | 1.1 | 5.76 | 0.19 |
 | viewport draft, 160x120 | 0.20 (0.10, 0.01) | 0.18 (0.10, 0.01) | 1.1 | 0.32 | 0.58 |
-| viewport nudge: 131x86 draft + 262x173 refine | 0.35 (0.10, 0.01) | 0.31 (0.10, 0.01) | 1.1 | 1.07 | 0.29 |
+| viewport nudge: 131x86 draft + 262x173 refine | 0.35 (0.10, 0.01) | 0.31 (0.10, 0.01) | 1.1 | 1.06 | 0.29 |
 | worker pool (4), cold | 1.22 | 0.76 | 1.6 | 3.31 | 0.23 |
 
-**POINT, 2048 maps, size 0** (2 runs a tree; load at their ends 6.3 to 7.4; traced at 5.1 to 5.1)
+**POINT, 2048 maps, size 0** (2 runs a tree; load at their ends 6.3 to 7.4; traced at 5.1 to 5.6)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 1.51 (0.84) | 1.90 (0.97) | 0.8 | 3.68 | 0.52 |
-| cold, tree on disk |  |  |  | 3.26 |  |
-| warm | 0.46 | 0.63 | 0.7 | 2.13 | 0.30 |
+| cold | 1.51 (0.84) | 1.90 (0.97) | 0.8 | 2.60 | 0.73 |
+| cold, tree on disk |  |  |  | 2.04 |  |
+| warm | 0.46 | 0.63 | 0.7 | 2.01 | 0.31 |
 | lamp nudged | 1.02 (0.53) | 0.89 (0.34) | 1.1 | 1.88 | 0.48 |
-| object moved, first step | 2.07 (1.43) | 1.92 (1.08) | 1.1 | 2.53 | 0.76 |
-| object moved, next steps | 0.80 (0.17) | 0.84 (0.16) | 1.0 | 2.37 | 0.35 |
+| object moved, first step | 2.07 (1.43) | 1.92 (1.08) | 1.1 | 2.42 | 0.79 |
+| object moved, next steps | 0.80 (0.17) | 0.84 (0.16) | 1.0 | 2.30 | 0.37 |
 | viewport draft, 160x120 | 0.15 (0.11) | 0.11 (0.07) | 1.3 | 0.10 | 1.08 |
 | viewport nudge: 131x86 draft + 262x173 refine | 0.91 (0.80) | 0.61 (0.50) | 1.5 | 0.32 | 1.89 |
-| worker pool (4), cold | 3.51 | 1.89 | 1.9 | 2.07 | 0.91 |
+| worker pool (4), cold | 3.51 | 1.89 | 1.9 | 1.03 | 1.83 |
 
-**POINT, 2048 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 6.3 to 7.4; traced at 5.1 to 5.1)
+**POINT, 2048 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 6.3 to 7.4; traced at 5.1 to 5.6)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 3.18 (1.36, 0.74) | 2.11 (0.74, 0.28) | 1.5 | 5.87 | 0.36 |
-| cold, tree on disk |  |  |  | 5.86 |  |
-| warm | 0.83 | 0.81 | 1.0 | 5.73 | 0.14 |
-| lamp nudged | 1.68 (0.65, 0.22) | 1.34 (0.31, 0.17) | 1.3 | 5.93 | 0.23 |
-| size dragged | 0.81 | 0.89 | 0.9 | 6.95 | 0.13 |
-| object moved, first step | 3.05 (1.48, 0.55) | 2.33 (0.95, 0.28) | 1.3 | 8.01 | 0.29 |
-| object moved, next steps | 1.60 (0.12, 0.49) | 1.43 (0.12, 0.24) | 1.1 | 6.43 | 0.22 |
+| cold | 3.18 (1.36, 0.74) | 2.11 (0.74, 0.28) | 1.5 | 5.85 | 0.36 |
+| cold, tree on disk |  |  |  | 5.45 |  |
+| warm | 0.83 | 0.81 | 1.0 | 5.45 | 0.15 |
+| lamp nudged | 1.68 (0.65, 0.22) | 1.34 (0.31, 0.17) | 1.3 | 5.41 | 0.25 |
+| size dragged | 0.81 | 0.89 | 0.9 | 5.49 | 0.16 |
+| object moved, first step | 3.05 (1.48, 0.55) | 2.33 (0.95, 0.28) | 1.3 | 5.60 | 0.42 |
+| object moved, next steps | 1.60 (0.12, 0.49) | 1.43 (0.12, 0.24) | 1.1 | 5.76 | 0.25 |
 | viewport draft, 160x120 | 0.20 (0.11, 0.02) | 0.17 (0.08, 0.01) | 1.2 | 0.32 | 0.53 |
-| viewport nudge: 131x86 draft + 262x173 refine | 1.34 (0.88, 0.26) | 0.82 (0.42, 0.19) | 1.6 | 1.07 | 0.77 |
+| viewport nudge: 131x86 draft + 262x173 refine | 1.34 (0.88, 0.26) | 0.82 (0.42, 0.19) | 1.6 | 1.06 | 0.77 |
 | worker pool (4), cold | 5.58 | 2.40 | 2.3 | 3.31 | 0.73 |
 
-**SPOT, 512 maps, size 0** (2 runs a tree; load at their ends 5.2 to 7.3; traced at 5.8 to 5.8)
+**SPOT, 512 maps, size 0** (2 runs a tree; load at their ends 5.2 to 7.3; traced at 5.8 to 5.9)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 1.12 (0.18) | 1.25 (0.09) | 0.9 | 2.47 | 0.50 |
-| cold, tree on disk |  |  |  | 2.04 |  |
-| warm | 0.93 | 0.80 | 1.2 | 1.77 | 0.45 |
-| lamp nudged | 0.88 (0.07) | 0.54 (0.04) | 1.6 | 1.73 | 0.31 |
+| cold | 1.12 (0.18) | 1.25 (0.09) | 0.9 | 2.46 | 0.51 |
+| cold, tree on disk |  |  |  | 1.98 |  |
+| warm | 0.93 | 0.80 | 1.2 | 1.68 | 0.47 |
+| lamp nudged | 0.88 (0.07) | 0.54 (0.04) | 1.6 | 1.70 | 0.32 |
 | object moved, first step | 1.40 (0.18) | 0.84 (0.11) | 1.7 | 2.52 | 0.34 |
 | object moved, next steps | 0.82 (0.01) | 0.67 (0.01) | 1.2 | 2.57 | 0.26 |
 | viewport draft, 160x120 | 0.10 (0.06) | 0.07 (0.04) | 1.3 | 0.10 | 0.72 |
 | viewport nudge: 131x86 draft + 262x173 refine | 0.16 (0.06) | 0.14 (0.04) | 1.2 | 0.34 | 0.41 |
 | worker pool (4), cold | 0.67 | 0.56 | 1.2 | 0.83 | 0.67 |
 
-**SPOT, 512 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 5.2 to 7.3; traced at 5.8 to 5.8)
+**SPOT, 512 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 5.2 to 7.3; traced at 5.8 to 5.9)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
@@ -574,28 +583,28 @@ the same code on both trees and moves by tens of percent between runs
 | cold, tree on disk |  |  |  | 5.76 |  |
 | warm | 0.72 | 1.19 | 0.6 | 5.67 | 0.21 |
 | lamp nudged | 0.76 (0.06) | 1.08 (0.04) | 0.7 | 5.57 | 0.19 |
-| size dragged | 0.68 | 0.75 | 0.9 | 5.84 | 0.13 |
-| object moved, first step | 1.19 (0.12) | 1.00 (0.11) | 1.2 | 5.80 | 0.17 |
+| size dragged | 0.68 | 0.75 | 0.9 | 5.58 | 0.13 |
+| object moved, first step | 1.19 (0.12) | 1.00 (0.11) | 1.2 | 5.74 | 0.17 |
 | object moved, next steps | 1.03 (0.01) | 0.94 (0.01) | 1.1 | 5.58 | 0.17 |
 | viewport draft, 160x120 | 0.11 (0.06) | 0.10 (0.04) | 1.2 | 0.31 | 0.31 |
 | viewport nudge: 131x86 draft + 262x173 refine | 0.25 (0.07) | 0.21 (0.05) | 1.2 | 1.06 | 0.20 |
 | worker pool (4), cold | 1.29 | 0.75 | 1.7 | 4.54 | 0.17 |
 
-**SPOT, 2048 maps, size 0** (2 runs a tree; load at their ends 4.9 to 8.5; traced at 5.8 to 5.8)
+**SPOT, 2048 maps, size 0** (2 runs a tree; load at their ends 4.9 to 8.5; traced at 5.8 to 5.9)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 1.24 (0.48) | 0.99 (0.31) | 1.3 | 2.47 | 0.40 |
-| cold, tree on disk |  |  |  | 2.04 |  |
-| warm | 0.54 | 0.56 | 1.0 | 1.77 | 0.32 |
-| lamp nudged | 0.79 (0.30) | 0.69 (0.14) | 1.1 | 1.73 | 0.40 |
+| cold | 1.24 (0.48) | 0.99 (0.31) | 1.3 | 2.46 | 0.40 |
+| cold, tree on disk |  |  |  | 1.98 |  |
+| warm | 0.54 | 0.56 | 1.0 | 1.68 | 0.33 |
+| lamp nudged | 0.79 (0.30) | 0.69 (0.14) | 1.1 | 1.70 | 0.40 |
 | object moved, first step | 1.55 (0.86) | 1.20 (0.40) | 1.3 | 2.52 | 0.48 |
 | object moved, next steps | 0.80 (0.15) | 0.79 (0.08) | 1.0 | 2.57 | 0.31 |
 | viewport draft, 160x120 | 0.10 (0.06) | 0.08 (0.04) | 1.2 | 0.10 | 0.78 |
 | viewport nudge: 131x86 draft + 262x173 refine | 0.48 (0.38) | 0.30 (0.20) | 1.6 | 0.34 | 0.88 |
 | worker pool (4), cold | 1.10 | 0.91 | 1.2 | 0.83 | 1.09 |
 
-**SPOT, 2048 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 4.9 to 8.5; traced at 5.8 to 5.8)
+**SPOT, 2048 maps, Radius 0.3, Samples 4** (2 runs a tree; load at their ends 4.9 to 8.5; traced at 5.8 to 5.9)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
@@ -603,28 +612,28 @@ the same code on both trees and moves by tens of percent between runs
 | cold, tree on disk |  |  |  | 5.76 |  |
 | warm | 0.69 | 1.14 | 0.6 | 5.67 | 0.20 |
 | lamp nudged | 0.97 (0.26, 0.02) | 1.14 (0.14, 0.02) | 0.8 | 5.57 | 0.20 |
-| size dragged | 0.70 | 1.07 | 0.7 | 5.84 | 0.18 |
-| object moved, first step | 1.54 (0.58, 0.06) | 1.52 (0.42, 0.03) | 1.0 | 5.80 | 0.26 |
+| size dragged | 0.70 | 1.07 | 0.7 | 5.58 | 0.19 |
+| object moved, first step | 1.54 (0.58, 0.06) | 1.52 (0.42, 0.03) | 1.0 | 5.74 | 0.26 |
 | object moved, next steps | 1.15 (0.11, 0.05) | 1.14 (0.07, 0.03) | 1.0 | 5.58 | 0.21 |
 | viewport draft, 160x120 | 0.13 (0.06) | 0.10 (0.04) | 1.3 | 0.31 | 0.32 |
 | viewport nudge: 131x86 draft + 262x173 refine | 0.58 (0.37, 0.03) | 0.38 (0.20, 0.02) | 1.5 | 1.06 | 0.36 |
 | worker pool (4), cold | 1.54 | 1.44 | 1.1 | 4.54 | 0.32 |
 
-**SUN, 512 maps, size 0** (1 run a tree; load at their ends 4.2 to 7.8; traced at 4.0 to 4.0)
+**SUN, 512 maps, size 0** (2 runs a tree; load at their ends 4.2 to 7.8; traced at 4.0 to 5.5)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
-| cold | 1.21 (0.12) | 0.77 (0.06) | 1.6 | 2.02 | 0.38 |
+| cold | 1.21 (0.12) | 0.75 (0.06) | 1.6 | 2.02 | 0.37 |
 | cold, tree on disk |  |  |  | 1.42 |  |
-| warm | 0.87 | 0.50 | 1.7 | 1.21 | 0.42 |
-| lamp nudged | 0.96 (0.07) | 0.57 (0.05) | 1.7 | 1.17 | 0.49 |
+| warm | 0.87 | 0.47 | 1.9 | 1.21 | 0.39 |
+| lamp nudged | 0.96 (0.07) | 0.57 (0.03) | 1.7 | 1.17 | 0.49 |
 | object moved, first step | 1.22 (0.12) | 0.77 (0.07) | 1.6 | 1.70 | 0.45 |
 | object moved, next steps | 0.85 (0.01) | 0.67 (0.01) | 1.3 | 1.77 | 0.38 |
 | viewport draft, 160x120 | 0.08 (0.05) | 0.07 (0.03) | 1.1 | 0.08 | 0.83 |
-| viewport nudge: 131x86 draft + 262x173 refine | 0.14 (0.05) | 0.13 (0.04) | 1.1 | 0.30 | 0.44 |
+| viewport nudge: 131x86 draft + 262x173 refine | 0.14 (0.05) | 0.13 (0.04) | 1.1 | 0.29 | 0.45 |
 | worker pool (4), cold | 0.53 | 0.72 | 0.7 | 1.06 | 0.68 |
 
-**SUN, 512 maps, Angle 0.05, Samples 4** (1 run a tree; load at their ends 4.2 to 7.8; traced at 4.0 to 4.0)
+**SUN, 512 maps, Angle 0.05, Samples 4** (2 runs a tree; load at their ends 4.2 to 7.8; traced at 4.0 to 5.5)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
@@ -633,13 +642,13 @@ the same code on both trees and moves by tens of percent between runs
 | warm | 0.57 | 0.98 | 0.6 | 3.98 | 0.25 |
 | lamp nudged | 0.60 (0.05) | 0.82 (0.03) | 0.7 | 3.75 | 0.22 |
 | size dragged | 0.55 | 1.06 | 0.5 | 3.94 | 0.27 |
-| object moved, first step | 0.85 (0.07) | 2.19 (0.18, 0.01) | 0.4 | 3.93 | 0.56 |
+| object moved, first step | 0.85 (0.07) | 2.14 (0.18, 0.01) | 0.4 | 3.93 | 0.54 |
 | object moved, next steps | 0.72 (0.01) | 1.75 (0.02, 0.01) | 0.4 | 3.90 | 0.45 |
 | viewport draft, 160x120 | 0.10 (0.05) | 0.08 (0.03) | 1.2 | 0.25 | 0.32 |
-| viewport nudge: 131x86 draft + 262x173 refine | 0.18 (0.05) | 0.17 (0.04) | 1.0 | 0.82 | 0.21 |
-| worker pool (4), cold | 0.59 | 1.89 | 0.3 | 2.48 | 0.76 |
+| viewport nudge: 131x86 draft + 262x173 refine | 0.18 (0.05) | 0.17 (0.04) | 1.1 | 0.82 | 0.20 |
+| worker pool (4), cold | 0.59 | 1.02 | 0.6 | 2.48 | 0.41 |
 
-**SUN, 2048 maps, size 0** (2 runs a tree; load at their ends 4.0 to 7.7; traced at 4.0 to 4.0)
+**SUN, 2048 maps, size 0** (2 runs a tree; load at their ends 4.0 to 7.7; traced at 4.0 to 5.5)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
@@ -650,10 +659,10 @@ the same code on both trees and moves by tens of percent between runs
 | object moved, first step | 0.99 (0.32) | 0.88 (0.18) | 1.1 | 1.70 | 0.52 |
 | object moved, next steps | 0.70 (0.12) | 0.71 (0.06) | 1.0 | 1.77 | 0.40 |
 | viewport draft, 160x120 | 0.08 (0.05) | 0.06 (0.03) | 1.3 | 0.08 | 0.76 |
-| viewport nudge: 131x86 draft + 262x173 refine | 0.31 (0.22) | 0.23 (0.13) | 1.4 | 0.30 | 0.77 |
+| viewport nudge: 131x86 draft + 262x173 refine | 0.31 (0.22) | 0.23 (0.13) | 1.4 | 0.29 | 0.78 |
 | worker pool (4), cold | 0.74 | 0.53 | 1.4 | 1.06 | 0.50 |
 
-**SUN, 2048 maps, Angle 0.05, Samples 4** (2 runs a tree; load at their ends 4.0 to 7.7; traced at 4.0 to 4.0)
+**SUN, 2048 maps, Angle 0.05, Samples 4** (2 runs a tree; load at their ends 4.0 to 7.7; traced at 4.0 to 5.5)
 
 | frame | maps, before | maps, after | x | traced | after / traced |
 |---|---|---|---|---|---|
@@ -771,9 +780,9 @@ figures are this file's own tables.
   512 0.19 s against 0.32 s traced (before 0.22); POINT 2048 0.61 s
   against 0.32 s traced (before 0.91); SPOT 512 0.14 s against 0.34 s
   traced (before 0.16); SPOT 2048 0.30 s against 0.34 s traced (before
-  0.48); SUN 512 0.13 s against 0.30 s traced (before 0.14); SUN 2048 0.23
-  s against 0.30 s traced (before 0.31). With a size: POINT 512 0.31 s
-  against 1.07 s traced (before 0.35); POINT 2048 0.82 s against 1.07 s
+  0.48); SUN 512 0.13 s against 0.29 s traced (before 0.14); SUN 2048 0.23
+  s against 0.29 s traced (before 0.31). With a size: POINT 512 0.31 s
+  against 1.06 s traced (before 0.35); POINT 2048 0.82 s against 1.06 s
   traced (before 1.34); SPOT 512 0.21 s against 1.06 s traced (before
   0.25); SPOT 2048 0.38 s against 1.06 s traced (before 0.58); SUN 512
   0.17 s against 0.82 s traced (before 0.18); SUN 2048 0.27 s against 0.82
@@ -787,18 +796,20 @@ figures are this file's own tables.
   0.07 s against 0.08 s traced (before 0.08); SUN 2048 0.06 s against 0.08
   s traced (before 0.08)).
 - **The worker pool, a cold frame at 2048**: size 0: POINT 2048 1.89 s
-  against 2.07 s traced (before 3.51); SPOT 2048 0.91 s against 0.83 s
+  against 1.03 s traced (before 3.51); SPOT 2048 0.91 s against 0.83 s
   traced (before 1.10); SUN 2048 0.53 s against 1.06 s traced (before
   0.74). With a size: POINT 2048 2.40 s against 3.31 s traced (before
   5.58); SPOT 2048 1.44 s against 4.54 s traced (before 1.54); SUN 2048
-  1.24 s against 2.48 s traced (before 1.03). In-process the same cold
-  frame is faster than the pooled one for every kind: at 640x480 the pool
-  has little to divide once the maps are baked, and the parent bakes them
-  alone.
+  1.24 s against 2.48 s traced (before 1.03). Two size-0 point lamps are
+  still behind the traced pool frame: four workers divide a traced frame
+  between them, while the mapped one waits for the parent to bake both
+  cubes alone (1.2 s of the 3.3 s in the breakdown under fix 5) before any
+  band starts, and the bands then have little left to divide. With a size
+  the mapped pool frame is ahead, as every sized row is.
 - **The first frame an object moves** still costs about two later ones
   (the static layer and the moved layer are both baked); it is under the
   traced frame in every table (at 2048, size 0: POINT 2048 1.92 s against
-  2.53 s traced (before 2.07); SPOT 2048 1.20 s against 2.52 s traced
+  2.42 s traced (before 2.07); SPOT 2048 1.20 s against 2.52 s traced
   (before 1.55); SUN 2048 0.88 s against 1.70 s traced (before 0.99)). A
   sized lamp also rebuilds its whole pyramid for every step of a moved
   object, although a small object changes a few tiles of one or two faces:
@@ -882,7 +893,17 @@ pyramid builders as `_fp_*` (generated from the frozen tree by
 
 <!-- tests_run -->
 Run on the frozen copy of the final code (`work/final_accept.sh`,
-`work/accept.sh`; logs in `logs/`): (the final-tree runs were still going when this was written)
+`work/accept.sh`; logs in `logs/`):
+`test_r254_bake_residue` 74 ok, 0 failures; the four named functions
+of `test_render` 35 ok; the recordings of the four acceptance modules
+against the fork point's as under "Which pictures change" (every test
+function of those modules passing on both trees). The new module on the
+fork point (the test file alone dropped into the frozen 31aa3f1 tree,
+`logs/residue_on_fork_point.log`): 24 failures, every function fails --
+a, c and e stop at the work counter the fork point does not have, b
+fails by value (a statement of the linearisation sees 360,000 texels at
+once), d fails 20 checks by value (the map is baked, the meta is a map's,
+the plan that "ignores the promise" has none to ignore).
 
 On the commit before the last (the same code but for how the kept seam
 plan is stored), every module that must stay green, one after another
