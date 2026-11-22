@@ -1565,23 +1565,26 @@ def _area_function(i, light, consts):
     (side / distance)^2. So each edge is taken from the exact edge
     vector e = o_b - o_a between two corner OFFSETS (small numbers,
     exact to an ulp of the face, not of the distance). With q = P - hp
-    and u_c = q - o_c:
+    and u_c = q - o_c (so u_b = u_a - e):
 
-        u_a x u_b = cross(e, q) - cross(e, o_a)
+        u_a x u_b = cross(e, u_a)
         sin(arc)  = |u_a x u_b| / (|u_a| |u_b|)
         cos(arc)  = dot(u_a, u_b) / (|u_a| |u_b|)
 
-    and the arc is the asin SERIES of the sine (AREA_ARC_POLY) while
-    the sine is under AREA_ARC_SERIES and the cosine positive, acos of
-    the cosine otherwise. No driver asin / acos ever sees a small
-    argument -- a driver builds asin as pi/2 - sqrt(1 - x) * poly, good
-    to an absolute 4e-4 and so to nothing at all for an arc of 1e-4
-    (tests/fakedevice.driver_trig is that formula for the simulator).
-    What is left is float32 rounding of the edge terms, about 2e-7 x
-    distance / shortest side of the peak: 0.04% for a Size 0 lamp (0.02
-    units) at 40 units, where the old form -- 2 * asin(|a - b| / 2) on
-    normalised corner vectors a, b -- was 12% (square) to 28% (disc)
-    off in the simulator and 91% to 147% with a driver's asin.
+    (q - o_c rounds to an ulp of its own result when the point is near
+    the corner and to an ulp of q otherwise, which is the precision q
+    arrives with.) The arc is the asin SERIES of the sine
+    (AREA_ARC_POLY) while the sine is under AREA_ARC_SERIES and the
+    cosine positive, acos of the cosine otherwise. No driver asin /
+    acos ever sees a small argument -- a driver builds asin as pi/2 -
+    sqrt(1 - x) * poly, good to an absolute 4e-4 and so to nothing at
+    all for an arc of 1e-4 (tests/fakedevice.driver_trig is that
+    formula for the simulator). What is left is float32 rounding of
+    the edge terms, about 2e-7 x distance / shortest side of the peak:
+    0.04% for a Size 0 lamp (0.02 units) at 40 units, where the old
+    form -- 2 * asin(|a - b| / 2) on normalised corner vectors a, b --
+    was 12% (square) to 28% (disc) off in the simulator and 91% to
+    147% with a driver's asin.
 
     Corners derive in-shader from the texel POSITION plus half-extent
     offsets, so dragging the lamp re-uploads a texel; the facing
@@ -1673,9 +1676,9 @@ def _area_function(i, light, consts):
     for a in range(nc):
         b = (a + 1) % nc
         L += [f'    ae = ao{b} - ao{a};',
-              # u_a x u_b from the exact edge: no unit vector is ever
-              # subtracted from another
-              f'    acr = cross(ae, aq) - cross(ae, ao{a});',
+              # u_a x u_b = e x u_a, from the exact edge: no unit vector
+              # is ever subtracted from another
+              f'    acr = cross(ae, au{a});',
               '    acl = max(length(acr), 1e-30);',
               f'    aw = max(al{a} * al{b}, 1e-30);',
               '    asn = acl / aw;',

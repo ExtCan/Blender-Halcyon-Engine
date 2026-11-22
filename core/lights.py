@@ -2088,10 +2088,22 @@ AREA_DISC_SIDES = 16
 #: times too bright, and the float32 GLSL twin broke fifty times sooner
 #: (3% off the CPU at 0.005, 84% at 0.001). The far-field energy does
 #: not depend on the size at all (BI's area lamp is total-power-like),
-#: so a face clamped here IS the small lamp, drawn cleanly: at 0.02 the
-#: GPU twin is within 0.3% of the CPU. One constant for the three
-#: places that build the face: area_emit_area, area_corners and the
-#: GLSL rectangle (gpu/material._area_function)
+#: so a face clamped here IS the small lamp, drawn cleanly. One
+#: constant for the three places that build the face: area_emit_area,
+#: area_corners and the GLSL rectangle (gpu/material._area_function).
+#:
+#: The clamp bounds the FACE, not the float32 error of a contour: that
+#: follows distance / side, so a 0.02 face is only as good as the
+#: arithmetic that draws it from far away. The GLSL twin of the day
+#: (arcs from asin of the difference of two unit vectors) was within
+#: 0.2% (square) to 0.5% (disc) of this contour at 0.02 in the
+#: simulator and at 6 units only: 12% to 28% at 40 units, and with the
+#: asin a GLSL driver computes 1.7% to 4.1% at 6 units (3 and 8 codes
+#: on real OpenGL) and 91% to 147% at 40. gpu/material._area_function
+#: now takes each arc from the exact edge vector: 0.004% of the peak
+#: at 6 units and 0.04% at 40 with either asin, about 2e-7 x distance
+#: / shortest side (docs-dev/r254/area-contour.md, which also gives
+#: this float64 contour's own, much farther horizon)
 AREA_MIN_SIDE = 0.02
 
 
