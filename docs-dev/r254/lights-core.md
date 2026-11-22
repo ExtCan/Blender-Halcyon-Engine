@@ -146,8 +146,12 @@ under a Sun reads 0.379; a 900 W Spot above it):
 | Specular Only, in the open | 0.000 / **+0.376** | 0.000 / 0.000 |
 
 (the slab is a grey mesh lying on the ground beside the measured ground
-point, mirrored about the lamp; -0.379 is "down to black".) Every other
-frame is bitwise: `test_g` renders five plain lamps (Sun, sized Spot, Area,
+point, mirrored about the lamp; -0.379 is "down to black".) Whole frames of
+that scene, this branch against the fork point, 480x360 float: the Sun
+alone and the plain Spot are bitwise; Negative moves 19,178 of 172,800
+pixels (max |d| 0.867), Only Shadow 19,626 (0.494), Specular Only 18,869
+(0.490) -- the lamp's pool on the ground half, nothing on the slab half.
+Every other frame is bitwise: `test_g` renders five plain lamps (Sun, sized Spot, Area,
 sized Point, Hemi) over a Ground Plane under Shadow Maps and Ray Traced at
 1 and 4 Samples through the old callback (kept verbatim in the test) and
 through the new one and compares with `np.array_equal`; `neutral.py` adds
@@ -371,6 +375,11 @@ cache.
 | this branch, Nearest | 205 ms | x0 | x4 0.30 ms | 51.4 ms | x0 | x3 0.15 ms |
 | any tree, limit off | 163 - 372 ms | x0 | 0.01 - 0.03 ms | 52 - 55 ms | x0 | 0.01 - 0.02 ms |
 
+A second pair at 491,425 vertices, taken later at load 13: fork point 153 /
+125 ms of measuring per frame (Brightest / Nearest) and 86 / 95 ms per
+plan; this branch 2.5 ms / none per frame and 0.02 ms / none per plan. The
+fork point's figures move with the load; this branch's do not.
+
 1,002,025 vertices (load 10.0 / 19.8 / 17.7 for old / fork point / this
 branch; the machine was at its busiest here, and every figure of the last
 two is two to four times what a quiet machine gives -- unloaded, the bounds
@@ -490,9 +499,24 @@ test fails on the fork point except the pins named so:
 - `test_l` the Area lamp with None axes, CPU and GPU twin.
 - `test_m` export call counts, `_face_flipped`, the values.
 
-Existing modules run on this branch: see "Tests run" in the package's
-report (the acceptance list and every module that reads the changed
-functions).
+Existing modules run whole on this branch, all green (no FAIL line, exit
+0): `test_r254_falloff`, `test_r254_flags`, `test_r254_world_light`,
+`test_r254_native`, `test_r254_viewport`, `test_r254_integration`,
+`test_r253_light_options` (the acceptance list), `test_r254_spot_beam`,
+`test_r254_map_soft`, `test_r254_soft_search`, `test_r254_bake_speed`,
+`test_r254_map_gpu`, `test_r254_ray_road`, `test_r253_region`,
+`test_r253_console_presets`, `test_r252_console` and the strict GLSL gate. `test_r251_lighting_lamps`, `test_r251_shadow` and
+`test_r251_material` fail only their "the 1.89.0 zip is beside the
+package" lines, which are the suite's known baseline on claude-cloud (the
+zip is not in the checkout); every other check of theirs passes. Of
+`test_render`: `test_ground_lighting`, `test_infinite_ground`,
+`test_ground_types_rework`, `test_the_infinite_plane_now_has_authority`,
+`test_worker_pool`, `test_light_sizes_actually_work`,
+`test_light_texel_cache`, `test_gobo_every_lamp_kind`,
+`test_rich_worlds_reflect_via_the_cpu_composite`,
+`test_max_shelf_completion`,
+`test_env_reflection_and_inert_opacity_on_the_gpu`. The full suite was not
+run (the integrator runs it after the merge).
 
 ## Files
 
@@ -514,6 +538,10 @@ functions).
 
 ## Merge notes
 
+- claude-cloud moved while this package was built (f959f6d, the Coded
+  Shader merge: `shaders/`, `gpu/glsl_shading.py`, `tests/test_shaders.py`,
+  CHANGELOG.md). No file in common with this branch; `git merge-tree` of
+  the two is clean. The branch was not rebased or merged (house rule).
 - Register `tests/test_r254_lights_core.py` in `tests/run_all.py`.
 - `core/render.py render()` gained ONE line after
   `LI.refresh_cookie_fingerprints(...)`. Everything else in that file is
