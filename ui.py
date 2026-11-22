@@ -610,13 +610,20 @@ class HALCYON_PT_lighting(HalcyonPanel, Panel):
         # R254: the lamps the last render left unlit, by name -- its own
         # report (core/lights.limit_report), shown while the limit and
         # the mode are still the ones that render used. The limit used
-        # to drop lamps without a word anywhere
+        # to drop lamps without a word anywhere. The report is the last
+        # render of ONE scene (the F12 stamps it with that scene's
+        # session_uid): another scene, or another file, whose limit and
+        # mode match draws no note. A report without a stamp is drawn
         try:
             from .core.lights import LAST_LIMIT_REPORT as rep
         except Exception:                                       # noqa: BLE001
             rep = {}
+        stamp = rep.get('scene')
+        here = getattr(context.scene, 'session_uid', None) or \
+            getattr(context.scene, 'name', None)
         if rep.get('unlit') and rep.get('max_lights') == hs.max_lights \
-                and rep.get('mode') == hs.light_limit_mode:
+                and rep.get('mode') == hs.light_limit_mode \
+                and (stamp is None or stamp == here):
             names = ', '.join(rep['unlit'][:4])
             if len(rep['unlit']) > 4:
                 names += f" and {len(rep['unlit']) - 4} more"
@@ -625,6 +632,10 @@ class HALCYON_PT_lighting(HalcyonPanel, Panel):
                             f"{rep.get('total', 0)} lamps not lit",
                        icon='ERROR')
             note.label(text=names, icon='BLANK1')
+            if rep.get('world_light'):
+                # eight lamps under a limit of 8 and one unlit: say why
+                note.label(text="The World Light holds one slot",
+                           icon='BLANK1')
         col.prop(hs, 'light_falloff_default')
         # the repair for lamps brought in via plain File > Append:
         # Blender's own append converts 2.79 energies to its modern

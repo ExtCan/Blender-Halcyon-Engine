@@ -2869,7 +2869,10 @@ class _NoLimit:
 
 #: R254: the last F12's limit report, for the Lighting panel to draw:
 #: {'unlit': [names], 'total': n, 'max_lights': n, 'mode': str}, empty
-#: while every lamp was lit. A report only -- no render reads it.
+#: while every lamp was lit; 'world_light': 1 is added when the world's
+#: own light holds a slot (it is not one of the `total` lamps). The F12
+#: adds 'scene', the rendered scene's stamp (engine._light_limit_report).
+#: A report only -- no render reads it.
 LAST_LIMIT_REPORT = {}
 
 
@@ -2877,26 +2880,36 @@ def limit_report(scene, settings, remember=False):
     """One line naming the lamps the Light Limit leaves unlit this frame,
     or None when every lamp is lit. The limit used to drop lamps in
     silence -- at the factory 8 a ninth lamp simply did nothing.
-    `remember` keeps the answer in LAST_LIMIT_REPORT (the F12 does)."""
+    `remember` keeps the answer in LAST_LIMIT_REPORT (the F12 does).
+
+    The world's own light (core/worldlight) keeps a slot and is never
+    dropped: it is not counted among the lamps, and the line says that
+    it holds a slot -- eight lamps under a limit of 8 lose one to it."""
     lights = frame_lights(scene, _NoLimit)
     kept = {id(l) for l in frame_lights(scene, settings)}
     out = [str(getattr(l, 'name', '') or l.type) for l in lights
            if id(l) not in kept]
+    n_world = sum(1 for l in lights if getattr(l, 'world_light', False))
+    total = len(lights) - n_world
     if remember:
         LAST_LIMIT_REPORT.clear()
         if out:
             LAST_LIMIT_REPORT.update(
-                unlit=list(out), total=len(lights),
+                unlit=list(out), total=total,
                 max_lights=int(settings.max_lights),
                 mode=str(settings.light_limit_mode))
+            if n_world:
+                LAST_LIMIT_REPORT['world_light'] = n_world
     if not out:
         return None
     names = ', '.join(out[:6])
     if len(out) > 6:
         names += f' and {len(out) - 6} more'
     mode = str(settings.light_limit_mode).capitalize()
+    held = (f'; the World Light holds one of the {int(settings.max_lights)}'
+            ' slots') if n_world else ''
     return (f'Light Limit {int(settings.max_lights)} ({mode}): '
-            f'{len(out)} of {len(lights)} lamps are not lit ({names}). '
+            f'{len(out)} of {total} lamps are not lit ({names}){held}. '
             'Raise Light Limit in Render Properties > Lighting, or set it '
             'to 0 for no limit')
 

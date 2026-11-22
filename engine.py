@@ -300,6 +300,11 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
                       f"concat {_es.get('concat_ms', 0.0):.0f} ms, "
                       f"other {_es.get('other_ms', 0.0):.0f} ms")
 
+        # R254: the world's own light joins the lamp list HERE, before
+        # anything on this side reads the list (the report below, the
+        # worker pool's parent)
+        _join_world_light(scene, settings)
+
         # R254: the lamps the Light Limit leaves unlit are named, in the
         # console, in the render's report and (remembered) in the
         # Lighting panel -- a tenth lamp under the factory limit of 8
@@ -307,7 +312,7 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
         if not preview:
             try:
                 from .core import lights as _LIl
-                _lim = _LIl.limit_report(scene, settings, remember=True)
+                _lim = _light_limit_report(scene, settings, bscene)
                 if _lim:
                     print('[Halcyon] ' + _lim)
                     warnings.append(_lim)
@@ -1431,6 +1436,48 @@ def _resolve_cpus():
         return len(os.sched_getaffinity(0))
     except AttributeError:
         return os.cpu_count() or 1
+
+
+def _join_world_light(scene, settings):
+    """The world's own light (core/worldlight) joins the exported lamp
+    list, right after the export and before anything on this side reads
+    the list.
+
+    render() syncs it too -- the call is idempotent -- but only inside
+    the render, and two readers come first: the Light Limit report
+    (eight lamps at the factory limit of 8 plus a World Light leave one
+    lamp unlit, and the report counted eight lamps and said nothing) and
+    the worker pool's parent, which derives the light shafts' anchors
+    from this scene's lamps (no World Light on the list, no shafts)."""
+    try:
+        from .core import worldlight as _WLs
+        _WLs.sync(scene, lambda: core_render.prepare_textures(scene,
+                                                              settings))
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
+def _light_limit_report(scene, settings, bscene):
+    """The F12's Light Limit report: the line naming the unlit lamps (or
+    None), remembered for the Lighting panel and stamped with the scene
+    it describes.
+
+    The remembered report was keyed on the limit and its mode alone, so
+    the panel's note followed the user into other scenes and other files
+    whose limit and mode matched (the factory 8 / Brightest, most of the
+    time), lamp names included. session_uid is one number per scene per
+    load -- the same on the original and the evaluated scene, new when
+    the file is opened again -- so the panel draws the note for the
+    scene that was rendered and no other. The stamp is written here, not
+    in core/lights.limit_report (bpy-free; its dict is the report and
+    nothing else), and only into a report that has something to say."""
+    from .core import lights as _LIl
+    line = _LIl.limit_report(scene, settings, remember=True)
+    if _LIl.LAST_LIMIT_REPORT:
+        _LIl.LAST_LIMIT_REPORT['scene'] = \
+            getattr(bscene, 'session_uid', None) or \
+            getattr(bscene, 'name', None)
+    return line
 
 
 SCALE_FACTOR = {'NONE': 1, '2X': 2, '3X': 3, '4X': 4,

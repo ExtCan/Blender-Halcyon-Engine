@@ -619,8 +619,20 @@ def render_parallel(scene, settings, workers, scene_key=None, progress=None,
     # lamp's shafts. The anchors are a pure function of the lamps and
     # the camera (no buffer is read), so the parent derives them, with
     # the Y-shear flag render() sets before it builds the same matrix
+    # The lamp list they are derived from must be the one the workers
+    # shaded: the world's own light joins it inside render(), i.e. in the
+    # workers' COPY of the scene, and this scene had it only when the
+    # prebake above ran (a frame under a scene key the pool already holds
+    # skips it) -- without it a World Light's shafts were dropped. The
+    # sync is render()'s own step and idempotent; the Light Limit's memo
+    # of the mesh is forgotten here as render() forgets it per frame
     try:
-        from .render import camera_matrices, shaft_sources, yshear_active
+        from . import lights as _LI
+        from . import worldlight as _WL
+        from .render import (camera_matrices, prepare_textures,
+                             shaft_sources, yshear_active)
+        _WL.sync(scene, lambda: prepare_textures(scene, settings))
+        _LI.forget_limit_reference(scene)
         if scene.camera is not None:
             scene.camera._yshear = yshear_active(scene.camera, settings)
         scene.last_shafts = shaft_sources(

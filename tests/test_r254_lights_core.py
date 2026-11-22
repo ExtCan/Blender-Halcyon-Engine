@@ -787,6 +787,252 @@ def test_h_the_gpu_device_draws_the_ground_on_the_cpu_by_name():
           f'mesh {v[0] - b[0]:+.4f} ground {v[1] - b[1]:+.4f}')
 
 
+# ------------- 4. the World Light is on the lamp list before the list is read
+
+
+def _wl_scene(n_lamps, st, shafts=0.8, world_light=True):
+    """A physical sky with its sun low ahead of the camera, World Light
+    on, `n_lamps` Point lamps in a row and four pillars."""
+    lights = [Light(type='POINT', name=f'Bulb{i}',
+                    position=(-5.0 + 1.5 * i, 0.0, 3.0),
+                    direction=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0),
+                    energy=300.0 + 10.0 * i, shadow='MAP', radius=0.0)
+              for i in range(n_lamps)]
+    world = World(mode='PHYSICAL', sun_elevation=0.25, sun_rotation=1.5708,
+                  world_light=world_light, world_light_shafts=shafts,
+                  world_light_strength=1.0)
+    parts = [plane(z=0.0, size=24.0, mat=0, obj=0)] + [
+        cube(centre=(-4.5 + 3.0 * k, 3.0, 2.0), size=1.0, mat=1, obj=1)
+        for k in range(4)]
+    sc = _scene(lights, st, world=world, parts=parts)
+    sc.camera = Camera(matrix_world=look_at_matrix((0.0, -10.0, 1.6),
+                                                   (0.0, 0.0, 2.6)),
+                       lens=35.0, sensor=36.0, clip_start=0.1,
+                       clip_end=500.0)
+    return sc
+
+
+def _same_sources(a, b):
+    return a is not None and b is not None and len(a) == len(b) and all(
+        abs(x[0][0] - y[0][0]) < 1e-6 and abs(x[0][1] - y[0][1]) < 1e-6
+        and x[1] == y[1] for x, y in zip(a, b))
+
+
+def test_i_a_pooled_frame_keeps_the_world_lights_shafts():
+    """The worker pool's parent derives the light shafts' anchors from
+    ITS scene's lamps, and the World Light joins a lamp list inside
+    render() -- in the workers' copy. The parent had it only when its
+    prebake ran: a frame under a scene key the pool already holds came
+    back without the World Light's shafts."""
+    from ..core import parallel as P
+    st = _settings(shadow_default='MAP')
+    st.resolution_x, st.resolution_y = 320, 240
+    sc = _wl_scene(0, st)
+    ref = _render(sc, st)
+    want = list(getattr(sc, 'last_shafts', None) or [])
+    check('in-process, the World Light is the frame\'s shaft source',
+          len(want) == 1 and want[0][1] == 0.8
+          and [l.name for l in sc.lights] == ['World Light'], str(want))
+    got = []
+    try:
+        for _ in range(2):
+            fresh = _wl_scene(0, st)         # as each F12 exports one
+            img, err = P.render_parallel(fresh, st, workers=2,
+                                         scene_key='lights-core')
+            if img is None:
+                break
+            got.append((getattr(fresh, 'last_shafts', None),
+                        [l.name for l in fresh.lights], np.asarray(img)))
+    finally:
+        P.shutdown()
+    if len(got) < 2:
+        note(f'the worker pool is unavailable here ({err}): the pooled '
+             'shaft sources were not exercised')
+        return
+    for label, (src, names, img) in zip(
+            ('the first frame of a scene key',
+             'a second frame under the same key (the pool keeps its scene '
+             'and skips the prebake)'), got):
+        check(f'pooled, {label}: the parent hands the post chain the World '
+              'Light\'s shaft source, as the in-process frame does',
+              _same_sources(src, want) and names == ['World Light'],
+              f'lamps {names} sources {src}')
+        check('...and its pixels before post are the in-process frame\'s',
+              float(np.abs(img - ref).max()) < 1e-5,
+              f'max |d| {float(np.abs(img - ref).max()):.2e}')
+
+
+def test_j_the_limit_report_sees_the_world_light():
+    """engine.py took the Light Limit report on the exported lamp list
+    before the World Light had joined it: eight lamps at the factory
+    limit of 8 plus a World Light leave one lamp unlit, and the report
+    counted eight lamps and said nothing."""
+    import inspect
+    from . import fakeblender as FB
+    _props, engine = FB.install()
+    join = getattr(engine, '_join_world_light', None)
+    report = getattr(engine, '_light_limit_report', None)
+    check('engine.py has the two steps of the F12\'s lamp-list report (the '
+          'World Light joins the list, then the report is taken and '
+          'stamped)', join is not None and report is not None)
+
+    def f12_report(sc, st, bscene):
+        """What the F12 does between the export and the render."""
+        if join is not None:
+            join(sc, st)
+        if report is not None:
+            return report(sc, st, bscene)
+        return LI.limit_report(sc, st, remember=True)      # the fork point
+
+    bscene = types.SimpleNamespace(session_uid=41, name='Scene')
+    st = _settings(shadow_default='MAP')
+    saved = dict(LI.LAST_LIMIT_REPORT)
+    try:
+        LI.LAST_LIMIT_REPORT.clear()
+        sc = _wl_scene(8, st, shafts=0.0)
+        line = f12_report(sc, st, bscene)
+        mem = dict(LI.LAST_LIMIT_REPORT)
+        full = _render(sc, st)
+        lit = [l.name for l in LI.frame_lights(sc, st)]
+        dark = _wl_scene(8, st, shafts=0.0)
+        dark.lights[0].energy = 0.0
+        same = np.array_equal(_render(dark, st), full)
+        check('eight lamps and a World Light at Light Limit 8: the frame '
+              'lights seven lamps and the World Light (Bulb0 adds no '
+              'pixel)', lit == [f'Bulb{i}' for i in range(1, 8)]
+              + ['World Light'] and same, str(lit))
+        check('...and the F12\'s report names the unlit lamp, counts the '
+              'eight lamps and says the World Light holds a slot',
+              bool(line) and '1 of 8 lamps are not lit (Bulb0)' in line
+              and 'the World Light holds one of the 8 slots' in line,
+              str(line))
+        check('...remembered for the Lighting panel, with the scene it '
+              'describes',
+              mem == {'unlit': ['Bulb0'], 'total': 8, 'max_lights': 8,
+                      'mode': 'BRIGHTEST', 'world_light': 1, 'scene': 41},
+              str(mem))
+        # without a World Light the eight lamps are all lit: no report
+        LI.LAST_LIMIT_REPORT.update(unlit=['x'], total=1)
+        sc_off = _wl_scene(8, st, shafts=0.0, world_light=False)
+        line_off = f12_report(sc_off, st, bscene)
+        check('without the World Light the eight lamps are all lit: no '
+              'line, and nothing stays remembered (no stamp in an empty '
+              'report)', line_off is None and LI.LAST_LIMIT_REPORT == {},
+              f'{line_off!r} {LI.LAST_LIMIT_REPORT}')
+        # a scene without session_uid is stamped with its name
+        f12_report(_wl_scene(8, st, shafts=0.0), st,
+                   types.SimpleNamespace(name='Shot 3'))
+        check('a scene object without session_uid is stamped by its name',
+              LI.LAST_LIMIT_REPORT.get('scene') == 'Shot 3')
+        # the bpy-free report itself stays the report and nothing else
+        LI.limit_report(_scene(_ring(10), st), st, remember=True)
+        check('core/lights.limit_report does not stamp: its dict is the '
+              'report (names, count, limit, mode)',
+              sorted(LI.LAST_LIMIT_REPORT) == ['max_lights', 'mode', 'total',
+                                               'unlit']
+              and LI.LAST_LIMIT_REPORT['total'] == 10,
+              str(LI.LAST_LIMIT_REPORT))
+    finally:
+        LI.LAST_LIMIT_REPORT.clear()
+        LI.LAST_LIMIT_REPORT.update(saved)
+    src = inspect.getsource(engine.HalcyonRenderEngine._render_body)
+    a, b, c = (src.find('_join_world_light('),
+               src.find('_light_limit_report('), src.find('render_parallel('))
+    check('in the F12 the World Light joins the list before the report is '
+          'taken and before the worker pool\'s parent reads the lamps',
+          0 <= a < b < c, f'{a} {b} {c}')
+
+
+class _Layout:
+    """A recording layout: the label texts."""
+
+    def __init__(self, rec):
+        self.rec = rec
+        self.active = True
+        self.use_property_split = False
+
+    def prop(self, data, name, **kw):
+        pass
+
+    def column(self, **kw):
+        return _Layout(self.rec)
+
+    row = column
+    box = column
+
+    def separator(self, **kw):
+        pass
+
+    def label(self, **kw):
+        self.rec.append(str(kw.get('text', '')))
+
+    def operator(self, idn, **kw):
+        return types.SimpleNamespace(scope=None)
+
+
+def test_k_the_limit_note_belongs_to_the_scene_that_was_rendered():
+    """Render > Lighting drew 'Last render: N of M lamps not lit' with
+    the lamp names in every scene and every file whose Light Limit and
+    Mode matched the rendered one's. The F12 stamps the report with the
+    scene's session_uid and the panel draws it for that scene only."""
+    from . import fakebpy
+    fakebpy.install()
+    from .. import ui as UI
+    hs = types.SimpleNamespace(max_lights=8, light_limit_mode='BRIGHTEST',
+                               light_falloff_default='INVERSE_SQUARE',
+                               global_ambient=(0, 0, 0),
+                               global_ambient_level=1.0, sss=False,
+                               auto_fix_appended_lamps=True)
+
+    def lighting(**scene):
+        rec = []
+        panel = UI.HALCYON_PT_lighting()
+        panel.layout = _Layout(rec)
+        UI.HALCYON_PT_lighting.draw(panel, types.SimpleNamespace(
+            engine=UI.ENGINE,
+            scene=types.SimpleNamespace(halcyon=hs, **scene)))
+        return rec
+
+    note_ = ['Last render: 2 of 10 lamps not lit', 'P7, P8']
+    saved = dict(LI.LAST_LIMIT_REPORT)
+    try:
+        LI.LAST_LIMIT_REPORT.clear()
+        LI.LAST_LIMIT_REPORT.update(unlit=['P7', 'P8'], total=10,
+                                    max_lights=8, mode='BRIGHTEST', scene=7)
+        other = lighting(session_uid=8, name='Scene')
+        check('a report stamped for another scene (the one rendered was 7, '
+              'this is 8) draws no note', other == [], str(other))
+        check('...nor in a scene object that only has a name',
+              lighting(name='Scene') == [])
+        LI.LAST_LIMIT_REPORT['scene'] = 8
+        check('the scene that was rendered draws its note',
+              lighting(session_uid=8, name='Scene') == note_)
+        hs.max_lights = 12
+        check('...until its limit is no longer the one that render used',
+              lighting(session_uid=8, name='Scene') == [])
+        hs.max_lights = 8
+        LI.LAST_LIMIT_REPORT['scene'] = 'Shot 3'
+        check('a report stamped with a scene name is drawn for the scene '
+              'of that name and no other',
+              lighting(name='Shot 3') == note_
+              and lighting(name='Shot 4') == [])
+        del LI.LAST_LIMIT_REPORT['scene']
+        check('a report without a stamp is still drawn (a script\'s own '
+              'limit_report(remember=True))',
+              lighting(session_uid=8, name='Scene') == note_
+              and lighting() == note_)
+        LI.LAST_LIMIT_REPORT.update(unlit=['Bulb0'], total=8, world_light=1,
+                                    scene=8)
+        check('when the World Light holds a slot the note says so',
+              lighting(session_uid=8) == [
+                  'Last render: 1 of 8 lamps not lit', 'Bulb0',
+                  'The World Light holds one slot'],
+              str(lighting(session_uid=8)))
+    finally:
+        LI.LAST_LIMIT_REPORT.clear()
+        LI.LAST_LIMIT_REPORT.update(saved)
+
+
 def main():
     utf8_console()
     FAILS.clear()
