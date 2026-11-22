@@ -2656,8 +2656,10 @@ DESCRIPTIONS = {
                         "keep their brightness, and with this on its "
                         "Spot, Point and Area lamps go on throwing Light "
                         "Shafts while Volumetric Lights draws their beam "
-                        "(an Area lamp's at Volumetric x 2 Distance^2, "
-                        "the value its slider held there). Off, the rule "
+                        "(an Area lamp's at the value its slider held "
+                        "there: its Volumetric was divided by 2 "
+                        "Distance^2 for the beam, and its shafts follow "
+                        "the slider in that proportion). Off, the rule "
                         "of every scene made since: a lamp whose beam is "
                         "drawn throws no shafts",
     'spot_cone_samples': "Samples along each view ray. Low counts band, and "
@@ -3882,7 +3884,7 @@ class HalcyonLightSettings(PropertyGroup):
                     "raises already carries Distance squared, so above 1 "
                     "it is a large gain as well as a shape")
     volumetric: FloatProperty(
-        name="Volumetric", default=0.0, min=0.0, max=4.0,
+        name="Volumetric", default=0.0, min=0.0, soft_max=4.0, max=1.0e6,
         description="The light this lamp scatters in the air. Spot, Point "
                     "and Area lamps draw their beam -- a cone, a bounded "
                     "glow, a soft-edged slab, layered against the scene's "

@@ -1407,6 +1407,11 @@ def export_light(ob, matrix, unit_scale=1.0):
         lt.spot_exponent = float(getattr(hs, 'spot_exponent', 0.0) or 0.0)
         lt.screen_spot = bool(getattr(hs, 'screen_spot', False))
         lt.volumetric = hs.volumetric
+        # R254: a lamp whose Volumetric the load-time sort of an older
+        # file divided for its beam notes what the dial held, and its
+        # Light Shafts keep reading that (None for every other lamp)
+        from . import light_units
+        lt.shaft_strength = light_units.shaft_strength(la)
         lt.volumetric_occlusion = getattr(hs, 'volumetric_occlusion', False)
         lt.flare = float(getattr(hs, 'flare', 0.0))
         lt.flare_scale = float(getattr(hs, 'flare_scale', 1.0))

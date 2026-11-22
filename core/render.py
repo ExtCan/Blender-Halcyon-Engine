@@ -4646,37 +4646,6 @@ def shadow_read_apart_from_light(scene, st):
     return False
 
 
-def _kept_area_dial(vol, distance):
-    """R254: the Volumetric an Area lamp's slider held before
-    light_units.keep_beams divided it by 2 Distance^2 -- the strength
-    the lamp's Light Shafts had, and keep in a scene that carries the
-    beam_lamp_shafts mark.
-
-    The dial is a float32 and so is the quotient the sort stored, so
-    the product alone lands one step beside the dial about one time in
-    eight (3.0 at Distance 25 came back 3.0000002). The float32 values
-    whose quotient IS the stored one are searched instead -- the dial
-    is one of them. A value of six digits or fewer among them is the
-    number a person typed, and is taken; without one the product
-    stands (a dragged dial: right seven times in eight, one float step
-    off otherwise, and nothing stored can tell the candidates apart)."""
-    d = max(float(distance), 1e-6)
-    k = 2.0 * d * d
-    q = np.float32(vol)
-    p = np.float32(float(q) * k)
-    near = [c for c in (np.nextafter(p, np.float32(-np.inf)), p,
-                        np.nextafter(p, np.float32(np.inf)))
-            if np.float32(float(c) / k) == q]
-
-    def digits(c):
-        return len(np.format_float_positional(c, unique=True)
-                   .replace('.', '').strip('0'))
-    typed = [c for c in near if digits(c) <= 6]
-    if typed:
-        return float(min(typed, key=digits))
-    return float(p)
-
-
 def shaft_sources(scene, settings, vp):
     """Screen positions of lights that scatter, for the light-shaft pass.
 
@@ -4696,8 +4665,11 @@ def shaft_sources(scene, settings, vp):
     stores when it rescales such a scene's Beam Density): there the
     beam lamps go on throwing their shafts, so the file renders the
     frame it rendered. That sort divided each Area lamp's Volumetric by
-    2 Distance^2 (the Area beam reads Distance now), and the shafts
-    read the slider alone, so an Area lamp's strength is put back.
+    2 Distance^2 (the Area beam reads Distance now) and the shafts read
+    the slider alone, so such a lamp carries the strength its shafts
+    keep (Light.shaft_strength, the value the slider held) -- the lamp
+    itself, in whichever scene it throws shafts; a lamp added since
+    carries none and reads its slider.
     """
     out = []
     beams = bool(getattr(settings, 'spot_cones', False))
@@ -4712,12 +4684,13 @@ def shaft_sources(scene, settings, vp):
         if vol <= 0.0:
             continue
         kind = str(light.type).upper()
-        if kind in _VOLUME_KINDS:
-            if beams and not kept:
+        if beams and not kept and kind in _VOLUME_KINDS:
+            continue
+        held = getattr(light, 'shaft_strength', None)
+        if held is not None:
+            vol = float(held)
+            if vol <= 0.0:
                 continue
-            if kept and kind == 'AREA':
-                vol = _kept_area_dial(
-                    vol, getattr(light, 'decay_end', 25.0))
         if kind in ('SUN', 'HEMI'):
             # a directional light has no position: its shafts converge on the
             # vanishing point, which is the direction projected with w = 0

@@ -29,31 +29,44 @@ reads its Distance on top of that (2 D^2). And one Volumetric slider
 used to feed two effects at once, the beam and the Light Shafts; a lamp
 whose beam is drawn throws no shafts now (core/render.shaft_sources).
 An older scene that DREW beams (Render > Lighting > Volumetric Lights
-on, and a Spot, Point or Area lamp with a Volumetric above zero) keeps
-all of it (`keep_beams`):
+on, and it shows a Spot, Point or Area lamp with a Volumetric above
+zero) keeps all of it (`keep_beams`):
 
     its Beam Density                    x 631.65
-    each Area lamp's Volumetric         / (2 Distance^2)
     `scene.halcyon.beam_lamp_shafts`    stored, on: the beam lamps go on
-                                        throwing their shafts, an Area
-                                        lamp's at the value its slider
-                                        held (render._kept_area_dial)
+                                        throwing their shafts beside
+                                        the beam
+    each Area lamp's Volumetric         / (2 Distance^2), and the lamp
+                                        notes what the dial held: its
+                                        Light Shafts go on reading that
 
-A Sun or a hemi draws no beam, so a file whose only Volumetric is a
-Sun's never drew one and is left on the new unit, where the slider's
-0..4 is the working range.
+A Sun or a hemi draws no beam, and a scene is judged by the lamps IT
+shows: one whose only Volumetric is a Sun's never drew a beam and is
+left on the new unit, where the slider's 0..4 is the working range --
+also when another scene of the same file drew one.
 
-THE STATE. Three facts, all stored in the file:
+THE STATE. Four facts, all stored in the file:
 
 * the stamp, `scene.halcyon.light_units_version`: this scene has been
   sorted. Written onto every local scene when a file is loaded, when
   the add-on is enabled over an open file, and before every save.
 * a lamp's stored `area_power`: its units have been decided.
-* the mark, `scene.halcyon.beam_lamp_shafts`: this scene is one of an
-  older file whose beams were kept. Its VALUE is the render's switch
+* the mark, `scene.halcyon.beam_lamp_shafts`: this scene's Beam Density
+  was rescaled from the old unit. Its VALUE is the render's switch
   (the user may turn the kept shafts off); that it is STORED at all,
   on or off, is what the sort reads (`beams_kept`): lamps that join
   such a file from an older Halcyon file are put on its beam unit.
+* the note, a lamp's custom property `halcyon_beam_divided`: this
+  lamp's Volumetric was divided, as the pair (the value the dial was
+  left with, the value it held). The lamp's Light Shafts read the
+  slider alone, so they are given the held value while the dial stands
+  where the sort left it, and move in proportion when it is dragged
+  (`shaft_strength`, carried to the render by export.export_light as
+  Light.shaft_strength). The note is the LAMP's, not the scene's: a
+  lamp added to the same scene afterwards has none and throws its
+  shafts at its slider's value; a scene of the file that has the
+  switch off shows the divided lamp's shafts as it did. A lamp that
+  carries the note is not divided a second time, by any door.
 
 A scene that is unstamped is either older than the stamp or was made
 in this session; the doors below are the places where the two can be
@@ -69,19 +82,25 @@ through it, once.
   zstd or gzip when the file is compressed). A linked datablock cannot
   be saved from here, so its values are written again at each load:
   'BI', and -- while a local scene carries the mark -- an Area lamp's
-  Volumetric over 2 Distance^2 (the value a lamp was left with is
-  remembered on the lamp itself, so a second sort in one session
-  cannot divide it twice -- nor can the add-on being disabled and
-  enabled again -- and a library reload, which reads the lamp again,
-  is divided again).
-  A linked beam lamp counts when the file is asked whether it drew
+  Volumetric over 2 Distance^2 (the note sits on the lamp itself, so a
+  second sort in one session cannot divide it twice -- nor can the
+  add-on being disabled and enabled again -- and a library reload,
+  which reads the lamp again, is divided again).
+  A linked beam lamp counts when a scene is asked whether it drew
   beams.
+* Which scene shows which lamp (`_shown`) is asked of the file's own
+  user map: a lamp is followed up through everything that uses it --
+  its objects, their collections, the objects that instance those to
+  any depth, a Geometry Nodes tree or a particle system that instances
+  them -- until a scene is reached, and a scene shows what its
+  background set shows. A lamp that sits in a collection the scene
+  only INSTANCES draws its beam there like any other.
 * File > Append and Link, drag and drop, the asset browser,
   `bpy.data.libraries.load`: `blend_import_post`, the same search of
   the source file. The import items are sorted first: Area lamps get
   their units; an appended SCENE that arrives unstamped from an
   unsorted file is an older scene and keeps its beams like an opened
-  one (with its own lamps), then takes the stamp; a beam lamp
+  one (judged by the lamps it shows), then takes the stamp; a beam lamp
   appended from an older Halcyon file takes the unit of the file it
   joins when that file has a kept scene, and is named on the console
   when it has none (no dial of the lamp can carry 631.65: the slider
@@ -138,8 +157,9 @@ animated Beam Density (the F-curve writes the dial again); a preset
 applied with its reset over a kept scene (Beam Density and the mark
 return to their defaults together: the scene is on the new unit, its
 Area lamps' divided dials stay); a kept scene's Area beam lamp linked
-from a library that was since re-saved, had drawn beams itself and
-then lost its own mark to such a reset (read as undivided); an Area
+from a library that was since re-saved, had drawn beams itself, lost
+its own mark to such a reset AND had the lamp's note deleted by hand
+(read as undivided); an Area
 beam lamp that joins a kept file from a lamp library saved under
 another engine with no stamp (no sign of Halcyon in its bytes: its
 Volumetric is left as it is); a scene a script writes out with
@@ -219,18 +239,23 @@ _LATE_SCENES = set()
 #: decides what is old)
 _LATE_ON_DISK = [False]
 
-#: the custom property a LINKED Area lamp carries once its Volumetric
-#: was divided for a kept scene: the value it was left with. It lives
-#: on the lamp because that is exactly how long it is true -- a linked
-#: datablock is never saved from here and is read from its library
-#: again at a load or a reload (the property is gone, the dial is the
-#: library's), while it outlives an undo and this add-on being disabled
-#: or updated, as the divided dial does
+#: the note: the custom property an Area lamp carries once its
+#: Volumetric was divided for a kept scene -- the pair (the value the
+#: dial was left with, the value it held). It lives on the lamp because
+#: that is exactly how long it is true: a local lamp is saved with it
+#: and with its divided dial; a linked datablock is never saved from
+#: here and is read from its library again at a load or a reload (the
+#: property is gone, the dial is the library's), while it outlives an
+#: undo and this add-on being disabled or updated, as the divided dial
+#: does
 DIVIDED_KEY = 'halcyon_beam_divided'
 #: the same memory by session_uid, where a lamp takes no custom property
 _DIVIDED = {}
 
-#: what the console has been told since the last load (each line once)
+#: what the console has been told (each line once). The keys name the
+#: datablocks a line is about by session_uid, which no other file's
+#: datablocks share: a file opened while the add-on was disabled (no
+#: load_post ran to forget this) is told its own lines
 _SAID = set()
 
 
@@ -276,6 +301,22 @@ def _uid(idb):
         return None if uid is None else int(uid)
     except Exception:                                           # noqa: BLE001
         return None
+
+
+def _key(idb):
+    """One datablock, under whichever Python object stands for it."""
+    try:
+        return int(idb.as_pointer())
+    except Exception:                                           # noqa: BLE001
+        return id(idb)
+
+
+def _said_key(idb):
+    """What a console line calls a datablock: its session_uid, or its
+    name where it has none."""
+    uid = _uid(idb)
+    return ('name', str(getattr(idb, 'name', ''))) if uid is None \
+        else ('uid', uid)
 
 
 def _stamped(scene):
@@ -480,7 +521,8 @@ def _unsorted_area(light):
 
 
 def _say(key, text):
-    """Print a console line once between two loads."""
+    """Print a console line once (the key names the datablocks it is
+    about; a load forgets what was said)."""
     if key in _SAID:
         return
     _SAID.add(key)
@@ -543,38 +585,232 @@ def _divided_key(light):
     return ('object', id(light)) if key is None else key
 
 
-def _was_divided(light):
-    """The Volumetric a linked lamp was left with by _divide, or None."""
+def _note(light):
+    """The note of a lamp whose Volumetric was divided: (the value the
+    dial was left with, the value it held), or None."""
     try:
-        return float(light[DIVIDED_KEY])
+        left, held = light[DIVIDED_KEY]
+        return float(left), float(held)
     except Exception:                                           # noqa: BLE001
         return _DIVIDED.get(_divided_key(light))
+
+
+def _set_note(light, left, held):
+    try:
+        light[DIVIDED_KEY] = (float(left), float(held))
+    except Exception:                                           # noqa: BLE001
+        _DIVIDED[_divided_key(light)] = (float(left), float(held))
+        return
+    try:
+        light.id_properties_ui(DIVIDED_KEY).update(description=(
+            'Halcyon: this lamp comes from a file made before the '
+            'visible beam\'s unit changed. Its Volumetric was divided '
+            'for the beam (the first value is what the slider was left '
+            'with); its Light Shafts keep the second value, what the '
+            'slider held'))
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
+def shaft_strength(light):
+    """The strength of a lamp's Light Shafts where it is not its
+    Volumetric: a lamp whose dial the sort divided for the beam throws
+    its shafts at the value the dial HELD while it stands where the
+    sort left it, and in proportion once it is moved (the old slider
+    fed both effects). None for a lamp that carries no note -- every
+    lamp of a file made since, and a lamp added to an older file after
+    its sort."""
+    note = _note(light)
+    if note is None:
+        return None
+    left, held = note
+    try:
+        cur = float(light.halcyon.volumetric)
+    except Exception:                                           # noqa: BLE001
+        return None
+    if cur == left:
+        return held
+    if not left > 0.0:
+        return None
+    return held * (cur / left)
 
 
 def _divide(light):
     """An Area lamp's Volumetric over 2 Distance^2: its beam reads
     Distance now, and the kept Beam Density carries the rest. True when
-    the dial was written. A linked lamp is read from its library again
-    at every load and reload, so the value it was left with is
-    remembered on the lamp (DIVIDED_KEY): while it still holds that
-    value it is not divided again."""
+    the dial was written; the lamp then notes what it was left with and
+    what it held (DIVIDED_KEY).
+
+    A lamp that carries a note was divided before and is left alone:
+    its dial stands where that sort left it, or was moved since, on the
+    kept unit. The one exception is a dial that is back at the value it
+    HELD -- a linked lamp read from its older library again by a reload
+    while the note stayed behind -- which is divided again."""
     try:
         hs = light.halcyon
         cur = float(hs.volumetric)
-        linked = not _local(light)
-        if linked and _was_divided(light) == cur:
+        note = _note(light)
+        if note is not None and (cur == note[0] or cur != note[1]):
             return False
         d = _beam_distance(light)
-        hs.volumetric = cur / (2.0 * d * d)
-        if linked:
-            left = float(hs.volumetric)
-            try:
-                light[DIVIDED_KEY] = left
-            except Exception:                                   # noqa: BLE001
-                _DIVIDED[_divided_key(light)] = left
+        want = cur / (2.0 * d * d)
+        hs.volumetric = want
+        left = float(hs.volumetric)
+        _set_note(light, left, cur)
+        if left < want * (1.0 - 1e-5):
+            # the dial's range stopped the quotient short (a Distance
+            # of a millimetre): the shafts keep what the note holds,
+            # the beam is dimmer by the ratio, and the console says so
+            _say(('short', _said_key(light)),
+                 f'[Halcyon] {getattr(light, "name", "?")}: this Area '
+                 f'lamp\'s Volumetric should read {want:.6g} to keep '
+                 f'its beam and stops at {left:.6g} (its Distance is '
+                 f'{d:.6g}): the beam is {left / want:.3g} of what it '
+                 'was. Raise Render > Lighting > Volumetric Lights > '
+                 f'Beam Density by {want / left:.6g} to see it as it '
+                 'was')
         return True
     except Exception:                                           # noqa: BLE001
         return False
+
+
+def _scene_lamps(scene):
+    """The lamp datablocks a scene shows, read from the scene itself:
+    its objects' lamps, those of the collections its objects instance
+    (to any depth) and those of its background set. None when the
+    scene cannot say what its objects are."""
+    out, seen = {}, set()
+
+    def walk(objects):
+        for ob in objects:
+            if getattr(ob, 'type', '') == 'LIGHT':
+                la = getattr(ob, 'data', None)
+                if la is not None:
+                    out[_key(la)] = la
+            coll = getattr(ob, 'instance_collection', None)
+            if coll is None or _key(coll) in seen or str(getattr(
+                    ob, 'instance_type', 'COLLECTION')) != 'COLLECTION':
+                continue
+            seen.add(_key(coll))
+            walk(getattr(coll, 'all_objects', ()))
+
+    sc = scene
+    while sc is not None and _key(sc) not in seen:
+        seen.add(_key(sc))
+        objects = getattr(sc, 'objects', None)
+        if objects is None:
+            return None
+        try:
+            walk(objects)
+        except Exception:                                       # noqa: BLE001
+            return None
+        sc = getattr(sc, 'background_set', None)
+    return list(out.values())
+
+
+def _shown(data, lamps, scenes=()):
+    """Which of `lamps` each scene shows: {_key(scene): [lamp, ...]} for
+    the scenes of `data` and those in `scenes`. A scene that is missing
+    shows none of them; a value of None is a scene that cannot say.
+
+    Blender answers through the file's own user map: each lamp is
+    followed up through everything that uses it -- its objects, their
+    collections, the objects that instance those (to any depth), a
+    Geometry Nodes tree or a particle system that instances them --
+    until a scene is reached, and a scene shows what its background set
+    shows. Nothing that draws a lamp is left out that way (a scene that
+    merely points at a lamp's object, through a constraint, counts as
+    showing it: the mistake is on the side of keeping a beam). Where
+    the data offers no user map the scenes are read directly
+    (_scene_lamps)."""
+    lamps = list(lamps)
+    every = {_key(sc): sc for sc in getattr(data, 'scenes', ())}
+    for sc in scenes or ():
+        every.setdefault(_key(sc), sc)
+    if not lamps:
+        return {}
+    index = None
+    user_map = getattr(data, 'user_map', None)
+    if callable(user_map):
+        try:
+            index = {_key(idb): users for idb, users in user_map().items()}
+        except Exception:                                       # noqa: BLE001
+            index = None
+    out = {}
+    if index is None:
+        want = {_key(la) for la in lamps}
+        for k, sc in every.items():
+            mine = _scene_lamps(sc)
+            out[k] = None if mine is None else {
+                _key(la): la for la in mine if _key(la) in want}
+    else:
+        for la in lamps:
+            seen, front = {_key(la)}, [_key(la)]
+            while front:
+                up = []
+                for k in front:
+                    for user in index.get(k, ()):
+                        ku = _key(user)
+                        if ku in seen:
+                            continue
+                        seen.add(ku)
+                        if ku in every:
+                            out.setdefault(ku, {})[_key(la)] = la
+                        else:
+                            up.append(ku)
+                front = up
+        # a scene shows what its background set shows
+        for k, sc in every.items():
+            hop, seen = getattr(sc, 'background_set', None), {k}
+            while hop is not None and _key(hop) not in seen:
+                seen.add(_key(hop))
+                for kl, la in list((out.get(_key(hop)) or {}).items()):
+                    out.setdefault(k, {})[kl] = la
+                hop = getattr(hop, 'background_set', None)
+    return {k: None if v is None else list(v.values())
+            for k, v in out.items()}
+
+
+def _keep_beams(data, scenes=None, lamps=None, divide=None, shown=None):
+    """keep_beams, returning the scenes whose Beam Density it rescaled.
+    `shown` is _shown's answer for the beam lamps, where the caller has
+    asked already."""
+    if scenes is None:
+        scenes = _old_scenes(data)
+    pool = getattr(data, 'lights', ()) if lamps is None else lamps
+    beam = [la for la in pool if _beam_lamp(la)]
+    drawing = [sc for sc in scenes if getattr(
+        getattr(sc, 'halcyon', None), 'spot_cones', False)]
+    if not beam or not drawing:
+        return []
+    if shown is None:
+        shown = _shown(data, beam, drawing)
+    mine = {_key(la) for la in beam}
+    kept = []
+    for sc in drawing:
+        its = shown.get(_key(sc), ())
+        if its is not None and not any(_key(la) in mine for la in its):
+            # it shows no beam lamp: it never drew a beam
+            continue
+        hs = sc.halcyon
+        try:
+            hs.spot_cone_density = min(
+                float(hs.spot_cone_density) * BEAM_UNIT_GAIN,
+                BEAM_DENSITY_MAX)
+        except Exception:                                       # noqa: BLE001
+            continue
+        kept.append(sc)
+        try:
+            setattr(hs, MARK, True)
+        except Exception:                                       # noqa: BLE001
+            pass
+    if not kept:
+        return []
+    for la in (beam if divide is None else divide):
+        if getattr(la, 'type', '') == 'AREA' and _local(la) \
+                and _beam_lamp(la):
+            _divide(la)
+    return kept
 
 
 def keep_beams(data, scenes=None, lamps=None, divide=None):
@@ -587,59 +823,37 @@ def keep_beams(data, scenes=None, lamps=None, divide=None):
     (default: every lamp of `data`, linked ones included -- a linked
     beam lamp draws its beam like a local one).
 
-    Nothing is touched unless one of those scenes draws beams (Render >
-    Lighting > Volumetric Lights is on) and one of those lamps is a
-    Spot, Point or Area lamp with a Volumetric above zero. A Sun or a
-    hemi has no beam: a file that never drew one is left on the new
-    unit, where the Volumetric slider's 0..4 is the working range.
+    A scene is rescaled when it draws beams (Render > Lighting >
+    Volumetric Lights is on) and SHOWS one of those lamps that is a
+    Spot, Point or Area lamp with a Volumetric above zero (_shown: in
+    its collections, through a collection instance, its background
+    set). A Sun or a hemi has no beam: a scene that never drew one is
+    left on the new unit, where the Volumetric slider's 0..4 is the
+    working range -- whatever the other scenes of its file drew. A
+    scene that cannot say what it shows is judged by the whole list.
 
-    Then, for the scenes that draw beams, Beam Density is multiplied by
-    BEAM_UNIT_GAIN, which is exact for every spot and point lamp. An
-    Area lamp's beam reads its Distance now -- 2 D^2 on top of that --
-    so the Volumetric of each LOCAL Area lamp in `divide` (default:
-    `lamps`) is divided by it (these lamps are on Blender Internal
-    units in such a file, where Distance is the dial the panel shows;
-    the linked ones are sort_linked's, at every load). And every one of
-    `scenes` takes the mark: the lamps are shared by the whole file, so
-    a scene that has the switch off reads the divided dials too, and
-    its Area lamps' Light Shafts need the value put back
-    (core/render.shaft_sources)."""
-    if scenes is None:
-        scenes = _old_scenes(data)
-    pool = getattr(data, 'lights', ()) if lamps is None else lamps
-    beam = [la for la in pool if _beam_lamp(la)]
-    if not beam:
-        return []
-    kept = []
-    for sc in scenes:
-        hs = getattr(sc, 'halcyon', None)
-        try:
-            if hs is None or not getattr(hs, 'spot_cones', False):
-                continue
-            hs.spot_cone_density = min(
-                float(hs.spot_cone_density) * BEAM_UNIT_GAIN,
-                BEAM_DENSITY_MAX)
-            kept.append(str(getattr(sc, 'name', '')))
-        except Exception:                                       # noqa: BLE001
-            pass
-    if not kept:
-        return []
-    for sc in scenes:
-        try:
-            setattr(sc.halcyon, MARK, True)
-        except Exception:                                       # noqa: BLE001
-            pass
-    for la in (beam if divide is None else divide):
-        if getattr(la, 'type', '') == 'AREA' and _local(la) \
-                and _beam_lamp(la):
-            _divide(la)
-    return kept
+    For those scenes Beam Density is multiplied by BEAM_UNIT_GAIN,
+    which is exact for every spot and point lamp, and they take the
+    mark (their beam lamps go on throwing Light Shafts beside the
+    beam). An Area lamp's beam reads its Distance now -- 2 D^2 on top
+    of that -- so the Volumetric of each LOCAL Area beam lamp in
+    `divide` (default: `lamps`) is divided by it (these lamps are on
+    Blender Internal units in such a file, where Distance is the dial
+    the panel shows; the linked ones are sort_linked's, at every load).
+    The lamps are shared by the whole file, so every one of them is
+    divided once a scene was rescaled, and each notes the value its
+    dial held (_divide): its Light Shafts go on reading that, in the
+    rescaled scenes and in a scene that has the switch off alike
+    (shaft_strength)."""
+    return [str(getattr(sc, 'name', ''))
+            for sc in _keep_beams(data, scenes, lamps, divide)]
 
 
 def _report_beams(kept):
+    """Say which scenes had their beams kept (the scenes themselves)."""
     if kept:
-        names = sorted(kept)
-        _say(('beams',) + tuple(names),
+        names = sorted(str(getattr(sc, 'name', '')) for sc in kept)
+        _say(('beams',) + tuple(sorted(_said_key(sc) for sc in kept)),
              f'[Halcyon] Beam Density rescaled by {BEAM_UNIT_GAIN:.2f} '
              'in ' + ', '.join(names[:12])
              + ('...' if len(names) > 12 else '')
@@ -753,7 +967,7 @@ def sort_file(data=None, on_disk_only=False, scenes=None):
             lamps = [la for la in getattr(data, 'lights', ())
                      if not _local(la) or (own_path and file_holds_lamp(
                          own_path, la.name))]
-        _report_beams(keep_beams(
+        _report_beams(_keep_beams(
             data, _old_scenes(data, own_path if on_disk_only else None,
                               scenes), lamps))
         # the linked Area beam lamps of the scenes just marked
@@ -778,20 +992,6 @@ def _item_path(item):
     return ''
 
 
-def _scene_lamps(scene):
-    """The lamp datablocks a scene's objects use."""
-    out = {}
-    try:
-        for ob in scene.objects:
-            if getattr(ob, 'type', '') == 'LIGHT':
-                la = getattr(ob, 'data', None)
-                if la is not None:
-                    out[id(la)] = la
-    except Exception:                                           # noqa: BLE001
-        pass
-    return list(out.values())
-
-
 def sort_import(items, data=None):
     """The append / link sort: what the import items brought, each
     judged by its source file. Returns the names of the Area lamps kept
@@ -801,17 +1001,17 @@ def sort_import(items, data=None):
       file.
     * A local SCENE that arrives unstamped from a file that was never
       sorted is an older scene: its beams are kept as an opened file's
-      are (keep_beams over the scenes that arrived, with the lamps
-      their objects use), and it takes the stamp -- before the next
-      save would stamp it as it stands.
-    * An appended beam lamp from such a file. A lamp of an older scene
-      that arrived goes with that scene: its Area dial is divided when
-      the scene's beams were kept. Any other lamp goes with the file it
-      joins: where that has a kept scene, an Area lamp's Volumetric is
-      divided for it like the ones that were there; where it has none,
-      the lamp is named on the console with the factor its beam lost.
-      An item Blender reused from an earlier append is not a new
-      arrival."""
+      are (keep_beams over the scenes that arrived, each judged by the
+      lamps it shows), and it takes the stamp -- before the next save
+      would stamp it as it stands.
+    * An appended beam lamp from such a file. A lamp that one of the
+      older scenes that arrived shows goes with those scenes: its Area
+      dial is divided when their beams were kept. Any other lamp goes
+      with the file it joins: where that has a kept scene, an Area
+      lamp's Volumetric is divided for it like the ones that were
+      there; where it has none, the lamp is named on the console with
+      the factor its beam lost. An item Blender reused from an earlier
+      append is not a new arrival."""
     data = bpy.data if data is None else data
     kept = []
     seen = set()
@@ -835,9 +1035,9 @@ def sort_import(items, data=None):
                 getattr(idb, 'type', '') == 'LIGHT'
                 and hasattr(idb, 'data')):
             la = getattr(idb, 'data', None)
-        if la is None or id(la) in seen:
+        if la is None or _key(la) in seen:
             continue
-        seen.add(id(la))
+        seen.add(_key(la))
         if _unsorted_area(la):
             marks = file_marks(path) if path else None
             halcyon, is_sorted = marks if marks is not None \
@@ -847,13 +1047,18 @@ def sort_import(items, data=None):
         if _local(la) and _beam_lamp(la) and str(getattr(
                 item, 'append_action', '') or '') != 'REUSE_LOCAL':
             arrived.append((la, path))
-    own = {}
+    own = set()
     beams = []
     if scenes:
+        beam = {_key(la): la for la in getattr(data, 'lights', ())
+                if _beam_lamp(la)}
+        for la, _path in arrived:
+            beam.setdefault(_key(la), la)
+        beam = list(beam.values())
+        shown = _shown(data, beam, scenes)
         for sc in scenes:
-            for la in _scene_lamps(sc):
-                own[id(la)] = la
-        beams = keep_beams(data, scenes, list(own.values()), divide=())
+            own.update(_key(la) for la in shown.get(_key(sc)) or ())
+        beams = _keep_beams(data, scenes, beam, divide=(), shown=shown)
         _report_beams(beams)
         for sc in scenes:
             try:
@@ -864,20 +1069,21 @@ def sort_import(items, data=None):
         joins = file_keeps_beams(data)
         lone = []
         for la, path in arrived:
-            # a lamp of an older scene that arrived goes with that
-            # scene (divided when its beams were kept, left when it
-            # never drew one); any other lamp with the file it joins
-            with_scene = id(la) in own
+            # a lamp one of the older scenes that arrived shows goes
+            # with them (divided when their beams were kept, left when
+            # they never drew one); any other lamp with the file it
+            # joins
+            with_scene = _key(la) in own
             if beams if with_scene else joins:
                 if getattr(la, 'type', '') == 'AREA' and _old_dial(la, path):
                     _divide(la)
             elif not with_scene and _older_file(path):
-                lone.append(la.name)
+                lone.append(la)
         if lone:
-            lone.sort()
-            _say(('lone',) + tuple(lone),
-                 '[Halcyon] ' + ', '.join(lone[:12])
-                 + ('...' if len(lone) > 12 else '')
+            names = sorted(str(la.name) for la in lone)
+            _say(('lone',) + tuple(sorted(_said_key(la) for la in lone)),
+                 '[Halcyon] ' + ', '.join(names[:12])
+                 + ('...' if len(names) > 12 else '')
                  + ': appended from a file made before the visible '
                  'beam\'s unit changed. The same Volumetric drew a '
                  f'beam {BEAM_UNIT_GAIN:.2f} times as bright there '
@@ -911,11 +1117,24 @@ def _data_now():
 
 
 def _report(kept):
-    """Name the lamps kept on Blender Internal units, each once between
-    two loads (a linked lamp is kept again by every later sweep)."""
-    new = sorted(n for n in set(kept) if ('bi', n) not in _SAID)
+    """Name the lamps kept on Blender Internal units, each once (a
+    linked lamp is kept again by every later sweep). A lamp is known by
+    its session_uid, so a lamp of the same name in the next file is
+    named too."""
+    names = set(kept)
+    if not names:
+        return
+    keys = {}
+    for la in getattr(_data_now(), 'lights', None) or ():
+        name = getattr(la, 'name', None)
+        uid = _uid(la)
+        if name in names and (uid is None or uid in _KEPT_BI):
+            keys.setdefault(name, []).append(('bi',) + _said_key(la))
+    new = sorted(n for n in names if any(
+        k not in _SAID for k in keys.get(n, [('bi', 'name', n)])))
     if new:
-        _SAID.update(('bi', n) for n in new)
+        for n in new:
+            _SAID.update(keys.get(n, [('bi', 'name', n)]))
         print(f'[Halcyon] {len(new)} Area lamp(s) from before Power Units '
               'keep their Blender Internal power units: '
               + ', '.join(new[:12])
