@@ -427,11 +427,17 @@ def test_e_the_gpu_twin():
           and stamp == (tuple(GSH.map_digest(f) for f in sm.faces),),
           str(key))
     src = MS._sources(passes)
+    # (R254 shader-size: the tightening steps were SEARCH_STEPS - 1
+    # copies of one block of text, each a copy of the query once a
+    # compiler has inlined it; they are the trips of one loop now -- the
+    # same step the same number of times, written once)
     check('the text reads the pyramid through one function, at most '
           'SEARCH_STEPS times, and branches on what it finds',
           'float hal_sm_near0(' in src and 'if (near < lim) {' in src
-          and src.count('if (near < lim && more > 0.5) {')
-          == (SM.SEARCH_STEPS - 1) * src.count('float hal_sm_near0('),
+          and src.count(f'for (int sn = 1; sn < {SM.SEARCH_STEPS}; sn++) '
+                        '{\n    if (near < lim && more > 0.5) {')
+          == src.count('if (near < lim && more > 0.5) {')
+          == src.count('float hal_sm_near0('),
           f"{src.count('hal_sm_near0(')} mentions in "
           f"{src.count('float hal_sm_near0(')} pass texts")
     # a moved caster re-stamps the same key, and the pyramid follows it

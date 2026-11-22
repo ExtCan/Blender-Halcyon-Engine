@@ -7,17 +7,6 @@ tap tables are the float32 constants `softmap.search_table` /
 and the operations are written in the CPU's own order so a tap lands on the
 same texel on either device.
 
-THE TEXT'S SIZE IS WHAT A DRIVER COMPILES. A GLSL compiler inlines every
-call, so a block of text per tap is a copy of everything the tap calls: the
-first form of this emitter unrolled the search and the filter tap by tap and
-named a cube's six faces in an `if` ladder inside the texel lookup, and one
-sized Point lamp at Samples 4 put 5,800 texel fetches in each material pass
-(175,000 for eight lamps at Samples 16; a driver took tens of seconds and
-gigabytes for one pass, or never finished). The taps are counted loops over
-constant tables now, and a face's rows are fetched at an index computed
-from the face: the same statements per tap in the same order, the same sum,
-one copy of each.
-
 What a fragment pays (F filter taps, B + 1 search taps; 16 and 13 at the
 default Samples 4), in texel fetches of the depth pack:
 
@@ -53,6 +42,29 @@ re-upload texels and leave this text alone. What stays in the text is
 structure: the map's size and atlas cells, the projection, the face count,
 the tap count and the unit tap pattern. Without `mb` the same float32
 values are printed as literals (a direct call, or the plan's literal road).
+
+THE TEXT'S SIZE IS WHAT A DRIVER COMPILES. A GLSL compiler inlines every
+call, so a block of text per tap is a copy of everything the tap calls: the
+first form of this emitter unrolled the search and the filter tap by tap,
+named a cube's six faces in an `if` ladder inside the texel lookup and
+called the search twice and the filter four times, and one sized Point lamp
+at Samples 4 put 5,800 texel fetches in each material pass (175,000 for
+eight lamps at Samples 16; a driver took tens of seconds and gigabytes for
+one pass, or never finished). Three rules keep it small, and none of them
+moves a bit (the statements per tap, their order and every sum are what the
+unrolled text had):
+
+  * a TAP is a trip of a counted loop over a constant table, a FACE is an
+    index computed from the face (its rows are consecutive texels of the
+    lamp's tail, or the literal road's constant tables);
+  * the search, the filter and the pyramid query have ONE call site each:
+    the search and the probe are two rounds of one loop, the lattices that
+    cross-fade four trips of another, so a pass holds two copies of the
+    texel lookup per lamp where it held 282;
+  * on the texel road the functions take the lamp's tail offset and its
+    rows of the pack as ARGUMENTS, so lamps of one structure share one set
+    (`shared_sets`): the second to eighth like lamp is a three-line
+    function.
 """
 
 import numpy as np
@@ -70,13 +82,19 @@ def _vec3(v):
     return 'vec3({}, {}, {})'.format(*(_lit(c) for c in tuple(v)[:3]))
 
 
-def shadow_function(i, meta, mb=None):
-    """`hal_shadow_vis{i}(P, N, L)` for a mapped lamp that takes the
-    per-receiver lookup (the meta carries 'soft': its shape and the
-    map's axes). `mb` is the lamp's tail block in
-    hal_lights, or None to print the values as literals."""
+def _lookup(tag, meta, tx):
+    """The lines of one sized lookup -- its constant tables, its helper
+    functions and the lookup itself -- with every name suffixed `tag`.
+
+    On the texel road (`tx`) the lookup is `hal_sm_vis{tag}(P, N, L, mb,
+    voff)`: `mb` is the lamp's first tail texel and `voff` the first row
+    of its band of the depth pack, both ARGUMENTS, so the text holds
+    structure alone and any lamp of the same structure can call it. On
+    the literal road it is `hal_shadow_vis{tag}(P, N, L)` with the
+    lamp's float32 values printed in."""
     from .material import MAP_FACE, MAP_HEAD, _f, _v3, _v4
 
+    i = tag
     sp = meta['soft']
     shape = sp['shape']
     axes = sp['axes']
@@ -87,7 +105,6 @@ def shadow_function(i, meta, mb=None):
     bias = float(meta['bias'])
     density = float(meta['density'])
     origin = meta['origin']
-    voff = int(meta.get('voff', 0))
     soft = max(float(meta['softness']), 0.0)
     ext = float(meta['extent'])
     cube = len(faces) > 1
@@ -100,28 +117,22 @@ def shadow_function(i, meta, mb=None):
     k = np.float32(size / (2.0 * ext))
     sz, sz1 = _lit(size), _lit(size - 1)
     fetch = 'texelFetch(hal_shadowpack, ivec2(int({}), int({})), 0).r'
-    tx = mb is not None
     # the reach pyramid: one block per face, on the faces' own grid
     # under the lamp's depth cells
     lay = SM.pyr_layout(size)
-    pyr_y = voff + size * int(meta['grid'][1])
+    band = size * int(meta['grid'][1])
     gw = _f(float(grid_w))
 
-    def fb(fi):
-        return mb + MAP_HEAD + fi * MAP_FACE
-
-    def face_cell(g, tag):
+    def face_cell(g, nm):
         # a cube face's column and row on the lamp's grid of cells, in
         # floats: whole numbers, exact, and the row is taken at the half
         # so no rounding of the divide can move it
-        return [f'float {tag}f = float({g});',
-                f'float {tag}r = floor(({tag}f + 0.5) / {gw});',
-                f'float {tag}c = {tag}f - {tag}r * {gw};']
+        return [f'float {nm}f = float({g});',
+                f'float {nm}r = floor(({nm}f + 0.5) / {gw});',
+                f'float {nm}c = {nm}f - {nm}r * {gw};']
 
-    # THE CONSTANT TABLES, ahead of the functions. A compiler inlines
-    # every call, so text that names a face or a tap in a block of its
-    # own is a copy of everything under it per face and per tap; a table
-    # indexed by the face or by a loop's counter is one copy
+    # THE CONSTANT TABLES, ahead of the functions: a table indexed by the
+    # face or by a loop's counter is one copy of what reads it
     C = []
     if cube and not tx:
         # the literal road's per-face values (on the texel road they are
@@ -156,25 +167,26 @@ def shadow_function(i, meta, mb=None):
 
     if tx:
         # the header texels (`material.map_texels`), fetched once
-        head = [f'    vec4 hal_m0 = hal_ltex({mb});',
-                f'    vec4 hal_m1 = hal_ltex({mb + 1});',
-                f'    vec4 hal_m2 = hal_ltex({mb + 2});',
-                f'    vec4 hal_m3 = hal_ltex({mb + 3});']
+        head = ['    vec4 hal_m0 = hal_ltex(mb);',
+                '    vec4 hal_m1 = hal_ltex(mb + 1);',
+                '    vec4 hal_m2 = hal_ltex(mb + 2);',
+                '    vec4 hal_m3 = hal_ltex(mb + 3);']
         x_bias, x_origin = 'hal_m0.w', 'hal_m0.xyz'
         x_near, x_ext, x_texel = 'hal_m1.x', 'hal_m1.y', 'hal_m1.y'
         x_fpn, x_fmn, x_tnf = 'hal_m1.z', 'hal_m1.w', 'hal_m2.x'
         x_sv, x_dens = 'hal_m2.z', 'hal_m2.w'
         K, x_kr, x_cap = 'hal_m3.y', 'hal_m3.z', 'hal_m3.w'
         x_extl = 'hal_m1.y'
+        x_voff = 'voff'
 
         def x_row(fi, r):
-            return f'hal_ltex({fb(fi) + r})'
+            return f'hal_ltex(mb + {MAP_HEAD + fi * MAP_FACE + r})'
 
         def x_axis(fi, a):
-            return f'hal_ltex({fb(fi) + 4 + a}).xyz'
+            return f'hal_ltex(mb + {MAP_HEAD + fi * MAP_FACE + 4 + a}).xyz'
 
         def x_rect(fi, a):
-            return f'hal_ltex({fb(fi) + 7 + a}).xyz'
+            return f'hal_ltex(mb + {MAP_HEAD + fi * MAP_FACE + 7 + a}).xyz'
     else:
         head = []
         x_bias, x_origin = _f(bias), _v3(origin)
@@ -192,6 +204,7 @@ def shadow_function(i, meta, mb=None):
             x_kr = '0.0'
         x_cap = _lit(SM.cap_texels(size, ext, persp))
         x_extl = _lit(ext)
+        x_voff = _f(float(int(meta.get('voff', 0))))
 
         def x_row(fi, r):
             return _v4(np.asarray(faces[fi]['vp'], np.float32)[r])
@@ -223,9 +236,13 @@ def shadow_function(i, meta, mb=None):
         # neighbouring faces (`_CubeFetch`)
         ctx += ', vec3 sax, vec3 uax, vec3 fax'
         cta += ', sax, uax, fax'
+        if tx:
+            ctx += ', int mb, float voff'
+            cta += ', mb, voff'
         inv = _lit(np.float32(2.0 / size))
         L += [f'float hal_sm_occ{i}(float xi, float yi, float cellx, '
-              'float celly, vec3 sax, vec3 uax, vec3 fax)',
+              'float celly, vec3 sax, vec3 uax, vec3 fax'
+              + (', int mb, float voff)' if tx else ')'),
               '{',
               '    float occ = 0.0;',
               f'    if (xi >= 0.0 && xi <= {sz1} && yi >= 0.0 && '
@@ -245,7 +262,7 @@ def shadow_function(i, meta, mb=None):
         # face: the values a six-way `if (g == k)` ladder named (eighteen
         # fetch sites on the texel road, in every copy of this function)
         if tx:
-            L += [f'        int gb = {fb(0) + 4} + g * {MAP_FACE};',
+            L += [f'        int gb = mb + {MAP_HEAD + 4} + g * {MAP_FACE};',
                   '        vec3 sg = hal_ltex(gb).xyz;',
                   '        vec3 ug = hal_ltex(gb + 1).xyz;',
                   '        vec3 fg = hal_ltex(gb + 2).xyz;']
@@ -255,7 +272,7 @@ def shadow_function(i, meta, mb=None):
                   f'        vec3 fg = hal_sm_ax{i}[g * 3 + 2];']
         L += ['        ' + s for s in face_cell('g', 'g')] + \
             [f'        float gx = gc * {_f(size)};',
-             f'        float gy = gr * {_f(size)} + {_f(voff)};']
+             f'        float gy = gr * {_f(size)} + {x_voff};']
         L += ['        float md = d.x * fg.x + d.y * fg.y + d.z * fg.z;',
               '        float ds = d.x * sg.x + d.y * sg.y + d.z * sg.z;',
               '        float du = d.x * ug.x + d.y * ug.y + d.z * ug.z;',
@@ -273,8 +290,12 @@ def shadow_function(i, meta, mb=None):
             return [f'    float xi = {x};',
                     f'    float yi = {y};',
                     f'    float occ = hal_sm_occ{i}(xi, yi, cellx, celly, '
-                    'sax, uax, fax);']
+                    'sax, uax, fax' + (', mb, voff);' if tx else ');')]
     else:
+        if tx:
+            ctx += ', int mb'
+            cta += ', mb'
+
         def texel(x, y):
             return [f'    float xi = clamp({x}, 0.0, {sz1});',
                     f'    float yi = clamp({y}, 0.0, {sz1});',
@@ -338,23 +359,28 @@ def shadow_function(i, meta, mb=None):
           '    float hx = floor(sx * 0.5);',
           '    float hy = floor(sy * 0.5);',
           '    float acc = 0.0;']
-    for dy, wy in ((0.0, '(1.0 - fy)'), (1.0, 'fy')):
-        for dx, wx in ((0.0, '(1.0 - fx)'), (1.0, 'fx')):
-            L += ['    {'] + \
-                texel(f'(x0 + {_f(dx)}) * sx + hx',
-                      f'(y0 + {_f(dy)}) * sy + hy') + \
-                [f'    float pd = {plane("xi + 0.5 - u", "yi + 0.5 - v")};',
-                 f'    acc += ({wx} * {wy}) * '
-                 '((pd - sl <= occ) ? 1.0 : 0.0);',
-                 '    }']
-    L += ['    return acc;', '}']
+    # the four texels, row by row: two trips of two (one copy of the
+    # texel lookup), the weights and the order of the sum as they were
+    # written out -- (1 - fx)(1 - fy), fx (1 - fy), (1 - fx) fy, fx fy
+    L += ['    for (int jy = 0; jy < 2; jy++) {',
+          '    float dy = float(jy);',
+          '    float wy = (jy == 0) ? (1.0 - fy) : fy;',
+          '    for (int jx = 0; jx < 2; jx++) {',
+          '    float dx = float(jx);',
+          '    float wx = (jx == 0) ? (1.0 - fx) : fx;'] + \
+        texel('(x0 + dx) * sx + hx', '(y0 + dy) * sy + hy') + \
+        [f'    float pd = {plane("xi + 0.5 - u", "yi + 0.5 - v")};',
+         '    acc += (wx * wy) * ((pd - sl <= occ) ? 1.0 : 0.0);',
+         '    }',
+         '    }',
+         '    return acc;', '}']
 
     grow = _lit(SM.search_grow(F))
     lamp = 'float Ax, float Ay, float Bx, float By'
     # the search pattern at one footprint t: (blocked taps, the sum of
-    # their depths). Written once; the search and the probe both call it.
-    # The taps are ONE counted loop over the constant table -- the same
-    # taps in the same order, the same statements per tap, the same sum
+    # their depths). The taps are ONE counted loop over the constant
+    # table -- the same taps in the same order, the same statements per
+    # tap, the same sum
     L += [f'vec2 hal_sm_find{i}(float t, {lamp}, {ctx})',
           '{',
           f'    float tg = t * {grow};',
@@ -363,7 +389,7 @@ def shadow_function(i, meta, mb=None):
         # the pad (Softness + SEARCH_PAD) is a texel: each tap's share
         # is the float32 product `search_table` takes, in a statement
         # of its own ahead of the add
-        L += [f'    float pad = hal_ltex({mb + 3}).x;',
+        L += ['    float pad = hal_ltex(mb + 3).x;',
               f'    for (int k = 0; k < {len(tab_s)}; k++) {{',
               f'    float ta = hal_sm_ts{i}[k].x;',
               f'    float tb = hal_sm_ts{i}[k].y;',
@@ -382,8 +408,7 @@ def shadow_function(i, meta, mb=None):
           '    nb += r.x; ds += r.y;',
           '    }',
           '    return vec2(nb, ds);', '}']
-    # the F filter taps on one lattice. Written once; called for one
-    # lattice, for the two that cross-fade, and for a strip's finer ones
+    # the F filter taps on one lattice
     L += [f'float hal_sm_flt{i}(float tf, float fq, float sx, float sy, '
           f'{lamp}, {ctx})',
           '{',
@@ -391,7 +416,7 @@ def shadow_function(i, meta, mb=None):
     if tx:
         # the Softness is a texel: each tap's share is `filter_table`'s
         # float32 product
-        L += [f'    float sv = hal_ltex({mb + 2}).z;',
+        L += ['    float sv = hal_ltex(mb + 2).z;',
               f'    for (int k = 0; k < {len(tab_f)}; k++) {{',
               f'    float ta = hal_sm_tf{i}[k].x;',
               f'    float tb = hal_sm_tf{i}[k].y;',
@@ -409,8 +434,12 @@ def shadow_function(i, meta, mb=None):
           '    }',
           '    return acc;', '}']
 
-    L += [f'float hal_shadow_vis{i}(vec3 P, vec3 N, vec3 L)',
-          '{'] + head + [
+    if tx:
+        L += [f'float hal_sm_vis{i}(vec3 P, vec3 N, vec3 L, int mb, '
+              'float voff)', '{']
+    else:
+        L += [f'float hal_shadow_vis{i}(vec3 P, vec3 N, vec3 L)', '{']
+    L += head + [
           '    float ndl = clamp(dot(N, L), 0.0, 1.0);',
           f'    float sl = {x_bias} * (1.0 + 2.0 * (1.0 - ndl));',
           f'    float pdist = length(P - {x_origin});']
@@ -430,23 +459,11 @@ def shadow_function(i, meta, mb=None):
                  f'({_lit(SM.OFFSET_BASE)} + {_lit(1.0 - SM.OFFSET_BASE)} * '
                  f'clamp(({_lit(SM.GRAZE_HI)} - ndl) / '
                  f'{_lit(SM.GRAZE_HI - SM.NDL_MIN)}, 0.0, 1.0));')
-    L.append('    vec4 ph = vec4(P + N * off_amt, 1.0);')
+    # the first row of the lamp's reach pyramid in the pack: under its
+    # depth cells (whole numbers in floats, exact)
+    L += ['    vec4 ph = vec4(P + N * off_amt, 1.0);',
+          f'    float pyr = {x_voff} + {_f(float(band))};']
 
-    def face_consts(fi):
-        out = [f'sax = {x_axis(fi, 0)};', f'uax = {x_axis(fi, 1)};']
-        if cube:
-            out.append(f'fax = {x_axis(fi, 2)};')
-        if rect:
-            out += [f'e1 = {x_rect(fi, 0)};', f'e2 = {x_rect(fi, 1)};']
-        return out
-
-    L.append('    vec3 sax = vec3(1.0, 0.0, 0.0); '
-             'vec3 uax = vec3(0.0, 1.0, 0.0);')
-    if cube:
-        L.append('    vec3 fax = vec3(0.0, 0.0, 1.0);')
-    if rect:
-        L.append('    vec3 e1 = vec3(0.0, 0.0, 0.0); '
-                 'vec3 e2 = vec3(0.0, 0.0, 0.0);')
     if cube:
         L += ['    vec3 dvec = ph.xyz - ' + x_origin + ';',
               '    vec3 avec = abs(dvec);',
@@ -460,7 +477,7 @@ def shadow_function(i, meta, mb=None):
         # per face was six copies of every fetch): its texels of the
         # lamp's tail at a computed index, or the literal road's tables
         if tx:
-            L.append(f'    int fb = {fb(0)} + face * {MAP_FACE};')
+            L.append(f'    int fb = mb + {MAP_HEAD} + face * {MAP_FACE};')
             row = ['hal_ltex(fb)'] + [f'hal_ltex(fb + {r})'
                                       for r in range(1, 9)]
             ax_at = [f'{row[4 + a]}.xyz' for a in range(3)]
@@ -475,21 +492,26 @@ def shadow_function(i, meta, mb=None):
               f'    float clipw = dot(ph, {row[3]});'] + \
             ['    ' + s for s in face_cell('face', 'fc')] + \
             [f'    float cellx = fcc * {_f(size)};',
-             f'    float celly = fcr * {_f(size)} + {_f(voff)};',
+             f'    float celly = fcr * {_f(size)} + {x_voff};',
              f'    float pbx = fcc * {_f(float(lay["w"]))};',
-             f'    float pby = fcr * {_f(float(lay["h"]))} + '
-             f'{_f(float(pyr_y))};',
-             f'    sax = {ax_at[0]}; uax = {ax_at[1]}; fax = {ax_at[2]};']
+             f'    float pby = fcr * {_f(float(lay["h"]))} + pyr;',
+             f'    vec3 sax = {ax_at[0]};',
+             f'    vec3 uax = {ax_at[1]};',
+             f'    vec3 fax = {ax_at[2]};']
         if rect:
-            L.append(f'    e1 = {re_at[0]}; e2 = {re_at[1]};')
+            L += [f'    vec3 e1 = {re_at[0]};', f'    vec3 e2 = {re_at[1]};']
     else:
         L += [f'    float clipx = dot(ph, {x_row(0, 0)});',
               f'    float clipy = dot(ph, {x_row(0, 1)});',
               f'    float clipz = dot(ph, {x_row(0, 2)});',
               f'    float clipw = dot(ph, {x_row(0, 3)});',
-              f'    float cellx = 0.0; float celly = {_f(voff)};',
-              f'    float pbx = 0.0; float pby = {_f(float(pyr_y))};'] + \
-             ['    ' + s for s in face_consts(0)]
+              f'    float cellx = 0.0; float celly = {x_voff};',
+              '    float pbx = 0.0; float pby = pyr;',
+              f'    vec3 sax = {x_axis(0, 0)};',
+              f'    vec3 uax = {x_axis(0, 1)};']
+        if rect:
+            L += [f'    vec3 e1 = {x_rect(0, 0)};',
+                  f'    vec3 e2 = {x_rect(0, 1)};']
     eps = 1e-6
     L += [f'    float w = abs(clipw) < {_f(eps)} ? {_f(eps)} : clipw;',
           '    float nx = clipx / w;',
@@ -550,14 +572,14 @@ def shadow_function(i, meta, mb=None):
     # its own depth less the bias within reach: it is lit and runs no
     # search. A footprint with no lamp term asks one reach, the pad's
     if tx:
-        L.append(f'    float padp = hal_ltex({mb + 3}).x + 1.0;')
+        L.append('    float padp = hal_m3.x + 1.0;')
     else:
         L.append(f'    float padp = {_lit(np.float32(np.float32(soft + SM.SEARCH_PAD) + np.float32(1.0)))};')
     t_of = ('min(max(1.0 / max(near, 1e-9) - dr, 0.0), capt)' if persp
             else 'min(max(dr - near, 0.0), capt)')
     near_x = ', pby, dlow' if cube else ', pby'
     if cube:
-        dm = f'hal_ltex({mb + 4}).x' if tx else \
+        dm = 'hal_ltex(mb + 4).x' if tx else \
             _lit(np.float32(float(sp['d_min'])))
         L.append(f'    float dlow = {dm} * {_lit(SM._SEAM_SLACK)};')
     L += [f'    float r0 = (amax > 0.0 ? {x_cap} * {grow} : 0.0) + padp;',
@@ -566,14 +588,16 @@ def shadow_function(i, meta, mb=None):
           ('    float lim = 1.0 / dr - sl;' if persp
            else '    float lim = dr - sl;'),
           '    float more = amax > 0.0 ? 1.0 : 0.0;']
-    for _step in range(1, SM.SEARCH_STEPS):
-        L += ['    if (near < lim && more > 0.5) {',
-              f'    float q = hal_sm_near{i}(u, v, '
-              f'ts * {grow} * amax + padp, pbx{near_x});',
-              '    more = q > near ? 1.0 : 0.0;',
-              '    near = max(near, q);',
-              f'    ts = {t_of};',
-              '    }']
+    # (the steps are trips of one loop: one copy of the query)
+    L += [f'    for (int sn = 1; sn < {int(SM.SEARCH_STEPS)}; sn++) {{',
+          '    if (near < lim && more > 0.5) {',
+          f'    float q = hal_sm_near{i}(u, v, '
+          f'ts * {grow} * amax + padp, pbx{near_x});',
+          '    more = q > near ? 1.0 : 0.0;',
+          '    near = max(near, q);',
+          f'    ts = {t_of};',
+          '    }',
+          '    }']
 
     # the blocker search; then, only where it is undecided, the probe;
     # then, only where THAT is undecided, the filter
@@ -601,7 +625,7 @@ def shadow_function(i, meta, mb=None):
               '    if (up > 0.0 && room > 0.0 && top >= zeps + rise - pz) '
               '{ near = lim; }']
     else:
-        fz = f'hal_ltex({fb(0) + 6}).z' if tx else \
+        fz = f'hal_ltex(mb + {MAP_HEAD + 6}).z' if tx else \
             _lit(np.float32(axes[0][2][2]))
         L += [f'    float down = -({fz});',
               f'    float hden = max(down, 1e-12) * {K};',
@@ -614,33 +638,37 @@ def shadow_function(i, meta, mb=None):
               '{ near = lim; }']
     L.append('    }')
 
+    find = f'hal_sm_find{i}({{}}, Ax, Ay, Bx, By, {cta})'
+    t_from = ('min(max(1.0 / max({d}, 1e-9) - dr, 0.0), {t})' if persp
+              else 'min(max(dr - {d}, 0.0), {t})')
+    # the search at ts and the probe at the footprint the search's
+    # own casters give are two ROUNDS of one loop (one copy of the
+    # search): a round runs where the round before left the fragment
+    # undecided, and narrows the footprint to what its casters give.
+    # A footprint with no lamp term (a lamp of size 0 under the
+    # user's Softness) puts the probe's taps exactly on the
+    # search's: its round keeps the search's result
     L += ['    if (near < lim) {',
-          f'    vec2 fs = hal_sm_find{i}(ts, Ax, Ay, Bx, By, {cta});',
-          '    float nb = fs.x; float dsum = fs.y;',
-          f'    if (nb >= {nt}) {{ lit = 0.0; }}',
-          '    else if (nb > 0.0) {',
-          '    float davg = dsum / max(nb, 1.0);']
-    if persp:
-        L.append('    float tp = min(max(1.0 / max(davg, 1e-9) - dr, 0.0), '
-                 'ts);')
-    else:
-        L.append('    float tp = min(max(dr - davg, 0.0), ts);')
-    # a footprint with no lamp term (a lamp of size 0 under the user's
-    # Softness) puts the probe's taps exactly on the search's: skipped
-    L += ['    vec2 fp = fs;',
-          '    if (amax > 0.0) {',
-          f'    fp = hal_sm_find{i}(tp, Ax, Ay, Bx, By, {cta});',
+          '    float tq = ts;',
+          '    vec2 fr = vec2(0.0, 0.0);',
+          '    int rnd = 0;',
+          '    for (int ri = 0; ri < 2; ri++) {',
+          '    if (rnd == ri) {',
+          '    if (ri == 0 || amax > 0.0) {',
+          '    fr = ' + find.format('tq') + ';',
           '    }',
-          '    float nb2 = fp.x; float dsum2 = fp.y;',
-          f'    if (nb2 >= {nt}) {{ lit = 0.0; }}',
-         '    else if (nb2 > 0.0) {',
-         # the estimate again, from the casters the probe itself found
-         '    float davg2 = dsum2 / max(nb2, 1.0);',
-         ('    float tf = min(max(1.0 / max(davg2, 1e-9) - dr, 0.0), tp);'
-          if persp else
-          '    float tf = min(max(dr - davg2, 0.0), tp);'),
-         # the lamp's penumbra and the Softness add in quadrature
-         '    float rl = tf * amax;']
+          f'    if (fr.x >= {nt}) {{ lit = 0.0; }}',
+          '    else if (fr.x > 0.0) {',
+          '    float davg = fr.y / max(fr.x, 1.0);',
+          '    tq = ' + t_from.format(d='davg', t='tq') + ';',
+          '    rnd = ri + 1;',
+          '    }',
+          '    }',
+          '    }',
+          '    if (rnd == 2) {',
+          '    float tf = tq;']
+    # the lamp's penumbra and the Softness add in quadrature
+    L.append('    float rl = tf * amax;')
     if tx:
         L += [f'    float sq = {x_sv} * {x_sv};',
               '    float rtex = sqrt(rl * rl + sq);']
@@ -666,34 +694,93 @@ def shadow_function(i, meta, mb=None):
     for lv in SM.ANISO_STEPS:
         L.append(f'    if (kq >= {_f(lv)}) {{ k0 = {_f(lv)}; }}')
     flt = f'hal_sm_flt{i}(tf, fq, {{}}, Ax, Ay, Bx, By, {cta})'
-
-    def lattice(st, k):
-        # (the stride across the short side, the call on that lattice)
-        thin = f'max({st} / {k}, 1.0)'
-        return flt.format(f'thx > 0.5 ? {thin} : {st}, '
-                          f'thx > 0.5 ? {st} : {thin}')
     L += [f'    float wa = clamp((kq / k0 - {_lit(SM.ANISO_FROM)}) / '
           f'{_lit(2.0 - SM.ANISO_FROM)}, 0.0, 1.0);',
-          '    float thx = rx <= ry ? 1.0 : 0.0;',
-          f'    float acc0 = {lattice("st0", "k0")};',
-          '    if (wa > 0.0) {',
-          f'    float acc0f = {lattice("st0", "(k0 * 2.0)")};',
-          '    acc0 = acc0 * (1.0 - wa) + acc0f * wa;',
+          '    float thx = rx <= ry ? 1.0 : 0.0;']
+    # the lattices are four TRIPS of one loop (one copy of the
+    # filter): the stride st0, st0 finer across a strip's short
+    # side, then the same two at the stride above. A trip runs where
+    # its weight is not zero -- the finer ones where the footprint is
+    # a strip (wa), the wider ones where two strides cross-fade (wb)
+    # -- and each pair blends exactly as it was written out
+    L += ['    float lat0 = 0.0; float lat1 = 0.0;',
+          '    for (int li = 0; li < 4; li++) {',
+          '    float fine = (li == 1 || li == 3) ? 1.0 : 0.0;',
+          '    float wide = (li >= 2) ? 1.0 : 0.0;',
+          '    if ((fine < 0.5 || wa > 0.0) && '
+          '(wide < 0.5 || wb > 0.0)) {',
+          '    float stj = (wide > 0.5) ? st0 * 2.0 : st0;',
+          '    float kj = (fine > 0.5) ? k0 * 2.0 : k0;',
+          # (the stride across the short side)
+          '    float thin = max(stj / kj, 1.0);',
+          '    float al = ' + flt.format(
+              'thx > 0.5 ? thin : stj, thx > 0.5 ? stj : thin') + ';',
+          '    if (fine < 0.5) {',
+          '    if (wide < 0.5) { lat0 = al; } else { lat1 = al; }',
+          '    } else {',
+          '    if (wide < 0.5) { lat0 = lat0 * (1.0 - wa) + al * wa; }',
+          '    else { lat1 = lat1 * (1.0 - wa) + al * wa; }',
           '    }',
-          f'    lit = acc0 / {fn};',
+          '    }',
+          '    }',
+          f'    lit = lat0 / {fn};',
           '    if (wb > 0.0) {',
-          '    float st1 = st0 * 2.0;',
-          f'    float acc1 = {lattice("st1", "k0")};',
-          '    if (wa > 0.0) {',
-          f'    float acc1f = {lattice("st1", "(k0 * 2.0)")};',
-          '    acc1 = acc1 * (1.0 - wa) + acc1f * wa;',
-          '    }',
-          f'    lit = lit * (1.0 - wb) + (acc1 / {fn}) * wb;',
-          '    }',
-         '    }',
-         '    }',
-         '    }',
-         '    }',
-         f'    return 1.0 - (1.0 - lit) * {x_dens};',
-         '}']
+          f'    lit = lit * (1.0 - wb) + (lat1 / {fn}) * wb;',
+          '    }']
+    L += ['    }'] * 3
+    L += [f'    return 1.0 - (1.0 - lit) * {x_dens};',
+          '}']
+    return L
+
+
+def shadow_function(i, meta, mb=None, owner=None):
+    """`hal_shadow_vis{i}(P, N, L)` for a mapped lamp that takes the
+    per-receiver lookup (the meta carries 'soft': its shape and the
+    map's axes). `mb` is the lamp's tail block in hal_lights, or None to
+    print the values as literals.
+
+    On the texel road the lamp's function is a call of the lookup
+    `hal_sm_vis{owner}` with the lamp's tail offset and its first row of
+    the depth pack. `owner` is the lamp whose text holds that lookup
+    (`shared_sets`); None or `i` writes the lookup here, under this
+    lamp's own index."""
+    from .material import _f
+    if mb is None:
+        return '\n'.join(_lookup(i, meta, False)) + '\n'
+    own = i if owner is None else int(owner)
+    L = _lookup(i, meta, True) if own == i else []
+    L += [f'float hal_shadow_vis{i}(vec3 P, vec3 N, vec3 L)',
+          '{',
+          f'    return hal_sm_vis{own}(P, N, L, {int(mb)}, '
+          f'{_f(float(int(meta.get("voff", 0))))});',
+          '}']
     return '\n'.join(L) + '\n'
+
+
+def shared_sets(shadows, tail):
+    """{lamp index: owner index} for the sized mapped lamps of a pass that
+    need no lookup text of their own: an EARLIER lamp's lookup, called
+    with this lamp's tail offset, is the same text. `shadows` is the
+    pass's list of shadow metas and `tail` the hal_lights tail layout
+    (None on the literal road, where every value is in the text and
+    nothing is shared).
+
+    Two lamps share when their lookups are the same TEXT under one name,
+    which is decided by comparing the texts themselves: whatever the
+    emitter bakes -- the map's size and grid, the projection, the face
+    count, the lamp's shape kind, the tap counts and unit taps, the
+    midpoint rule -- keeps two lamps apart without a list of what that is
+    to keep in step with the emitter."""
+    if tail is None:
+        return {}
+    first, out = {}, {}
+    for i, meta in enumerate(shadows or ()):
+        if meta is None or meta.get('ray') or not meta.get('soft') \
+                or tail['map'].get(i) is None:
+            continue
+        key = '\n'.join(_lookup('', meta, True))
+        if key in first:
+            out[i] = first[key]
+        else:
+            first[key] = i
+    return out
