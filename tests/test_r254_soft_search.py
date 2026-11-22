@@ -430,12 +430,14 @@ def test_e_the_gpu_twin():
     # (R254 shader-size: the tightening steps were SEARCH_STEPS - 1
     # copies of one block of text, each a copy of the query once a
     # compiler has inlined it; they are the trips of one loop now -- the
-    # same step the same number of times, written once)
+    # same step the same number of times, written once. `zk` is 0: the
+    # loops' first trip is read from the lamp's texels so that no
+    # compiler writes them out again)
     check('the text reads the pyramid through one function, at most '
           'SEARCH_STEPS times, and branches on what it finds',
           'float hal_sm_near0(' in src and 'if (near < lim) {' in src
-          and src.count(f'for (int sn = 1; sn < {SM.SEARCH_STEPS}; sn++) '
-                        '{\n    if (near < lim && more > 0.5) {')
+          and src.count(f'for (int sn = 1 + zk; sn < {SM.SEARCH_STEPS}; '
+                        'sn++) {\n    if (near < lim && more > 0.5) {')
           == src.count('if (near < lim && more > 0.5) {')
           == src.count('float hal_sm_near0('),
           f"{src.count('hal_sm_near0(')} mentions in "

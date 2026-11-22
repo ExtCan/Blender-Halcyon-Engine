@@ -170,7 +170,9 @@ def _lookup(tag, meta, tx):
         head = ['    vec4 hal_m0 = hal_ltex(mb);',
                 '    vec4 hal_m1 = hal_ltex(mb + 1);',
                 '    vec4 hal_m2 = hal_ltex(mb + 2);',
-                '    vec4 hal_m3 = hal_ltex(mb + 3);']
+                '    vec4 hal_m3 = hal_ltex(mb + 3);',
+                # (the loops' first trip: 0, see z0 below)
+                '    int zk = int(min(hal_m3.x, 0.0));']
         x_bias, x_origin = 'hal_m0.w', 'hal_m0.xyz'
         x_near, x_ext, x_texel = 'hal_m1.x', 'hal_m1.y', 'hal_m1.y'
         x_fpn, x_fmn, x_tnf = 'hal_m1.z', 'hal_m1.w', 'hal_m2.x'
@@ -215,6 +217,20 @@ def _lookup(tag, meta, tx):
         def x_rect(fi, a):
             return _vec3(SM.rect_axes(shape, axes[fi])[a])
 
+    # WHERE THE LOOPS START. On the texel road every counted loop of the
+    # lookup starts at `zk`, an int that is 0 at run time and that no
+    # compiler can know to be: min(the search pad, 0), and the pad is the
+    # Softness plus SEARCH_PAD, never below 2. A compiler that sees a
+    # constant trip count may write the loop out trip by trip, which is
+    # the text this emitter no longer writes (four lattices of 64 taps of
+    # four texels are 1,024 copies of the texel lookup again); a loop
+    # whose first trip it cannot know stays a loop. Measured on the one
+    # driver at hand (Mesa llvmpipe, which unrolls in part): compile and
+    # link of a pass 16 to 25 % shorter, the cold first draw 30 % shorter,
+    # warm frames the same. The literal road has no texel to read and
+    # keeps the constant 0
+    z0, z1 = ('zk', '1 + zk') if tx else ('0', '1')
+
     if persp:
         def plane(du, dv):
             return f'(1.0 / max(dr + gu * ({du}) + gv * ({dv}), dr))'
@@ -237,8 +253,8 @@ def _lookup(tag, meta, tx):
         ctx += ', vec3 sax, vec3 uax, vec3 fax'
         cta += ', sax, uax, fax'
         if tx:
-            ctx += ', int mb, float voff'
-            cta += ', mb, voff'
+            ctx += ', int mb, float voff, int zk'
+            cta += ', mb, voff, zk'
         inv = _lit(np.float32(2.0 / size))
         L += [f'float hal_sm_occ{i}(float xi, float yi, float cellx, '
               'float celly, vec3 sax, vec3 uax, vec3 fax'
@@ -293,8 +309,8 @@ def _lookup(tag, meta, tx):
                     'sax, uax, fax' + (', mb, voff);' if tx else ');')]
     else:
         if tx:
-            ctx += ', int mb'
-            cta += ', mb'
+            ctx += ', int mb, int zk'
+            cta += ', mb, zk'
 
         def texel(x, y):
             return [f'    float xi = clamp({x}, 0.0, {sz1});',
@@ -362,10 +378,10 @@ def _lookup(tag, meta, tx):
     # the four texels, row by row: two trips of two (one copy of the
     # texel lookup), the weights and the order of the sum as they were
     # written out -- (1 - fx)(1 - fy), fx (1 - fy), (1 - fx) fy, fx fy
-    L += ['    for (int jy = 0; jy < 2; jy++) {',
+    L += [f'    for (int jy = {z0}; jy < 2; jy++) {{',
           '    float dy = float(jy);',
           '    float wy = (jy == 0) ? (1.0 - fy) : fy;',
-          '    for (int jx = 0; jx < 2; jx++) {',
+          f'    for (int jx = {z0}; jx < 2; jx++) {{',
           '    float dx = float(jx);',
           '    float wx = (jx == 0) ? (1.0 - fx) : fx;'] + \
         texel('(x0 + dx) * sx + hx', '(y0 + dy) * sy + hy') + \
@@ -390,13 +406,13 @@ def _lookup(tag, meta, tx):
         # is the float32 product `search_table` takes, in a statement
         # of its own ahead of the add
         L += ['    float pad = hal_ltex(mb + 3).x;',
-              f'    for (int k = 0; k < {len(tab_s)}; k++) {{',
+              f'    for (int k = {z0}; k < {len(tab_s)}; k++) {{',
               f'    float ta = hal_sm_ts{i}[k].x;',
               f'    float tb = hal_sm_ts{i}[k].y;',
               '    float pa = pad * ta;',
               '    float pb = pad * tb;']
     else:
-        L += [f'    for (int k = 0; k < {len(tab_s)}; k++) {{',
+        L += [f'    for (int k = {z0}; k < {len(tab_s)}; k++) {{',
               f'    float ta = hal_sm_ts{i}[k].x;',
               f'    float tb = hal_sm_ts{i}[k].y;',
               f'    float pa = hal_sm_ts{i}[k].z;',
@@ -417,13 +433,13 @@ def _lookup(tag, meta, tx):
         # the Softness is a texel: each tap's share is `filter_table`'s
         # float32 product
         L += ['    float sv = hal_ltex(mb + 2).z;',
-              f'    for (int k = 0; k < {len(tab_f)}; k++) {{',
+              f'    for (int k = {z0}; k < {len(tab_f)}; k++) {{',
               f'    float ta = hal_sm_tf{i}[k].x;',
               f'    float tb = hal_sm_tf{i}[k].y;',
               '    float sa = sv * ta;',
               '    float sb = sv * tb;']
     else:
-        L += [f'    for (int k = 0; k < {len(tab_f)}; k++) {{',
+        L += [f'    for (int k = {z0}; k < {len(tab_f)}; k++) {{',
               f'    float ta = hal_sm_tf{i}[k].x;',
               f'    float tb = hal_sm_tf{i}[k].y;',
               f'    float sa = hal_sm_tf{i}[k].z;',
@@ -589,7 +605,7 @@ def _lookup(tag, meta, tx):
            else '    float lim = dr - sl;'),
           '    float more = amax > 0.0 ? 1.0 : 0.0;']
     # (the steps are trips of one loop: one copy of the query)
-    L += [f'    for (int sn = 1; sn < {int(SM.SEARCH_STEPS)}; sn++) {{',
+    L += [f'    for (int sn = {z1}; sn < {int(SM.SEARCH_STEPS)}; sn++) {{',
           '    if (near < lim && more > 0.5) {',
           f'    float q = hal_sm_near{i}(u, v, '
           f'ts * {grow} * amax + padp, pbx{near_x});',
@@ -652,7 +668,7 @@ def _lookup(tag, meta, tx):
           '    float tq = ts;',
           '    vec2 fr = vec2(0.0, 0.0);',
           '    int rnd = 0;',
-          '    for (int ri = 0; ri < 2; ri++) {',
+          f'    for (int ri = {z0}; ri < 2; ri++) {{',
           '    if (rnd == ri) {',
           '    if (ri == 0 || amax > 0.0) {',
           '    fr = ' + find.format('tq') + ';',
@@ -704,7 +720,7 @@ def _lookup(tag, meta, tx):
     # a strip (wa), the wider ones where two strides cross-fade (wb)
     # -- and each pair blends exactly as it was written out
     L += ['    float lat0 = 0.0; float lat1 = 0.0;',
-          '    for (int li = 0; li < 4; li++) {',
+          f'    for (int li = {z0}; li < 4; li++) {{',
           '    float fine = (li == 1 || li == 3) ? 1.0 : 0.0;',
           '    float wide = (li >= 2) ? 1.0 : 0.0;',
           '    if ((fine < 0.5 || wa > 0.0) && '

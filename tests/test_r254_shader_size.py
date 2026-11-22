@@ -165,7 +165,12 @@ def _srcs(passes):
 
 _FN = re.compile(r'^(?:float|vec2|vec3|vec4|ivec2|int|bool|void)\s+(\w+)'
                  r'\s*\(([^;{)]*)\)\s*\{', re.M)
-_FOR = re.compile(r'for \(int (\w+) = (\d+); \1 < (\d+); \1\+\+\) \{')
+#: a counted loop of the lookup: its counter, its first trip (a number
+#: on the literal road; on the texel road `zk`, the zero no compiler can
+#: know -- gpu/softmap `z0`) and the trip it stops before
+_FOR = re.compile(r'for \(int (\w+) = (\d+|zk|1 \+ zk); \1 < (\d+); '
+                  r'\1\+\+\) \{')
+_FIRST = {'zk': 0, '1 + zk': 1}
 
 
 def _close(src, start):
@@ -233,8 +238,10 @@ def _unroll_body(body):
         end = _close(body, m.end())
         inner = body[m.end():end - 1]
         var = re.compile(r'\b' + m.group(1) + r'\b')
+        first = _FIRST.get(m.group(2))
+        first = int(m.group(2)) if first is None else first
         trips = ''.join('{' + var.sub(str(v), inner) + '}\n'
-                        for v in range(int(m.group(2)), int(m.group(3))))
+                        for v in range(first, int(m.group(3))))
         body = body[:m.start()] + trips + body[end:]
 
 
@@ -349,16 +356,30 @@ def test_b_one_call_site_each():
                   'tap and a filter tap have one call site each',
                   calls == want, str(calls))
             F, B = SM.tap_counts(samples)
+            k0 = 'zk' if road == 'texel' else '0'
             check(f'{label}, {road} road: the taps are counted loops over '
                   f'constant tables ({B + 1} and {F} trips)',
-                  f'for (int k = 0; k < {B + 1}; k++)' in src
-                  and f'for (int k = 0; k < {F}; k++)' in src
+                  f'for (int k = {k0}; k < {B + 1}; k++)' in src
+                  and f'for (int k = {k0}; k < {F}; k++)' in src
                   and re.search(r'const vec[24] hal_sm_ts\d*\[%d\]' % (B + 1),
                                 src) is not None
                   and re.search(r'const vec[24] hal_sm_tf\d*\[%d\]' % F,
                                 src) is not None)
             check(f'{label}, {road} road: no ladder names a cube face',
                   'if (g == ' not in src and 'if (face == ' not in src)
+            # a loop whose first trip the compiler cannot know stays a
+            # loop: on the texel road every loop of the lookup starts at
+            # a zero read from the lamp's texels
+            firsts = [m.group(2) for n, (a, b) in _functions(src).items()
+                      if n.startswith(('hal_sm_', 'hal_shadow_vis'))
+                      for m in _FOR.finditer(src[a:b])]
+            check(f'{label}, {road} road: the lookup has seven loops, and '
+                  + ('none starts at a constant' if road == 'texel'
+                     else 'they start at the constant (no texel to read)'),
+                  len(firsts) == 7
+                  and all((f in _FIRST) == (road == 'texel') for f in firsts)
+                  and ('int zk = int(min(hal_m3.x, 0.0));' in src)
+                  == (road == 'texel'), str(firsts))
             if cube:
                 # (the tree before: 282 copies per lamp at Samples 4)
                 check(f'{label}, {road} road: the pass holds two copies of '
