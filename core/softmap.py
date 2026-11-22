@@ -205,12 +205,20 @@ def lamp_shape(light):
         return {'kind': 'SUN', 'tan': float(np.tan(ang * 0.5))}
     if kind == 'AREA':
         asz = getattr(light, 'area_size', (0.0, 0.0)) or (0.0, 0.0)
-        hx, hy = float(asz[0]) * 0.5, float(asz[1]) * 0.5
+        # a one-element Size is a square (lights.area_lit_sides)
+        hx = float(asz[0]) * 0.5
+        hy = (float(asz[1]) if len(asz) > 1 else float(asz[0])) * 0.5
         if hx <= 0.0 and hy <= 0.0:
             return None
-        ax = np.asarray(getattr(light, 'area_x', (1, 0, 0)), np.float64)
+        # axes left None are the default axes, as lights.area_corners
+        # reads them: a getattr default does not cover an attribute that
+        # is PRESENT and None (a hand-built lamp), and the rectangle
+        # built from None was a 0-d NaN that raised in rect_axes
+        ax = getattr(light, 'area_x', None)
+        ax = np.asarray((1.0, 0.0, 0.0) if ax is None else ax, np.float64)
         ax = ax / max(float(np.linalg.norm(ax)), 1e-9)
-        ay = np.asarray(getattr(light, 'area_y', (0, 1, 0)), np.float64)
+        ay = getattr(light, 'area_y', None)
+        ay = np.asarray((0.0, 1.0, 0.0) if ay is None else ay, np.float64)
         ay = ay / max(float(np.linalg.norm(ay)), 1e-9)
         disc = str(getattr(light, 'area_shape', 'SQUARE')) \
             in ('DISK', 'ELLIPSE')

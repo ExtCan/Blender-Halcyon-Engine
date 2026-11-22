@@ -1033,6 +1033,87 @@ def test_k_the_limit_note_belongs_to_the_scene_that_was_rendered():
         LI.LAST_LIMIT_REPORT.update(saved)
 
 
+# ----------------------- 5. an Area lamp with its axes left None, Shadow Maps
+
+
+def _area_scene(st, **kw):
+    lt = Light(type='AREA', name='A', position=(1.5, -1.0, 4.0),
+               direction=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0),
+               energy=3.0, shadow='MAP')
+    lt.area_size = (1.2, 0.6)
+    for k, v in kw.items():
+        setattr(lt, k, v)
+    return _scene([lt], st, parts=[
+        plane(z=0.0, size=12.0, mat=0, obj=0),
+        cube(centre=(0.5, 0.0, 1.0), size=1.2, mat=1, obj=1)])
+
+
+def _try_render(sc, st):
+    try:
+        return _render(sc, st), ''
+    except Exception as exc:                                    # noqa: BLE001
+        return None, f'{type(exc).__name__}: {exc}'
+
+
+def test_l_an_area_lamp_with_no_axes_renders_under_shadow_maps():
+    """A hand-built Area lamp whose area_x / area_y are None (the
+    lighting code reads them as the default axes) raised in the sized
+    shadow lookup at more than one Sample: softmap.lamp_shape built the
+    rectangle from None. It renders as the default axes do."""
+    from ..core import softmap as SM
+    plain = Light(type='AREA', area_size=(1.2, 0.6))
+    bare = Light(type='AREA', area_size=(1.2, 0.6))
+    bare.area_x = bare.area_y = None
+    a, b = SM.lamp_shape(plain), SM.lamp_shape(bare)
+    check('lamp_shape reads None axes as the default axes (1, 0, 0) and '
+          '(0, 1, 0), as lights.area_corners does',
+          a['kind'] == b['kind'] == 'RECT'
+          and np.shape(b['E1']) == (3,) and np.array_equal(a['E1'], b['E1'])
+          and np.array_equal(a['E2'], b['E2']), f"{b['E1']} {b['E2']}")
+    one = Light(type='AREA', area_size=(1.2,))
+    try:
+        c = SM.lamp_shape(one)
+        d = SM.lamp_shape(Light(type='AREA', area_size=(1.2, 1.2)))
+        ok = np.array_equal(c['E1'], d['E1']) and np.array_equal(c['E2'],
+                                                                 d['E2'])
+    except Exception:                                           # noqa: BLE001
+        ok = False
+    check('...and a one-element Size as a square (lights.area_lit_sides)',
+          ok)
+    for samples in (4, 1):
+        st = _settings(shadow_default='MAP', shadow_samples=samples)
+        ref, _why = _try_render(_area_scene(st), st)
+        got, why = _try_render(_area_scene(st, area_x=None, area_y=None), st)
+        check(f'Shadow Maps, Samples {samples}: the frame of a lamp with '
+              'None axes renders, bitwise the default axes\' frame',
+              got is not None and np.array_equal(got, ref)
+              and float(ref[..., :3].std()) > 0.01, why)
+    st = _settings(shadow_default='MAP', shadow_samples=4)
+    sc = _area_scene(st, area_x=None, area_y=None)
+    LI.clear_shadow_cache()
+    cpu = np.asarray(R.render(sc, st))[..., :3]
+    st_g = _settings(shadow_default='MAP', shadow_samples=4,
+                     render_device='GPU')
+    try:
+        view, _p, vp, eye = R.camera_matrices(sc.camera, W, H)
+        g = CRg.GBuffer(W, H)
+        CRg.rasterize(sc.mesh.verts, sc.mesh.tris, vp, W, H, gbuf=g,
+                      depth_bits=st_g.depth_precision)
+        job = R.ShadeJob(sc, st_g, R.prepare_textures(sc, st_g), None, view,
+                         eye, W, H)
+        GSH._PLAN_CACHE.clear()
+        p, why, atl = GSH.plan_frame(job, g)
+        sim = None if p is None else GSH.simulate(job, g, p, atl)[0]
+    except Exception as exc:                                    # noqa: BLE001
+        sim, why = None, f'{type(exc).__name__}: {exc}'
+    cov = g.mask() if sim is not None else None
+    d = float(np.abs(np.asarray(sim)[cov][:, :3] - cpu[cov]).max()) \
+        if sim is not None else float('nan')
+    check('...and its GPU twin plans and matches the CPU within the '
+          'deferred bar', sim is not None and d < 6e-3,
+          f'max |CPU - GPU| {d:.2e}' if sim is not None else str(why))
+
+
 def main():
     utf8_console()
     FAILS.clear()
