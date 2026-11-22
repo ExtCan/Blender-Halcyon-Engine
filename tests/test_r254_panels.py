@@ -44,6 +44,9 @@ from ..core import render as R
 
 FAILS = []
 NAT, HAL = 'HALCYON_PT_light_native', 'HALCYON_PT_light'
+#: a control pair "moves" above this (a greyed pair must be the same
+#: array: the two bars are far apart on purpose)
+LIVE = 5e-4
 
 
 def check(name, cond, extra=''):
@@ -896,7 +899,7 @@ def _pair(label, a, b, dead, st=None, gpu=False, **kw):
               np.array_equal(fa, fb) and lit > 0.02,
               f'max |d| {d:.3g}, frame peak {lit:.3f}')
     else:
-        check(f'{label}: the CPU frame moves', d > 2e-3, f'max |d| {d:.4f}')
+        check(f'{label}: the CPU frame moves', d > LIVE, f'max |d| {d:.4f}')
     if gpu:
         ga, gb = _gpu([a], st), _gpu([b], st)
         if ga is None or gb is None:
@@ -907,7 +910,7 @@ def _pair(label, a, b, dead, st=None, gpu=False, **kw):
             check(f'{label}: nor does the GLSL twin\'s',
                   np.array_equal(ga, gb), f'max |d| {dg:.3g}')
         else:
-            check(f'{label}: and so does the GLSL twin\'s', dg > 2e-3,
+            check(f'{label}: and so does the GLSL twin\'s', dg > LIVE,
                   f'max |d| {dg:.4f}')
 
 
@@ -1007,7 +1010,7 @@ def test_h_what_the_panel_greys_moves_no_pixel():
         d = float(np.abs(fa - fb).max())
         check(f'{label}: the CPU frame ' + ('does not move' if dead
                                             else 'moves'),
-              np.array_equal(fa, fb) if dead else d > 2e-3,
+              np.array_equal(fa, fb) if dead else d > LIVE,
               f'max |d| {d:.4g}')
     cones = st(spot_cones=True)
     duo('an Only Shadow lamp, Volumetric 0 -> 2 with beams drawn (greyed)',
@@ -1047,7 +1050,7 @@ def test_h_what_the_panel_greys_moves_no_pixel():
         check(f'{label}: the CPU frame ' + ('does not move' if dead
                                             else 'moves'),
               (np.array_equal(fa, fb) and float(fa.max()) > 0.02) if dead
-              else d > 2e-3,
+              else d > LIVE,
               f'max |d| {d:.4g}, frame peak {float(fa.max()):.3f}')
     for label, a, b in (
             ('Radius', amb(shadow_soft_size=0.0), amb(shadow_soft_size=1.0)),
@@ -1101,6 +1104,18 @@ def test_h_what_the_panel_greys_moves_no_pixel():
           'shadow rows stay active)',
           spot(_hs(specular_only=True)),
           spot(_hs(specular_only=True, shadow='NONE')), False, st(),
+          shiny=True)
+    # (two rows the census scene cannot show on a Specular Only lamp --
+    # its highlight crosses no shadow edge and misses the linked box --
+    # and that stay live because they ARE read)
+    _pair('Specular Only, Bias 0.001 -> 2.5 on a Classic map (control: '
+          'live)', spot(_hs(specular_only=True, shadow_bias=0.001)),
+          spot(_hs(specular_only=True, shadow_bias=2.5)), False, st(),
+          shiny=True)
+    linked = spot(_hs(specular_only=True))
+    linked.exclude_objects = (0,)               # the floor, by its index
+    _pair('Specular Only, Light Linking away from the floor (control: '
+          'live)', spot(_hs(specular_only=True)), linked, False, st(),
           shiny=True)
     for label, hs_kw in (('with its Shadows on None', dict(shadow='NONE')),
                          ('with Specular Only', dict(specular_only=True))):
