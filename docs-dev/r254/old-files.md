@@ -33,7 +33,7 @@ pixels more than 2 codes off, of 19200) on files BUILT BY THE OLD TREE
 f4e373e the review read, the fork point 31aa3f1 and this one. The UI
 doors (undo / redo) ran under xvfb. f4e373e and 31aa3f1 agree on every
 number below (`light_units.py` is byte-identical in both), so "before"
-means either. The machine was shared and busy throughout (load 4 to 14);
+means either. The machine was shared and busy throughout (load 4 to 20);
 nothing here is a timing except the last table.
 
 | older file | before (f4e373e = 31aa3f1) | this tree | this tree, saved + reopened |
@@ -120,9 +120,15 @@ frame before this fix, the frame after).
   linked AREA lamp's Volumetric cannot be saved from the linking file,
   so it is divided at every load, like its 'BI' is written at every
   load -- `sort_linked`, while a local scene carries the mark. The
-  value each lamp was left with is remembered (`_DIVIDED`): a second
-  sort in one session does not divide twice, and a Library reload,
-  which reads the lamp again, is divided again.
+  value each lamp was left with is remembered ON THE LAMP (a custom
+  property, `halcyon_beam_divided`; a linked datablock is never saved
+  from the linking file, so the note lives exactly as long as the
+  divided dial does): a second sort in one session does not divide
+  twice, nor does the add-on disabled and enabled again or updated
+  over the open file, and a Library reload, which reads the lamp
+  again, is divided again (`vb_reenable.py`: 0.015 after each; with
+  the memory in the module, as first written here, the re-enabled
+  add-on left the lamp at 7.5e-05).
 - **Which library still holds the old dial** (`_old_dial`, read from the
   library's bytes like the stamp): an older Halcyon file (shows
   Halcyon, never sorted) -> yes; sorted and it stores the mark (it
@@ -206,6 +212,12 @@ frame before this fix, the frame after).
   also for a LINKED Area lamp), the saved copies render the old frame
   (Spot bitwise, Area 4 codes), and the normal session's Scene > New
   with a beam on the new unit stays `stamp=0 density=1` after an undo.
+- **Disabled and enabled again.** What the module remembers about the
+  open file (the scenes of the late sort, the lamps it set to 'BI',
+  what the console was told) is no longer dropped by `unregister`: it
+  stays true while the file is open, and a load forgets it. A module
+  that is RELOADED (the add-on updated in place) starts without it:
+  see Not covered.
 - **Also.** A relative library path could not be resolved while the
   add-on registers (`bpy.path.abspath` reads `bpy.data.filepath`, and
   Blender swaps `bpy.data` for a stub then): the late sort could not
@@ -324,7 +336,8 @@ test_r254_integration, test_r254_spot_beam, test_r254_flags,
 test_r254_world_light, test_r254_falloff, test_r254_ray_road,
 test_r254_viewport, test_r253_light_options, test_r253_region,
 test_r253_console_presets, test_r253_convert_buttons,
-test_r253_compositing, test_r251_texture, and of test_render:
+test_r253_compositing, test_r251_texture (one failure, the baseline's:
+the 1.89.0 zip is not beside the package), and of test_render:
 test_every_setting_does_what_it_says, test_no_setting_lies,
 test_new_settings_are_implemented, the preset and tooltip tests,
 test_spot_cones_*, test_stock_panels_are_adopted,
@@ -359,6 +372,11 @@ integrator's).
 - A scene a script writes out with `bpy.data.libraries.write` before
   any save and appends elsewhere arrives unstamped, like an older
   scene (the lamp form of this was already listed by native).
+- The add-on enabled over an open older file, then UPDATED in the same
+  session (its module is loaded anew and has forgotten the late
+  sort's scenes), then an undo back past the first enabling, then a
+  save: the state of NEUT-1 again. Disabled and enabled without an
+  update is covered.
 - The add-on disabled and enabled again in one session over a file
   whose ONLY scene was made with Scene > New since the last save (it
   is unstamped until a save, and `register` reads every unstamped
@@ -433,6 +451,8 @@ sessions; the old files in `bl/`, logs in `logs/`):
 - `vb_append.py <file> SCENE|LAMP <tag>`: 4. `vu_paste.py <lamp object>
   [newlamp]` (through `runui.sh`): copy and paste of a beam lamp.
 - `vu_undo.py <tag> [newscene plain]` (through `runui.sh`): 5.
+  `vb_reenable.py <file>`: the add-on disabled and enabled again, then
+  the library reloaded.
 - `vl1_probe.py <old.blend> <tag>`: 6.
 - `vb_two.py <dir> build|open <tag>`: 7.
 - `vb_relib.py <dir> build|resave`: the re-saved library of 2.

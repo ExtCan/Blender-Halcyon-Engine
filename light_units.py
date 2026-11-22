@@ -70,8 +70,10 @@ through it, once.
   be saved from here, so its values are written again at each load:
   'BI', and -- while a local scene carries the mark -- an Area lamp's
   Volumetric over 2 Distance^2 (the value a lamp was left with is
-  remembered, so a second sort in one session cannot divide it twice,
-  and a library reload, which reads the lamp again, is divided again).
+  remembered on the lamp itself, so a second sort in one session
+  cannot divide it twice -- nor can the add-on being disabled and
+  enabled again -- and a library reload, which reads the lamp again,
+  is divided again).
   A linked beam lamp counts when the file is asked whether it drew
   beams.
 * File > Append and Link, drag and drop, the asset browser,
@@ -217,9 +219,15 @@ _LATE_SCENES = set()
 #: decides what is old)
 _LATE_ON_DISK = [False]
 
-#: session_uid -> the Volumetric a LINKED Area lamp was left with when
-#: it was divided for a kept scene (a lamp still holding it has been
-#: divided; one read from its library again has not)
+#: the custom property a LINKED Area lamp carries once its Volumetric
+#: was divided for a kept scene: the value it was left with. It lives
+#: on the lamp because that is exactly how long it is true -- a linked
+#: datablock is never saved from here and is read from its library
+#: again at a load or a reload (the property is gone, the dial is the
+#: library's), while it outlives an undo and this add-on being disabled
+#: or updated, as the divided dial does
+DIVIDED_KEY = 'halcyon_beam_divided'
+#: the same memory by session_uid, where a lamp takes no custom property
 _DIVIDED = {}
 
 #: what the console has been told since the last load (each line once)
@@ -530,26 +538,40 @@ def _beam_distance(light):
     return max(float(hs.decay_end), 1e-6)
 
 
+def _divided_key(light):
+    key = _uid(light)
+    return ('object', id(light)) if key is None else key
+
+
+def _was_divided(light):
+    """The Volumetric a linked lamp was left with by _divide, or None."""
+    try:
+        return float(light[DIVIDED_KEY])
+    except Exception:                                           # noqa: BLE001
+        return _DIVIDED.get(_divided_key(light))
+
+
 def _divide(light):
     """An Area lamp's Volumetric over 2 Distance^2: its beam reads
     Distance now, and the kept Beam Density carries the rest. True when
     the dial was written. A linked lamp is read from its library again
     at every load and reload, so the value it was left with is
-    remembered: while it still holds it, it is not divided again."""
+    remembered on the lamp (DIVIDED_KEY): while it still holds that
+    value it is not divided again."""
     try:
         hs = light.halcyon
         cur = float(hs.volumetric)
-        key = None
-        if not _local(light):
-            key = _uid(light)
-            if key is None:
-                key = ('object', id(light))
-        if key is not None and _DIVIDED.get(key) == cur:
+        linked = not _local(light)
+        if linked and _was_divided(light) == cur:
             return False
         d = _beam_distance(light)
         hs.volumetric = cur / (2.0 * d * d)
-        if key is not None:
-            _DIVIDED[key] = float(hs.volumetric)
+        if linked:
+            left = float(hs.volumetric)
+            try:
+                light[DIVIDED_KEY] = left
+            except Exception:                                   # noqa: BLE001
+                _DIVIDED[_divided_key(light)] = left
         return True
     except Exception:                                           # noqa: BLE001
         return False
@@ -1098,5 +1120,9 @@ def unregister():
             bpy.app.timers.unregister(_sort_pending)
     except Exception:                                           # noqa: BLE001
         pass
-    _forget()
+    # what was remembered about the open file stays true while it is
+    # open: the add-on enabled again in the same session finds its late
+    # scenes and the lamps it kept (a load forgets them)
+    _PENDING[0] = False
+    _TRIED.clear()
     _MARKS.clear()

@@ -73,8 +73,18 @@ def _uid():
     return _UID[0]
 
 
+class _Lamp(types.SimpleNamespace):
+    """A lamp datablock that takes custom properties, as an ID does."""
+
+    def __getitem__(self, key):
+        return self.__dict__.setdefault('_props', {})[key]
+
+    def __setitem__(self, key, value):
+        self.__dict__.setdefault('_props', {})[key] = value
+
+
 def _lamp(name, kind, library=None, **stored):
-    return types.SimpleNamespace(
+    return _Lamp(
         name=name, type=kind, library=library, session_uid=_uid(),
         halcyon=_Group(_L_NAMES, **stored))
 
@@ -140,6 +150,7 @@ class _Session:
         self.saved = {n: list(getattr(hooks, n)) for n in self.NAMES}
         self.data, self.ctx = self.bpy.data, self.bpy.context
         LU.unregister()
+        LU._forget()
         return self
 
     def enable(self):
@@ -149,6 +160,7 @@ class _Session:
 
     def __exit__(self, *exc):
         self.LU.unregister()
+        self.LU._forget()
         hooks = self.bpy.app.handlers
         for n, lst in self.saved.items():
             getattr(hooks, n)[:] = lst
@@ -259,6 +271,13 @@ def test_b_linked_beam_lamps():
             LU.sort_linked(bpy.data)
             fakebpy.fire('undo_post', None)
             check('...and no later sort of the session divides it again',
+                  float(lamp.halcyon.volumetric) == v1
+                  and lamp[LU.DIVIDED_KEY] == v1)
+            LU.unregister()
+            LU._DIVIDED.clear()
+            LU.register()
+            check('...nor does the add-on disabled and enabled again, or '
+                  'updated (the lamp itself says what it was left with)',
                   float(lamp.halcyon.volumetric) == v1)
             # the save stored the scene; the lamp is read from its
             # library again at the next load
@@ -745,6 +764,11 @@ def test_e_late_enable_then_undo_redo_save():
         after = dict(sc.halcyon._stored)
         lamps1 = [(la, dict(la.halcyon._stored)) for la in (spot, area)]
         for step in ('undo 1', 'undo 2'):
+            if step == 'undo 2':
+                # the add-on disabled and enabled again in between: the
+                # scenes of the late sort are still remembered
+                LU.unregister()
+                lines.append(_said(LU.register))
             _restore(sc, lamps0, **before)
             lines.append(_said(lambda: fakebpy.fire('undo_post', None)))
             check(f'{step} restores the state from before the sort: Beam '
