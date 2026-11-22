@@ -341,6 +341,78 @@ def test_b_samples_at_size_zero_and_bias_under_midpoint():
               and hal.act('shadow_map_depth') is True, str(hal.labels()))
 
 
+def test_b2_dead_halves_of_pairs():
+    """Rows that are read only beside another dial, found live and dead
+    by the census: Near Attenuation Start at End 0, the Distance of
+    Blender Internal's slider law with both sliders at 0, Normalize on a
+    Sun of Angle 0, and the two colours a Specular Only lamp's diffuse
+    would have carried."""
+    _n, hal = _both(_lamp('POINT'))
+    check('Near Attenuation Start is greyed while End is 0',
+          hal.act('decay_near_start') is False
+          and hal.act('decay_near_end') is True)
+    _n, hal = _both(_lamp('POINT', _lhs(decay_near_end=4.0)))
+    check('...and live once End is above 0',
+          hal.act('decay_near_start') is True)
+    _n, hal = _both(_lamp('SPOT', _lhs(decay='BI_SLIDERS')))
+    check('Lin/Quad Sliders with both sliders at 0: Distance is greyed, a '
+          'note says the law is flat',
+          hal.act('decay_end') is False and hal.act('decay_ld1') is True
+          and hal.says('Both sliders are 0'), str(hal.labels()))
+    for kw in (dict(decay_ld1=0.5), dict(decay_ld2=0.5),
+               dict(bi_sphere=True)):
+        _n, hal = _both(_lamp('SPOT', _lhs(decay='BI_SLIDERS', **kw)))
+        check(f'...with {kw} the Distance is read: live, no note',
+              hal.act('decay_end') is True
+              and not hal.says('Both sliders are 0'))
+    _n, hal = _both(_lamp('SPOT', _lhs(decay='BI_LINEAR')))
+    check('...and the other Blender Internal laws always read it',
+          hal.act('decay_end') is True)
+    nat, _h = _both(_lamp('SUN', angle=0.0))
+    check('a Sun of Angle 0: Normalize is greyed (no disc to divide by) '
+          'with its note', nat.act('normalize') is False
+          and nat.says('Angle is 0', 'Normalize'), str(nat.labels()))
+    nat, _h = _both(_lamp('SUN'))
+    check('...sized, it is live; and a Point of Radius 0 keeps it live '
+          '(Blender gives that lamp an area of 4)',
+          nat.act('normalize') is True and not nat.says('Normalize')
+          and _both(_lamp('POINT', shadow_soft_size=0.0))[0].act(
+              'normalize') is True)
+    _n, hal = _both(_lamp('POINT', _lhs(specular_only=True)))
+    check('Specular Only: the Shadow Colour is greyed (it is given back '
+          'to the diffuse) and a note says so',
+          hal.act('shadow_color') is False
+          and hal.act('shadow_density') is True
+          and hal.says('Specular Only', 'Shadow Colour is not read'),
+          str(hal.labels()))
+    _n, hal = _both(_lamp('SUN', _lhs(specular_only=True, hemi=True)))
+    check('...on a hemi the Ground Colour',
+          hal.act('hemi_ground') is False
+          and hal.says('Specular Only', 'Ground Colour is not read'))
+    _n, hal = _both(_lamp('SUN', _lhs(hemi=True)))
+    check('...a plain hemi reads it', hal.act('hemi_ground') is True)
+    # an Only Shadow lamp with nothing left of it
+    for label, la, shs, word in (
+            ('on a hemi', _lamp('SUN', _lhs(only_shadow=True, hemi=True)),
+             'factory', 'no shadow'),
+            ('with its Shadows on None',
+             _lamp('POINT', _lhs(only_shadow=True, shadow='NONE')),
+             'factory', 'no shadow'),
+            ('under a render without shadows',
+             _lamp('POINT', _lhs(only_shadow=True)),
+             _render_hs(shadows=False), 'no shadow'),
+            ('with Specular Only',
+             _lamp('POINT', _lhs(only_shadow=True, specular_only=True)),
+             'factory', 'no diffuse')):
+        _n, hal = _both(la, shs)
+        check(f'Only Shadow {label}: a red row says the lamp does nothing',
+              hal.red('Only Shadow', word, 'this lamp does nothing'),
+              str(hal.labels()))
+    _n, hal = _both(_lamp('POINT', _lhs(only_shadow=True)))
+    check('...a working Only Shadow lamp draws no such row',
+          not hal.says('does nothing'))
+
+
 # ----------------------------------- (c) the Area lamp's watts under scale
 
 
@@ -994,6 +1066,53 @@ def test_h_what_the_panel_greys_moves_no_pixel():
          'level is the exported Power)',
          amb(shadow_soft_size=0.1, normalize=False, energy=0.05),
          amb(shadow_soft_size=0.3, normalize=False, energy=0.05), False)
+    # the dead halves of pairs
+
+    def point(hs=None, **over):
+        over.setdefault('energy', 1500.0)
+        return _export('POINT', hs=hs or _hs(), **over)
+    _pair('Near Attenuation Start 0 -> 3 at End 0 (greyed)', point(),
+          point(_hs(decay_near_start=3.0)), True, st())
+    _pair('Near Attenuation Start 0 -> 3 at End 6 (live)',
+          point(_hs(decay_near_end=6.0)),
+          point(_hs(decay_near_start=3.0, decay_near_end=6.0)), False, st())
+    _pair('Lin/Quad Sliders at 0 and 0, Distance 5 -> 60 (greyed)',
+          point(_hs(decay='BI_SLIDERS', decay_end=5.0)),
+          point(_hs(decay='BI_SLIDERS', decay_end=60.0)), True, st())
+    _pair('Lin/Quad Sliders with Lin 0.5, Distance 5 -> 60 (live)',
+          point(_hs(decay='BI_SLIDERS', decay_end=5.0, decay_ld1=0.5)),
+          point(_hs(decay='BI_SLIDERS', decay_end=60.0, decay_ld1=0.5)),
+          False, st())
+    _pair('a Sun of Angle 0, Normalize on -> off (greyed)',
+          _export('SUN', hs=_hs(), energy=2.0, angle=0.0),
+          _export('SUN', hs=_hs(), energy=2.0, angle=0.0, normalize=False),
+          True, st())
+    _pair('a Sun of Angle 0.3, Normalize on -> off (live)',
+          _export('SUN', hs=_hs(), energy=2.0, angle=0.3),
+          _export('SUN', hs=_hs(), energy=2.0, angle=0.3, normalize=False),
+          False, st())
+    _pair('Specular Only, the Shadow Colour (greyed)',
+          spot(_hs(specular_only=True)),
+          spot(_hs(specular_only=True, shadow_color=(0.7, 0.1, 0.1))),
+          True, st(), shiny=True)
+    _pair('a plain lamp, the Shadow Colour (control: live)', spot(),
+          spot(_hs(shadow_color=(0.7, 0.1, 0.1))), False, st())
+    _pair('Specular Only, the lamp\'s shadow itself (control: live -- its '
+          'shadow rows stay active)',
+          spot(_hs(specular_only=True)),
+          spot(_hs(specular_only=True, shadow='NONE')), False, st(),
+          shiny=True)
+    for label, hs_kw in (('with its Shadows on None', dict(shadow='NONE')),
+                         ('with Specular Only', dict(specular_only=True))):
+        fa = _frame([fill, only(hs_kw)], st())
+        fb = _frame([fill], st())
+        check(f'an Only Shadow lamp {label} does nothing: the frame is the '
+              'frame without it', np.array_equal(fa, fb),
+              f'max |d| {float(np.abs(fa - fb).max()):.3g}')
+    fa = _frame([fill, _export('SUN', hs=_hs(only_shadow=True, hemi=True),
+                               energy=2.0)], st())
+    check('...and so does an Only Shadow hemi',
+          np.array_equal(fa, _frame([fill], st())))
     # Specular Colour under Diffuse Only
     _pair('Diffuse Only, Specular Colour (greyed)',
           spot(_hs(diffuse_only=True)),
@@ -1038,12 +1157,21 @@ def _state(key):
 def test_i_neutral_where_nothing_was_wrong():
     """At the states that were right the two panels draw what they drew:
     the same rows and notes, in the same order, as live as they were."""
+    near = []
     for key, want in FACTORY.items():
         la, shs, ob = _state(key)
         rows = list(_draw(NAT, la, shs, ob)) + list(_draw(HAL, la, shs, ob))
+        # the ONE row of these states that greys on purpose: Near
+        # Attenuation Start while End is 0 (nothing reads a Start then)
+        near += [r[3] for r in rows if r[1] == 'decay_near_start']
+        rows = [r[:3] + (True,) + r[4:] if r[1] == 'decay_near_start' else r
+                for r in rows]
         got = hashlib.sha256(repr(rows).encode()).hexdigest()[:16]
         check(f'{key}: the two panels draw the rows they drew',
               got == want, f'{got} ({len(rows)} rows)' if got != want else '')
+    check('...but for Near Attenuation Start, greyed while End is 0 (it '
+          'was the one row of a new lamp that moved no pixel)',
+          near and not any(near), str(near))
 
 
 def main():

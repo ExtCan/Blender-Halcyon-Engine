@@ -3146,7 +3146,19 @@ class HALCYON_PT_light_native(HalcyonPanel, Panel):
         if hasattr(light, 'exposure'):
             col.prop(light, 'exposure')
         if hasattr(light, 'normalize'):
-            col.prop(light, 'normalize')
+            # (Blender divides a Sun's strength by its disc: at Angle 0
+            # there is none, and the switch changes nothing --
+            # export.bke_light_area returns 1)
+            point_sun = kind == 'SUN' and not float(
+                getattr(light, 'angle', 0.0) or 0.0) > 0.0
+            row = col.row()
+            row.active = not point_sun
+            row.prop(light, 'normalize')
+            if point_sun:
+                note = col.row()
+                note.active = False
+                note.label(text="Angle is 0: Normalize has no disc to "
+                                "divide by", icon='INFO')
         if kind == 'AREA' and hs is not None and hasattr(hs, 'area_power'):
             # what the Power above means. Under Blender Internal units
             # the form factor is normalised at Distance (la->dist), so
@@ -3341,15 +3353,28 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # R0 / LightWave's Range IS Falloff End. R254: the three
             # Blender Internal laws are scaled by it too (their
             # Distance) and drew it nowhere
+            # (Blender Internal's two sliders are factors only while
+            # above zero: with both at 0 the law is flat and its
+            # Distance scales nothing, unless Sphere clips at it)
+            flat = (mode == 'BI_SLIDERS' and not hs.bi_sphere
+                    and not float(getattr(hs, 'decay_ld1', 0.0) or 0.0) > 0.0
+                    and not float(getattr(hs, 'decay_ld2', 0.0) or 0.0) > 0.0)
             for name, text in FALLOFF_ROWS.get(mode, ()):
                 if screen and name == 'decay_end':
                     # (a Screen Spotlight reads Falloff End as its
                     # depth: the live row is under its checkbox)
                     continue
+                row = fall.row()
+                row.active = not (flat and name == 'decay_end')
                 if text:
-                    fall.prop(hs, name, text=text)
+                    row.prop(hs, name, text=text)
                 else:
-                    fall.prop(hs, name)
+                    row.prop(hs, name)
+            if flat and not (ambient or screen):
+                note = fall.row()
+                note.active = False
+                note.label(text="Both sliders are 0: no falloff, Distance "
+                                "is not read", icon='INFO')
             if mode.startswith('GX_'):
                 fall.prop(hs, 'gx_ref_brite')
             # R254: Blender Internal's Sphere was exported and clipped
@@ -3363,7 +3388,12 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # R253 (E): 3ds Max's Near Attenuation fade-in (the far
             # pair is the Custom Range falloff); never on a Sun or
             # a hemi -- directional lamps carry no attenuation
-            fall.prop(hs, 'decay_near_start')
+            # (the fade-in exists while End is above Start: at End 0
+            # no Start is read)
+            near = fall.row()
+            near.active = float(getattr(hs, 'decay_near_end', 0.0)
+                                or 0.0) > 0.0
+            near.prop(hs, 'decay_near_start')
             fall.prop(hs, 'decay_near_end')
         if light.type == 'SPOT':
             # R251 F012: the cone law, then the dials THAT law reads.
@@ -3551,7 +3581,11 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
                        icon='INFO')
             note.label(text="Samples is not read", icon='BLANK1')
         sub.prop(hs, 'shadow_density')
-        sub.prop(hs, 'shadow_color')
+        # (the colour is given back to the lamp's diffuse inside its
+        # shadow, never to the highlight)
+        row = sub.row()
+        row.active = not hs.specular_only
+        row.prop(hs, 'shadow_color')
         # R219: every lamp kind projects its cookie -- Spot through the
         # cone, Sun tiled, Point wrapped around, Area off its face
         col.separator()
@@ -3599,11 +3633,30 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             note = col.row()
             note.label(text="Diffuse Only + Specular Only: this lamp "
                             "lights no surface", icon='ERROR')
+        elif hs.specular_only and not ambient:
+            # (the Shadow Colour and a hemi's Ground Colour tint the
+            # lamp's DIFFUSE: rows a Specular Only lamp does not read)
+            note = col.row()
+            note.active = False
+            note.label(text="Specular Only: no diffuse, the "
+                            + ("Ground" if light.type == 'SUN' and hs.hemi
+                               else "Shadow") + " Colour is not read",
+                       icon='INFO')
         flags.prop(hs, 'negative')
         row = flags.row()
         row.active = not screen
         row.prop(hs, 'only_shadow')
-        if shadow_only:
+        if shadow_only and (eff == 'NONE' or ray_off or hs.specular_only):
+            # an Only Shadow lamp IS its shadow on the diffuse: with no
+            # shadow to cast, or no diffuse to take away, nothing is
+            # left of it (the tooltip's "it does nothing")
+            note = col.row()
+            note.alert = True
+            note.label(text="Only Shadow, and no "
+                            + ("shadow" if eff == 'NONE' or ray_off
+                               else "diffuse")
+                            + ": this lamp does nothing", icon='ERROR')
+        elif shadow_only:
             note = col.row()
             note.active = False
             note.label(text="Lights nothing: no highlight, beam, shaft or "
@@ -3638,7 +3691,7 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             hemi.prop(hs, 'hemi')
             # R253 (C): the two-tone hemisphere's ground colour
             sub = hemi.column()
-            sub.active = bool(hs.hemi)
+            sub.active = bool(hs.hemi) and not hs.specular_only
             sub.prop(hs, 'hemi_ground')
         # a lamp that lights no medium draws no beam, shaft or flare
         # (core/render._medium_lamps): its rows grey
