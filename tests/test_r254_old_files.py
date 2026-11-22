@@ -307,6 +307,21 @@ def test_b_linked_beam_lamps():
                   opened(p_sorted, area_power='WATTS') == 3.0)
             check('a library that cannot be read decides nothing',
                   opened('/nowhere/gone.blend', area_power='BI') == 3.0)
+            # the Distance an Area lamp's beam reads
+            from .. import export as EX
+            watts = _lamp('W', 'AREA', area_power='WATTS', decay_end=25.0)
+            check('a lamp in watts is divided by the Distance its beam '
+                  'reads (the fixed sqrt 2 of the export, not the dial)',
+                  LU._beam_distance(watts) == EX.AREA_WATTS_DISTANCE
+                  and LU._beam_distance(panel(area_power='BI')) == 10.0)
+            bare = types.SimpleNamespace(
+                name='NoUid', type='AREA', library=_lib(p_old),
+                halcyon=_Group(_L_NAMES, volumetric=3.0, decay_end=10.0))
+            bpy.data = _data([shot], [bare])
+            LU.sort_linked(bpy.data)
+            LU.sort_linked(bpy.data)
+            check('...and a linked lamp is divided once whatever names it',
+                  float(bare.halcyon.volumetric) == v1)
             # a file without a kept scene
             plain = _scene('New', spot_cones=True, spot_cone_density=1.0,
                            light_units_version=LU.UNITS_VERSION)
@@ -475,6 +490,34 @@ def test_c_kept_scenes_keep_their_shafts():
     codes = float(np.abs(rgb1.astype(np.float64) - rgb0).max()) * 255.0
     check('...and puts the lamp\'s shafts back into the frame after post',
           codes > 8.0, f'{codes:.1f} codes')
+    # ---- the roads: one list for all of them
+    from . import fakedevice
+    from ..core import lights as LI
+    from ..gpu import shade as GSH
+
+    def road(device):
+        sc, st = _stage(_beam_lights())
+        st.spot_cones, st.beam_lamp_shafts = True, True
+        st.render_device = device
+        LI.clear_shadow_cache()
+        R._GBUF_CACHE.clear()
+        GSH._PLAN_CACHE.clear()
+        if device == 'GPU':
+            with fakedevice.installed():
+                img = np.asarray(R.render(sc, st))
+        else:
+            img = np.asarray(R.render(sc, st))
+        return (img[..., :3].astype(np.float64), list(sc.last_shafts or ()),
+                bool(getattr(st, '_frame_gpu_shaded', False)))
+    c_img, c_src, _hit = road('CPU')
+    g_img, g_src, g_hit = road('GPU')
+    check('the GPU road hands post the same kept shaft sources as the CPU '
+          'road (four lamps, the Area lamp at 3)',
+          c_src == g_src and [round(v, 9) for _xy, v in c_src]
+          == [1.0, 0.5, 3.0, 0.4], f'GPU shaded: {g_hit}')
+    d = float(np.abs(c_img - g_img).max())
+    check('...under the frame it draws within the deferred bar', d < 6e-3,
+          f'max |CPU - GPU| {d:.2e}')
     from ..core import parallel as PAR
     import inspect
     check('the worker pool and the viewport read the same function',

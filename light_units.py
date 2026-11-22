@@ -531,13 +531,17 @@ def _divide(light):
     try:
         hs = light.halcyon
         cur = float(hs.volumetric)
-        uid = None if _local(light) else _uid(light)
-        if uid is not None and _DIVIDED.get(uid) == cur:
+        key = None
+        if not _local(light):
+            key = _uid(light)
+            if key is None:
+                key = ('object', id(light))
+        if key is not None and _DIVIDED.get(key) == cur:
             return False
         d = _beam_distance(light)
         hs.volumetric = cur / (2.0 * d * d)
-        if uid is not None:
-            _DIVIDED[uid] = float(hs.volumetric)
+        if key is not None:
+            _DIVIDED[key] = float(hs.volumetric)
         return True
     except Exception:                                           # noqa: BLE001
         return False
