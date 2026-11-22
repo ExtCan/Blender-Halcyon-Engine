@@ -755,11 +755,14 @@ def sort_import(items, data=None):
       are (keep_beams over the scenes that arrived, with the lamps
       their objects use), and it takes the stamp -- before the next
       save would stamp it as it stands.
-    * An appended beam lamp from such a file: where the file it joins
-      has a kept scene, an Area lamp's Volumetric is divided for it
-      like the ones that were there; where it has none, the lamp is
-      named on the console with the factor its beam lost. An item
-      Blender reused from an earlier append is not a new arrival."""
+    * An appended beam lamp from such a file. A lamp of an older scene
+      that arrived goes with that scene: its Area dial is divided when
+      the scene's beams were kept. Any other lamp goes with the file it
+      joins: where that has a kept scene, an Area lamp's Volumetric is
+      divided for it like the ones that were there; where it has none,
+      the lamp is named on the console with the factor its beam lost.
+      An item Blender reused from an earlier append is not a new
+      arrival."""
     data = bpy.data if data is None else data
     kept = []
     seen = set()
@@ -795,36 +798,44 @@ def sort_import(items, data=None):
         if _local(la) and _beam_lamp(la) and str(getattr(
                 item, 'append_action', '') or '') != 'REUSE_LOCAL':
             arrived.append((la, path))
+    own = {}
+    beams = []
     if scenes:
-        own = {}
         for sc in scenes:
             for la in _scene_lamps(sc):
                 own[id(la)] = la
-        _report_beams(keep_beams(data, scenes, list(own.values()),
-                                 divide=()))
+        beams = keep_beams(data, scenes, list(own.values()), divide=())
+        _report_beams(beams)
         for sc in scenes:
             try:
                 sc.halcyon.light_units_version = UNITS_VERSION
             except Exception:                                   # noqa: BLE001
                 pass
     if arrived:
-        if file_keeps_beams(data):
-            for la, path in arrived:
+        joins = file_keeps_beams(data)
+        lone = []
+        for la, path in arrived:
+            # a lamp of an older scene that arrived goes with that
+            # scene (divided when its beams were kept, left when it
+            # never drew one); any other lamp with the file it joins
+            with_scene = id(la) in own
+            if beams if with_scene else joins:
                 if getattr(la, 'type', '') == 'AREA' and _old_dial(la, path):
                     _divide(la)
-        else:
-            lone = sorted(la.name for la, path in arrived
-                          if (file_marks(path) or (False, True))[1] is False)
-            if lone:
-                _say(('lone',) + tuple(lone),
-                     '[Halcyon] ' + ', '.join(lone[:12])
-                     + ('...' if len(lone) > 12 else '')
-                     + ': appended from a file made before the visible '
-                     'beam\'s unit changed. The same Volumetric drew a '
-                     f'beam {BEAM_UNIT_GAIN:.2f} times as bright there '
-                     f'(an Area lamp\'s {BEAM_UNIT_GAIN:.2f} / (2 Distance^2) '
-                     'times): multiply Render > Lighting > Volumetric '
-                     'Lights > Beam Density by that to see the beam it had')
+            elif not with_scene and (
+                    file_marks(path) or (False, True))[1] is False:
+                lone.append(la.name)
+        if lone:
+            lone.sort()
+            _say(('lone',) + tuple(lone),
+                 '[Halcyon] ' + ', '.join(lone[:12])
+                 + ('...' if len(lone) > 12 else '')
+                 + ': appended from a file made before the visible '
+                 'beam\'s unit changed. The same Volumetric drew a '
+                 f'beam {BEAM_UNIT_GAIN:.2f} times as bright there '
+                 f'(an Area lamp\'s {BEAM_UNIT_GAIN:.2f} / (2 Distance^2) '
+                 'times): multiply Render > Lighting > Volumetric '
+                 'Lights > Beam Density by that to see the beam it had')
     return kept
 
 

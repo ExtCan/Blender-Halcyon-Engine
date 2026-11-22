@@ -569,6 +569,22 @@ def test_d_append_of_an_older_scene_or_lamp():
                   float(sc.halcyon.spot_cone_density) == 1.0
                   and sc.halcyon.light_units_version == LU.UNITS_VERSION
                   and not LU.beams_kept(sc))
+            # an older scene that never drew a beam, into a kept file
+            kept_sc = _scene('Kept', spot_cones=True,
+                             spot_cone_density=GAIN, beam_lamp_shafts=True,
+                             light_units_version=LU.UNITS_VERSION)
+            shaft = _lamp('ShaftsOnly', 'AREA', volumetric=2.0,
+                          decay_end=5.0)
+            quiet = _scene('Quiet', [shaft], spot_cone_density=1.0)
+            bpy.data = _data([kept_sc, quiet], [shaft])
+            LU.sort_import([_item(quiet, p_old, 'SCENE'),
+                            _item(shaft, p_old, 'LIGHT')])
+            check('an appended older Scene with the switch off keeps its '
+                  "Area lamp's dial (the shafts it threw read it), also "
+                  'in a file that has a kept scene',
+                  float(shaft.halcyon.volumetric) == 2.0
+                  and not LU.beams_kept(quiet)
+                  and quiet.halcyon.light_units_version == LU.UNITS_VERSION)
             linked = _scene('Linked', [key], library=_lib(p_old),
                             spot_cones=True, spot_cone_density=1.0)
             LU.sort_import([_item(linked, p_old, 'SCENE')])
