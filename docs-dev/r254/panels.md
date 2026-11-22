@@ -110,7 +110,7 @@ JSON per lamp kind and the base frame of every state; `bl/out/census.csv`
   both panels of a lamp the last F12's limit dropped; "Only Shadow, and no
   shadow: this lamp does nothing" (a hemi, its Shadows on None, the render
   without shadows) or "... no diffuse ..." (with Specular Only). The rows of
-  such a lamp are not greyed: its own Power, falloff and place decide
+  a dropped lamp are not greyed: its own Power, falloff and place decide
   whether the limit keeps it.
 - **The Area lamp's watts follow its object's scale.** "Gives N W in
   Blender's watts" printed Power x Distance^2 / 2 at any scale, while a
@@ -123,11 +123,13 @@ JSON per lamp kind and the base frame of every state; `bl/out/census.csv`
   the distance dials, which Halcyon Light draws. Shadow Method called
   shadow maps "soft, fast": it now says what was measured -- cheap per
   pixel once a map is baked, soft shadows included (a warm mapped frame is
-  half the traced one with hard shadows and a third to a tenth of it with
-  soft ones), a map baked again whenever its light or a caster moves,
-  traced rays with nothing to bake and a ray tree rebuilt when a mesh
-  changes, and a light's size softening both above one Sample. Map Size says that on a heavy mesh the bake's time follows the
-  triangle count more than the size. Bias (the render's and the lamp's)
+  roughly half the traced one with hard shadows, a quarter of it with a
+  sized lamp at Samples 4 and about a tenth at Samples 16), a map baked
+  again whenever its light or a caster moves, traced rays with nothing to
+  bake and a ray tree rebuilt when a mesh changes, and a light's size
+  softening both above one Sample. Map Size says that on a heavy mesh the
+  bake's time follows the triangle count more than the size. Bias (the
+  render's and the lamp's)
   says a Midpoint map does not read it; the lamp's Softness that it needs
   Samples above 1; the lamp's Samples that a traced shadow reads it from a
   sized light only; Beam Occlusion that it needs the beam drawn; Screen
@@ -467,8 +469,10 @@ Map Size 1024, best of 3 alternating, load 12):
 | Sun, Samples 4 | 0.35 / 1.23 s | 0.38 / 1.58 s |
 | Sun, Samples 16 | 0.39 / 4.66 s | 0.37 / 6.19 s |
 
-So: once baked a mapped frame is the cheaper one -- about half the traced
-frame with hard shadows, a third to a tenth of it with soft ones; a moved
+So: once baked a mapped frame is the cheaper one -- roughly half the traced
+frame with hard shadows (0.48 to 0.61 of it), a quarter of it with a sized
+lamp at Samples 4 (0.24 to 0.28) and about a tenth at Samples 16 (0.06 to
+0.12); a moved
 lamp bakes again and on a heavy mesh that frame is slower than the traced
 one, which has nothing to redo; a moved mesh rebuilds the ray tree and is as
 slow as a cold traced frame; and sixty-four times the texels cost 12 times
