@@ -22,7 +22,7 @@ either, so Blender's Vulkan backend did not run. The probes are in
 
 ## CHANGELOG fragment
 
-### Sized lamps under Shadow Maps: the GPU device compiles the pass in the time it takes to draw it (R254)
+### Sized lamps under Shadow Maps: the GPU device compiles the pass in a fraction of a second, not a minute (R254)
 
 - **What was reported.** "Shadow map is slower than ray traced shadows"
   (a GPU render device, the rendered viewport). With the per-receiver

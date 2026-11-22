@@ -601,7 +601,9 @@ def test_e_sharing_moves_no_bit():
 
 #: sha256 of `gpu/material._shadow_function` for the two synthetic size-0
 #: metas below, on the texel road and on the literal road, as the tree
-#: this package forked from wrote them
+#: this package forked from wrote them. (A later change that MEANS to
+#: rewrite the constant lookup's text re-pins these: the failing check
+#: prints the digest of the text it found.)
 SIZE0_TEXT = {
     ('cube', 'texel'):
         '126d6ca2d51829a26913ddf637a425e423e3b3dcb3fae875effc302d7a562e91',
@@ -641,7 +643,7 @@ def test_f_a_size_zero_lamp_keeps_its_text():
                   'shadow function is the text it was, to the byte',
                   digest == SIZE0_TEXT[(shape, road)]
                   and 'hal_sm_' not in text and 'for (' not in text,
-                  digest[:16])
+                  digest)
     passes = _plan(_lamps('POINT', 2, 0.0) + _lamps('SPOT', 1, 0.0, turn=1.0),
                    _settings(4))[0]
     check('a frame of size-0 lamps alone holds nothing of the sized lookup',
