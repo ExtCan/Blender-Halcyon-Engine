@@ -3611,7 +3611,9 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # one converted from a Point was blurred by a value no panel
             # showed
             sub.prop(light, 'shadow_soft_size', text="Projection Blur")
-        if hs.cookie is not None:
+        if hs.cookie is not None and not (ambient or screen):
+            # (said only where an image is projected: on a Screen
+            # Spotlight the Light panel says the Radius is not read)
             note = sub.row()
             note.active = False
             note.label(text=COOKIE_BLUR_NOTE.get(
@@ -3622,11 +3624,17 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
         # highlight to remove (Only Shadow, a Screen Spotlight)
         flags = col.column()
         flags.active = not ambient
-        row = flags.row(align=True)
-        sub = row.row(align=True)
-        sub.active = not (screen or shadow_only)
-        sub.prop(hs, 'diffuse_only')
-        row.prop(hs, 'specular_only')
+        if screen or shadow_only:
+            # (a row of its own to grey by: the pair shares one row,
+            # which only greys whole)
+            row = flags.row()
+            row.active = False
+            row.prop(hs, 'diffuse_only')
+            flags.prop(hs, 'specular_only')
+        else:
+            row = flags.row(align=True)
+            row.prop(hs, 'diffuse_only')
+            row.prop(hs, 'specular_only')
         if hs.diffuse_only and hs.specular_only:
             # R254: the two boxes sit side by side and cancel each
             # other -- each removes the other's lobe
