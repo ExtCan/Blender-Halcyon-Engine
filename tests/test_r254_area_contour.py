@@ -73,10 +73,6 @@ def check(name, cond, extra=''):
     return ok
 
 
-def note(text):
-    print(f'  note {text}')
-
-
 # --------------------------------------------------------------------- rig
 
 
@@ -615,11 +611,11 @@ def test_f_degenerate_receivers():
         j = names.index('a hair in front of the face') * 6
         cf, cb = _cpu_contour(lt, P[j:j + 6], N[j:j + 6])
         pk = max(float(cf.max()), float(cb.max()), 1e-30)
+        off = max(float(np.abs(f[j:j + 6] - cf).max()),
+                  float(np.abs(b[j:j + 6] - cb).max())) / pk
         check(f'{shape}: a hair in front of the face the GLSL is the CPU '
-              '(every edge near 90 degrees: the acos branch)',
-              max(float(np.abs(f[j:j + 6] - cf).max()),
-                  float(np.abs(b[j:j + 6] - cb).max())) / pk < 2e-3,
-              f'{max(float(np.abs(f[j:j + 6] - cf).max()), float(np.abs(b[j:j + 6] - cb).max())) / pk:.2e} of the peak')
+              'under the driver\'s acos (every edge near 90 degrees: the '
+              'acos branch)', off < 2e-3, f'{off:.2e} of the peak')
 
 
 # ------------------------------------------------------- G. neutrality
