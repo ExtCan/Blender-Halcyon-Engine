@@ -6,6 +6,10 @@
         reads the camera alone, and the lamps chosen are the same objects
         in the same order as before (random scenes, every mode)
     (2) the light shafts ask for the frame's lamps once per call
+    (3) the infinite Ground Plane reads a lamp's contribution flags as
+        the mesh lying on it does: Negative, Only Shadow (its shadow
+        falls on the plane), Specular Only, Diffuse off -- and a frame
+        without such a lamp is the frame it was, bit for bit
 
 Every check fails on the tree this package forked from and passes now,
 or pins something that must NOT have moved.
@@ -20,7 +24,7 @@ import numpy as np
 
 from . import utf8_console
 from .test_render import base_settings
-from .scenebuild import plane, _mesh_concat, look_at_matrix
+from .scenebuild import cube, plane, _mesh_concat, look_at_matrix
 from ..core import lights as LI
 from ..core import raster as CRg
 from ..core import render as R
@@ -463,6 +467,324 @@ def test_d_the_shafts_ask_for_the_lamps_once():
         src0 = R.shaft_sources(sc, st, vp)
         check('with no volumetric lamp it makes no selection at all',
               not spy.got and src0 == [], f'{len(spy.got)} calls')
+
+
+# ------------------------------------- 3. the Ground Plane reads the flags
+
+#: the ground rig's frame: a camera straight above the origin, a grey
+#: mesh half-floor over x > 0 and the grey Ground Plane showing at
+#: x < 0, every lamp ON the x = 0 plane -- so a pixel right of centre
+#: (mesh) and its mirror left of centre (ground) receive the same light
+GW, GH = 160, 120
+
+
+def _half_floor():
+    V, N, UV, T, m, o = plane(z=0.0, size=1.0, mat=0, obj=0)
+    V = V.copy()
+    V[:, 0] = np.where(V[:, 0] < 0, 0.0, 6.0)
+    V[:, 1] = np.where(V[:, 1] < 0, -5.0, 5.0)
+    return (V, N, UV, T, m, o)
+
+
+def _ground_world():
+    w = World(color=(0.0, 0.0, 0.0), ambient=(0.0, 0.0, 0.0))
+    w.ground_plane = True
+    w.ground_mode = 'SOLID'
+    w.ground_height = 0.0
+    w.ground_color = (0.8, 0.8, 0.8)
+    w.ground_color2 = (0.8, 0.8, 0.8)
+    w.ground_lighting = 1.0
+    w.ground_fade = 0.0
+    return w
+
+
+def _ground_settings(mode='MAP', **kw):
+    st = base_settings(GW, GH, shadow_default=mode, shadow_samples=1,
+                       global_ambient=(0.0, 0.0, 0.0))
+    for k, v in kw.items():
+        setattr(st, k, v)
+    return st
+
+
+def _key(mode='MAP'):
+    return Light(type='SUN', name='Key', position=(0.0, 0.0, 10.0),
+                 direction=(0.0, 0.3, -1.0), color=(1.0, 1.0, 1.0),
+                 energy=1.5, shadow=mode, radius=0.0)
+
+
+def _second(kind='SPOT', mode='MAP', **kw):
+    """The lamp under test, straight above the caster."""
+    if kind == 'SPOT':
+        lt = Light(type='SPOT', name='Second', position=(0.0, -1.0, 5.0),
+                   direction=(0.0, 0.0, -1.0), color=(1.0, 0.9, 0.8),
+                   energy=500.0, shadow=mode, radius=0.0)
+        lt.spot_size = 1.5
+    else:
+        lt = Light(type='AREA', name='Second', position=(0.0, -1.0, 5.0),
+                   direction=(0.0, 0.0, -1.0), color=(1.0, 0.9, 0.8),
+                   energy=0.5, shadow=mode)
+        lt.area_size = (1.0, 1.0)
+        lt.area_x = (1.0, 0.0, 0.0)
+        lt.area_y = (0.0, 1.0, 0.0)
+    for k, v in kw.items():
+        setattr(lt, k, v)
+    return lt
+
+
+def _ground_scene(lights, st):
+    sc = _scene(lights, st, world=_ground_world(),
+                parts=[_half_floor(),
+                       cube(centre=(0.0, -1.0, 1.5), size=1.0, mat=1, obj=1)])
+    sc.camera = Camera(matrix_world=look_at_matrix((0.0, 0.0, 14.0),
+                                                   (0.0, 0.0, 0.0)),
+                       lens=35.0, sensor=36.0, clip_start=0.1,
+                       clip_end=500.0)
+    return sc
+
+
+def _ground_frame(lights, st):
+    return _render(_ground_scene(lights, st), st)[..., :3].astype(np.float64)
+
+
+def _windows(img):
+    """(mesh open, ground open, mesh in the second lamp's shadow of the
+    cube, ground in it): mirrored windows of the frame's mean."""
+    g = np.asarray(img).mean(axis=2)
+    cy, cx = GH // 2, GW // 2
+    return (float(g[cy - 15:cy - 11, cx + 13:cx + 18].mean()),
+            float(g[cy - 15:cy - 11, cx - 18:cx - 13].mean()),
+            float(g[cy - 13:cy - 9, cx + 7:cx + 9].mean()),
+            float(g[cy - 13:cy - 9, cx - 9:cx - 7].mean()))
+
+
+def _old_ground_light(scene, st, bvh, lts):
+    """_make_ground_light as it stood before this package: every lamp
+    added with a plus sign, no flag read."""
+    amb = LI.ambient_light(scene, st)
+    inv_pi = np.float32(1.0 / np.pi)
+
+    def fn(P):
+        n = P.shape[0]
+        P = np.asarray(P, np.float32)
+        up = np.zeros((n, 3), np.float32)
+        up[:, 2] = 1.0
+        acc = np.broadcast_to(amb[None, :].astype(np.float32),
+                              (n, 3)).copy()
+        spx = np.floor(P[:, 0].astype(np.float64) * 64.0).astype(np.int64)
+        spy = np.floor(P[:, 1].astype(np.float64) * 64.0).astype(np.int64)
+        for li, light in enumerate(lts):
+            try:
+                L, rad, dist = LI.sample(light, P, st)
+                if light.type == 'HEMI':
+                    ndl = np.clip(0.5 + 0.5 * L[:, 2], 0.0, 1.0)
+                elif light.type == 'AREA':
+                    ndl = np.clip(np.asarray(
+                        LI.area_inp(light, P, up), np.float32), 0.0, None)
+                else:
+                    ndl = np.clip(L[:, 2], 0.0, 1.0)
+                face = ndl > 0.0
+                if not face.any():
+                    continue
+                if light.type != 'HEMI' and LI.lamp_is_dark(light):
+                    continue
+                vis = LI.visibility(light, P, up, L, dist, st, bvh,
+                                    sample_xy=(spx, spy, li), mask=face)
+                acc += rad * (ndl * vis * inv_pi)[:, None]
+            except Exception:                                   # noqa: BLE001
+                continue
+        return acc
+    return fn
+
+
+def test_e_the_ground_plane_reads_the_contribution_flags():
+    """Mesh and ground side by side under the same lamp: the two windows
+    move together under every contribution flag, under Shadow Maps and
+    Ray Traced shadows. The ground used to take every lamp as a plain
+    one."""
+    tol = 2e-3
+    for mode in ('MAP', 'RAY'):
+        st = _ground_settings(mode)
+        base = _windows(_ground_frame([_key(mode)], st))
+        check(f'{mode}: under the key Sun alone the grey mesh and the grey '
+              'ground beside it are one grey',
+              abs(base[0] - base[1]) < tol and abs(base[2] - base[3]) < tol
+              and base[0] > 0.2,
+              f'mesh {base[0]:.4f} ground {base[1]:.4f}')
+        rows = {}
+        for kind, label, kw in (
+                ('SPOT', 'plain', {}),
+                ('SPOT', 'Negative', dict(negative=True)),
+                ('SPOT', 'Only Shadow', dict(only_shadow=True)),
+                ('SPOT', 'Specular Only', dict(specular_only=True)),
+                ('SPOT', 'Diffuse off', dict(affect_diffuse=False)),
+                ('SPOT', 'Diffuse Only', dict(diffuse_only=True)),
+                ('SPOT', 'Negative + Only Shadow',
+                 dict(negative=True, only_shadow=True)),
+                ('AREA', 'plain', {}),
+                ('AREA', 'Negative', dict(negative=True)),
+                ('AREA', 'Only Shadow', dict(only_shadow=True))):
+            v = _windows(_ground_frame(
+                [_key(mode), _second(kind, mode, **kw)], st))
+            rows[(kind, label)] = d = [v[i] - base[i] for i in range(4)]
+            check(f'{mode}: + {kind} {label}: the ground moves as the mesh '
+                  'does, in the open and in the lamp\'s shadow of the cube',
+                  abs(d[0] - d[1]) < tol and abs(d[2] - d[3]) < tol,
+                  f'open: mesh {d[0]:+.4f} ground {d[1]:+.4f}   shadow: '
+                  f'mesh {d[2]:+.4f} ground {d[3]:+.4f}')
+        for kind in ('SPOT', 'AREA'):
+            pl, ng, os_ = (rows[(kind, 'plain')], rows[(kind, 'Negative')],
+                           rows[(kind, 'Only Shadow')])
+            check(f'{mode}: a Negative {kind} takes from the ground what '
+                  'the plain lamp gives it', pl[1] > 0.1
+                  and abs(ng[1] + pl[1]) < tol,
+                  f'plain {pl[1]:+.4f} negative {ng[1]:+.4f}')
+            check(f'{mode}: an Only Shadow {kind} adds nothing to the open '
+                  'ground and its shadow FALLS on the ground',
+                  abs(os_[1]) < tol and os_[3] < -0.1,
+                  f'open {os_[1]:+.4f} in its shadow {os_[3]:+.4f}')
+        for label in ('Specular Only', 'Diffuse off'):
+            d = rows[('SPOT', label)]
+            check(f'{mode}: a {label} lamp gives the ground no light',
+                  abs(d[1]) < tol and abs(d[3]) < tol,
+                  f'{d[1]:+.4f} {d[3]:+.4f}')
+        d = rows[('SPOT', 'Negative + Only Shadow')]
+        check(f'{mode}: Negative + Only Shadow gives light back where the '
+              'shadow falls, as on the mesh', d[3] > 0.1 and abs(d[1]) < tol,
+              f'{d[3]:+.4f}')
+        check(f'{mode}: Diffuse Only lights the ground like the plain lamp',
+              abs(rows[('SPOT', 'Diffuse Only')][1]
+                  - rows[('SPOT', 'plain')][1]) < 1e-6)
+    # the lamp's Shadow Colour on an Only Shadow lamp: what gets through
+    st = _ground_settings('MAP')
+    base = _windows(_ground_frame([_key()], st))
+    v = _windows(_ground_frame(
+        [_key(), _second('SPOT', only_shadow=True,
+                         shadow_color=(0.5, 0.25, 0.0))], st))
+    full = _windows(_ground_frame(
+        [_key(), _second('SPOT', only_shadow=True)], st))
+    check('an Only Shadow lamp\'s Shadow Colour lets that much through on '
+          'the ground too (the mesh loop\'s (1 - vis) * (1 - colour))',
+          abs((v[2] - base[2]) - (v[3] - base[3])) < tol
+          and (full[3] - base[3]) < (v[3] - base[3]) < -0.05,
+          f'mesh {v[2] - base[2]:+.4f} ground {v[3] - base[3]:+.4f} '
+          f'(black shadow {full[3] - base[3]:+.4f})')
+
+
+def test_f_a_floor_whose_only_lamp_gives_no_diffuse_goes_dark():
+    """The no-callback test is made on the frame's lamps, whatever their
+    flags: when the scene's only lamp is Specular Only (or Only Shadow)
+    the ground is as dark as the mesh, not the self-lit flat look a
+    scene without lamps keeps."""
+    st = _ground_settings('MAP')
+    plain = _windows(_ground_frame([_second('SPOT')], st))
+    flat = _windows(_ground_frame([], st))
+    check('a scene without lamps keeps the self-lit ground (the old look), '
+          'and a plain lamp lights it like the mesh',
+          abs(flat[1] - 0.8) < 1e-6 and abs(plain[0] - plain[1]) < 2e-3
+          and plain[1] > 0.1, f'no lamp {flat[1]:.4f}, plain {plain[1]:.4f}')
+    for label, kw in (('Specular Only', dict(specular_only=True)),
+                      ('Diffuse off', dict(affect_diffuse=False)),
+                      ('Only Shadow', dict(only_shadow=True))):
+        v = _windows(_ground_frame([_second('SPOT', **kw)], st))
+        check(f'the only lamp is {label}: the open ground is as dark as '
+              'the mesh beside it (it showed the plain lamp\'s light)',
+              abs(v[0] - v[1]) < 2e-3 and v[1] < 0.5 * plain[1],
+              f'mesh {v[0]:.4f} ground {v[1]:.4f}')
+        if label == 'Only Shadow':
+            check('...and in its shadow the ground goes below zero with '
+                  'the mesh (no floor, as for every Negative term)',
+                  abs(v[2] - v[3]) < 2e-3 and v[3] < -0.1,
+                  f'mesh {v[2]:.4f} ground {v[3]:.4f}')
+
+
+def _plain_lamps(mode):
+    return [_key(mode),
+            _second('SPOT', mode, radius=0.3),
+            _second('AREA', mode, position=(0.0, 2.0, 4.0)),
+            Light(type='POINT', name='Bulb', position=(0.0, 3.0, 2.0),
+                  color=(0.6, 0.8, 1.0), energy=120.0, shadow=mode,
+                  radius=0.2),
+            Light(type='HEMI', name='Hemi', direction=(0.1, 0.0, -1.0),
+                  color=(0.3, 0.3, 0.4), energy=0.4, shadow='NONE')]
+
+
+def test_g_frames_without_a_flag_lamp_are_bitwise():
+    """Default neutrality: where no lamp carries a contribution flag the
+    ground's callback runs the statements it ran -- the frame equals,
+    bit for bit, the one rendered through the callback as it stood
+    before this package (kept above), for every lamp kind, hard and soft
+    shadows, both shadow methods."""
+    worst = []
+    for mode in ('MAP', 'RAY'):
+        for samples in (1, 4):
+            st = _ground_settings(mode, shadow_samples=samples)
+            new = _render(_ground_scene(_plain_lamps(mode), st), st)
+            real = R._make_ground_light
+            R._make_ground_light = _old_ground_light
+            try:
+                old = _render(_ground_scene(_plain_lamps(mode), st), st)
+            finally:
+                R._make_ground_light = real
+            if not np.array_equal(new, old):
+                worst.append(f'{mode} x{samples}: '
+                             f'{float(np.abs(new - old).max()):.3e}')
+    check('five plain lamps (Sun, sized Spot, Area, sized Point, Hemi) on '
+          'a Ground Plane, Shadow Maps and Ray Traced at 1 and 4 Samples: '
+          'the frame is bitwise the fork point\'s', not worst,
+          '; '.join(worst))
+    # a lamp the ground skips keeps its place in the list: the lamps
+    # after it keep their soft-shadow pattern on the ground
+    st = _ground_settings('RAY', shadow_samples=4)
+    soft = _second('SPOT', 'RAY', radius=0.6)
+    a = _ground_frame([_key('RAY'),
+                       _second('AREA', 'RAY', specular_only=True), soft], st)
+    b = _ground_frame([_key('RAY'),
+                       _second('AREA', 'RAY', energy=0.0), soft], st)
+    left = np.s_[:, :GW // 2 - 12]                   # ground pixels only
+    check('a Specular Only lamp ahead of a soft lamp does not renumber '
+          'it: the ground under the soft lamp is bitwise the frame where '
+          'that first lamp is merely dark',
+          np.array_equal(a[left], b[left]) and float(a[left].std()) > 0.01,
+          f'max |d| {float(np.abs(a[left] - b[left]).max()):.3e}')
+
+
+def test_h_the_gpu_device_draws_the_ground_on_the_cpu_by_name():
+    """The Ground Plane's light has no GLSL twin: the GPU sky pass
+    refuses an analytic ground by name and the CPU draws it after the
+    shading, through the same callback -- so the flags hold on the GPU
+    device too."""
+    from . import fakedevice
+    from ..gpu import sky as GSKY
+    st = _ground_settings('MAP')
+    lights = [_key(), _second('SPOT', negative=True)]
+    cpu = _render(_ground_scene(lights, st), st)
+    st_g = _ground_settings('MAP', render_device='GPU')
+    sc_g = _ground_scene(lights, st_g)
+    why = GSKY.refusal(sc_g, st_g)
+    check('the GPU sky pass refuses the Ground Plane by name',
+          why == 'the infinite ground plane is lit and traced on the CPU',
+          str(why))
+    LI.clear_shadow_cache()
+    R._GBUF_CACHE.clear()
+    GSH._PLAN_CACHE.clear()
+    with fakedevice.installed():
+        gpu = np.asarray(R.render(sc_g, st_g))
+    engaged = R.LAST_GPU_VERDICT.get('engaged') is True
+    left = np.s_[:, :GW // 2 - 12, :3]               # ground pixels only
+    right = np.s_[:, GW // 2 + 12:, :3]              # the mesh half-floor
+    d_m = float(np.abs(gpu[right] - cpu[right]).max())
+    check('a GPU-device frame with a Negative lamp over a Ground Plane: '
+          'the device shades the mesh (within the deferred bar) and the '
+          'ground is the CPU\'s, bit for bit',
+          engaged and np.array_equal(gpu[left], cpu[left]) and d_m < 6e-3,
+          f'engaged {engaged}, ground max |d| '
+          f'{float(np.abs(gpu[left] - cpu[left]).max()):.3e}, mesh {d_m:.2e}')
+    v = _windows(gpu[..., :3].astype(np.float64))
+    b = _windows(_ground_frame([_key()], st))
+    check('...and on it the Negative lamp darkens the ground as it '
+          'darkens the mesh', (v[1] - b[1]) < -0.1
+          and abs((v[0] - b[0]) - (v[1] - b[1])) < 6e-3,
+          f'mesh {v[0] - b[0]:+.4f} ground {v[1] - b[1]:+.4f}')
 
 
 def main():
