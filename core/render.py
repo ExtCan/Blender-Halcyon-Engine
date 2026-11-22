@@ -5221,6 +5221,11 @@ def render(scene, settings=None, progress=None, band=None):
     # R254: one fingerprint of every cookie's texels for this frame (an
     # image edited in place is noticed here, before any cache is read)
     LI.refresh_cookie_fingerprints(getattr(scene, 'lights', None))
+    # ...and the Light Limit measures the mesh afresh this frame: what it
+    # remembers is held against the vertex array, so only an array edited
+    # in place needs this (one measurement a frame, and none at all while
+    # the limit drops no lamp)
+    LI.forget_limit_reference(scene)
     # R253: the render region in output pixels, or None (the identity --
     # every old scene takes exactly the pre-R253 paths below)
     rect = region_pixels(st, W, H)
