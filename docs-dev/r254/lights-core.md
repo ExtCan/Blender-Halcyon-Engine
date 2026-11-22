@@ -505,7 +505,8 @@ Existing modules run whole on this branch, all green (no FAIL line, exit
 `test_r253_light_options` (the acceptance list), `test_r254_spot_beam`,
 `test_r254_map_soft`, `test_r254_soft_search`, `test_r254_bake_speed`,
 `test_r254_map_gpu`, `test_r254_ray_road`, `test_r253_region`,
-`test_r253_console_presets`, `test_r252_console` and the strict GLSL gate. `test_r251_lighting_lamps`, `test_r251_shadow` and
+`test_r253_console_presets`, `test_r252_console`, `test_r253_review` and the
+strict GLSL gate. `test_r251_lighting_lamps`, `test_r251_shadow` and
 `test_r251_material` fail only their "the 1.89.0 zip is beside the
 package" lines, which are the suite's known baseline on claude-cloud (the
 zip is not in the checkout); every other check of theirs passes. Of
