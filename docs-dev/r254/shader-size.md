@@ -191,7 +191,9 @@ None, on either road, on either value road.
   16 bitwise, map-gpu 38 of 38, soft-search 36 of 36 on the texel road;
   on the literal road, held for every plan of the run (`LITERAL=1`), 16
   of 16, 38 of 38 and 34 of 34 (the module simulates two frames fewer
-  there).
+  there). The literal frames were recorded at commit d4b8a99; the two
+  commits after it move no byte of the literal road's text (`stable.py
+  c_lit e_lit`: the fifteen rigs' passes are identical).
 - CPU against twin: the bars the modules hold are the ones they held
   (5e-4, 6e-3 for an Area lamp's own lighting term); on the rigs above the
   largest |twin - CPU| is 3.1e-6 for Point / Spot / Sun rigs, 3.6e-3 for

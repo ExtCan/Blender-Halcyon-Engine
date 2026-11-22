@@ -14,8 +14,10 @@ Each test states one law as a number the tree before this package fails:
 
     a  the text is bounded: fetch sites after inlining and bytes, per
        sized lamp, per further like lamp, per pass, at any Samples
-    b  one call site each: the search, the filter, a tap, the pyramid
-       query; two copies of the cube-face lookup per lamp, not 282
+    b  one call site each: the search, the filter, a search tap, a
+       filter tap; two copies of the cube-face lookup per lamp, not
+       282; and on the texel road no loop starts at a constant, so no
+       compiler can write the taps out again
     c  the loops ARE the unrolled text: the simulator's frame of the pass
        is bitwise the frame of the same pass with every loop of the
        lookup written out trip by trip
@@ -31,7 +33,7 @@ Proven outside the suite, on the tree this package forked from
 (docs-dev/r254/shader-size.md): the twin's frames are bitwise that tree's on
 fifteen lamp rigs and on every frame the map-soft, map-gpu and soft-search
 modules simulate, on both value roads; and on a real driver (Mesa llvmpipe)
-the cold first draw of a sized Point lamp went from 72 s to 0.5 s.
+the cold first draw of a sized Point lamp went from 68 s to under 0.6 s.
 
     python -m halcyon.tests.test_r254_shader_size
 """
