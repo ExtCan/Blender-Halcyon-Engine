@@ -8,8 +8,17 @@
     (2) the light shafts ask for the frame's lamps once per call
     (3) the infinite Ground Plane reads a lamp's contribution flags as
         the mesh lying on it does: Negative, Only Shadow (its shadow
-        falls on the plane), Specular Only, Diffuse off -- and a frame
-        without such a lamp is the frame it was, bit for bit
+        falls on the plane), Specular Only, Diffuse off -- on the CPU,
+        on the GPU device (the CPU draws the ground there, by name) and
+        in the rendered viewport -- and a frame without such a lamp is
+        the frame it was, bit for bit
+    (4) the World Light is on the lamp list before the F12 reads the
+        list: the worker pool's parent keeps its light shafts, and the
+        Light Limit report names the lamp the World Light displaces
+    (5) the Lighting panel's 'Last render: N of M lamps not lit' note is
+        drawn for the scene that was rendered and no other
+    (6) an Area lamp whose axes are None renders under Shadow Maps
+    (7) a lamp's export takes each matrix column length once
 
 Every check fails on the tree this package forked from and passes now,
 or pins something that must NOT have moved.
@@ -785,6 +794,45 @@ def test_h_the_gpu_device_draws_the_ground_on_the_cpu_by_name():
           'darkens the mesh', (v[1] - b[1]) < -0.1
           and abs((v[0] - b[0]) - (v[1] - b[1])) < 6e-3,
           f'mesh {v[0] - b[0]:+.4f} ground {v[1] - b[1]:+.4f}')
+
+
+def test_hb_the_rendered_viewport_follows():
+    """The rendered viewport draws the Ground Plane through the same
+    callback: its refine of the rig answers the flags as F12 does."""
+    from ..preview import Viewport, shape_settings
+
+    def refine(lights):
+        st = _ground_settings('MAP')
+        st.preview_scale = 1
+        sc = _ground_scene(lights, st)
+        shape_settings(st, GW, GH)
+        view, proj, _v, _e = R.camera_matrices(sc.camera, GW, GH)
+        cam = Camera(matrix_world=np.linalg.inv(view).astype(f32),
+                     projection=proj.astype(f32), type='PERSP')
+        vp = Viewport()
+        vp.set_scene(sc, st)
+        vp.abort = False
+        LI.clear_shadow_cache()
+        vp._render(None, sc, st, cam, GW, GH, vp._key(cam, GW, GH, None),
+                   vp.version, False, None)
+        return None if vp.frame is None else _windows(
+            np.asarray(vp.frame)[..., :3].astype(np.float64))
+
+    base = refine([_key()])
+    neg = refine([_key(), _second('SPOT', negative=True)])
+    spec = refine([_key(), _second('SPOT', specular_only=True)])
+    check('the viewport parks a refine of the ground rig',
+          None not in (base, neg, spec))
+    if None in (base, neg, spec):
+        return
+    check('in the rendered viewport a Negative lamp darkens the Ground '
+          'Plane as it darkens the mesh beside it',
+          neg[0] < base[0] - 0.05 and neg[1] < base[1] - 0.05
+          and abs((neg[0] - base[0]) - (neg[1] - base[1])) < 0.02,
+          f'mesh {neg[0] - base[0]:+.4f} ground {neg[1] - base[1]:+.4f}')
+    check('...and a Specular Only lamp leaves both as the key lit them',
+          abs(spec[0] - base[0]) < 0.02 and abs(spec[1] - base[1]) < 0.02,
+          f'mesh {spec[0] - base[0]:+.4f} ground {spec[1] - base[1]:+.4f}')
 
 
 # ------------- 4. the World Light is on the lamp list before the list is read
