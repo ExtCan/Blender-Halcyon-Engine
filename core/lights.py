@@ -66,6 +66,11 @@ CUBE_DIRS = (
 )
 
 
+#: texels per block when a whole depth plane is linearised (see
+#: ShadowMap._linearise)
+_LINEARISE_BLOCK = 65536
+
+
 class ShadowMap:
     """One depth image rendered from a light."""
 
@@ -132,7 +137,18 @@ class ShadowMap:
             float(self.far)
 
     def _linearise(self, z):
-        z = np.clip(np.asarray(z, np.float32), -1.0, 1.0)
+        z = np.asarray(z, np.float32)
+        if z.ndim == 2 and z.shape[0] > 1 and z.size > 2 * _LINEARISE_BLOCK:
+            # a whole plane (a 2048 face is 16 MB, and the statements
+            # below are eight passes over it): the same statements over
+            # blocks of rows that stay in cache -- every texel is its
+            # own arithmetic, so the plane is bitwise the one-piece one
+            out = np.empty(z.shape, np.float32)
+            step = max(_LINEARISE_BLOCK // max(z.shape[1], 1), 1)
+            for r in range(0, z.shape[0], step):
+                out[r:r + step] = self._linearise(z[r:r + step])
+            return out
+        z = np.clip(z, -1.0, 1.0)
         n, f = self.near, self.far
         if self.persp:
             den = (f + n) - z * (f - n)
@@ -669,10 +685,12 @@ def _shadow_base_signature(scene, settings, caster_tris):
 #   'bake'   a lamp of `frame_lights` whose shadow a surface may read:
 #            baked now (in threads), on both roads.
 #   'defer'  a lamp that still WOULD get a map but that no surface is
-#            known to read: one the Light Limit dropped, and -- on a
-#            frame without a BVH -- a Screen Spotlight, an ambient lamp,
-#            a lamp that adds no light while nothing reads a shadow
-#            apart from the light. It is baked on its first lookup
+#            known to read: one the Light Limit dropped, a Screen
+#            Spotlight, an ambient lamp, a lamp that adds no light while
+#            nothing reads a shadow apart from the light -- on a frame
+#            with a BVH as on one without (the GPU plan answers 'no
+#            shadow term' for a promised map before its ray fallback:
+#            `gpu/shade._shadow_meta`). It is baked on its first lookup
 #            (`visibility` -> `_deferred_map`), so a reader this rule
 #            does not know -- today the volume march, which lights a
 #            container from every lamp, and the ground plane under a
@@ -732,11 +750,11 @@ def map_roles(scene, settings):
     # every lamp's shadow count: render._build_shadows says whether one
     # exists; unsaid, one is assumed
     quiet = bool(getattr(settings, '_shadow_quiet', False))
-    # a lamp OF THE FRAME goes without a map only on a frame with no
-    # BVH. With one, the GPU plan reads a missing map as a request for
-    # traced shadows (`_shadow_meta`: the ray fallback, and its refusal
-    # under a caster mask), so such a frame keeps every map it had
-    alone = bool(getattr(settings, '_shadow_untraced', False))
+    # (a lamp OF THE FRAME used to go without a map only on a frame with
+    # no BVH: with one, the GPU plan read a missing map as a request for
+    # traced shadows. `gpu/shade._shadow_meta` now answers 'no shadow
+    # term' for a lamp whose map is promised, before its ray fallback,
+    # so the rule is the same with a BVH and without)
     # the ambient lamps (Ambient Only): where the module has the one
     # predicate every reader skips them by, they shade nothing directly
     # and their map is only promised. Without it an Ambient Only lamp
@@ -748,8 +766,6 @@ def map_roles(scene, settings):
             roles.append(None)
         elif id(light) not in frame:
             roles.append('defer')
-        elif not alone:
-            roles.append('bake')
         elif light.type == 'SPOT' and getattr(light, 'screen_spot', False):
             roles.append('defer')
         elif ambient is not None and ambient(light):
@@ -1338,6 +1354,32 @@ def adopt_shadow_maps(scene):
             if key is not None and light.shadow_map is not None:
                 _SHADOW_CACHE.store(key, light.shadow_map)
         _SHADOW_CACHE.begin_frame()
+
+
+def map_reads_pyramid(light, settings):
+    """True when `light`'s mapped lookup is the per-receiver one, which
+    reads the map's reach pyramid (`visibility`'s own choice: a sized
+    lamp, or a Softness above a texel, at more than one Sample)."""
+    soft = max(float(light.shadow_softness) * settings.shadow_softness, 0.0)
+    return SM.lookup_shape(light, shadow_sample_count(light, settings),
+                           soft) is not None
+
+
+def build_map_pyramids(scene, settings):
+    """Build, now, the reach pyramid of every baked map a lookup of this
+    frame will read one from (it is otherwise built by the first lookup
+    and parked on the map). The worker pool's parent calls it before it
+    hands the maps over, so the pyramids travel with them and no worker
+    builds its own. Returns how many maps carry one."""
+    n = 0
+    for light in (getattr(scene, 'lights', None) or ()):
+        sm = light.shadow_map
+        if sm is None or light.type == 'HEMI' \
+                or not map_reads_pyramid(light, settings):
+            continue
+        SM.map_pyramid(sm)
+        n += 1
+    return n
 
 
 

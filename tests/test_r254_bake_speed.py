@@ -724,15 +724,19 @@ def test_c_maps_are_baked_for_the_lamps_something_reads():
               and float(np.abs(sim[cov] - cpu[cov][:, :3]).max()) < 6e-3,
               f'{float(np.abs(sim[cov] - cpu[cov][:, :3]).max()):.6f}')
 
-    # a frame with a BVH keeps the maps of its own lamps: a missing map
-    # there reads as a request for traced shadows on the GPU plan
+    # a frame with a BVH promises them the same way (bake-residue: the GPU
+    # plan answers 'no shadow term' for a promised map before its ray
+    # fallback -- gpu/shade._shadow_meta; tests/test_r254_bake_residue.py
+    # holds both roads). It used to keep every map it had, because a
+    # missing one read as a request for traced shadows on that plan
     for label, lights in (('a dark lamp', off), ('a Screen Spotlight',
                                                 screen)):
         st = _settings(64, ambient_occlusion=True)
         (a, na, ma, _s, _t), (b, nb, _mb, _s2, _t2) = run(lights, st=st)
-        check(f'{label} on a frame with a BVH (ambient occlusion on) keeps '
-              'its map; the frame is the every-map frame',
-              ma == [True, True] and na == nb and np.array_equal(a, b))
+        check(f'{label} on a frame with a BVH (ambient occlusion on) bakes '
+              'no map for it either; the frame is the every-map frame',
+              ma == [True, False] and na < nb and np.array_equal(a, b),
+              f'{na} / {nb} faces')
 
     # the traced road: a lamp that adds nothing is not asked either
     asked = []

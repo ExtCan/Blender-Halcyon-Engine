@@ -4531,8 +4531,10 @@ def _shadow_baker(st):
 
 
 def _build_shadows(scene, st, mesh, traced=None, device=False):
-    # R254: `traced` says whether a BVH exists for this frame (render()
-    # knows; any other caller leaves it unsaid and one is assumed).
+    # R254: `traced` says whether a BVH exists for this frame. Nothing
+    # reads it any more: a lamp of the frame whose map is only promised
+    # has no shadow term on either road, BVH or not (LI.map_roles,
+    # gpu/shade._shadow_meta); the callers still say it.
     # `device` lets a GPU-device frame bake its maps on the device: only
     # render() says so, for a whole frame it shades itself -- a worker's
     # band, the pool parent's prebake and the texture baker bake on the
@@ -4553,10 +4555,8 @@ def _build_shadows(scene, st, mesh, traced=None, device=False):
         cast = np.nonzero(keep_tri)[0]
     # R254: a lamp that adds no light (Power 0, a black colour, no lobe
     # left) needs no map unless something reads a shadow apart from its
-    # lamp's light, and a lamp of the frame may go without one only
-    # where no BVH could trace in the map's place (LI.map_roles)
+    # lamp's light (LI.map_roles)
     st._shadow_quiet = not shadow_read_apart_from_light(scene, st)
-    st._shadow_untraced = traced is False
     baker = _shadow_baker(st) if device else None
     try:
         LI.build_shadow_maps(scene, st, cast, baker=baker)

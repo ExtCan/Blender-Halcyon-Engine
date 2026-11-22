@@ -516,28 +516,66 @@ def _each(fn, jobs, size):
     return [fn(j) for j in jobs]
 
 
-def _pool_first(d):
-    """The minima of the finest tiles of one face, (n, n): tile x covers
-    the texels 4x - 1 .. 4x + 2 (`pyr_layout`), so each of the four
-    texel columns of a tile is one strided slice of the map."""
+#: tile rows per block of the first pooling: 64 texel rows of a face, so
+#: a block of a 2048 map and what is pooled from it stay in cache
+_POOL_TILE_ROWS = 16
+
+
+def _pool_rows(a, first, out):
+    """The minima of the finest tiles over a block of texel rows, into
+    `out` (tile rows, n), which holds +inf: tile x covers the texels
+    4x - 1 .. 4x + 2 (`pyr_layout`), so each of the four texel rows of a
+    tile is one strided slice of the block and each of its four columns
+    one of what is left. `first` says the block starts at the map's
+    first row: tile 0 then has no row above the map (its texel -1) and
+    the block starts at tile 0's SECOND row."""
     f = 1 << PYR_BASE
-    a = np.asarray(d, np.float32)
     # whole rows first (contiguous), then the columns of what is left
-    rows = np.full((-(-(a.shape[0] + 1) // f), a.shape[1]), np.inf,
-                   np.float32)
+    rows = np.full((out.shape[0], a.shape[1]), np.inf, np.float32)
     for k in range(f):
-        # texel f x - 1 + k of tile x
-        src = a[f - 1::f] if k == 0 else a[k - 1::f]
-        dst = rows[1:1 + src.shape[0]] if k == 0 else rows[:src.shape[0]]
+        # texel f y - 1 + k of tile y
+        if first:
+            src = a[f - 1::f] if k == 0 else a[k - 1::f]
+            dst = rows[1:1 + src.shape[0]] if k == 0 \
+                else rows[:src.shape[0]]
+        else:
+            src = a[k::f]
+            dst = rows[:src.shape[0]]
         np.minimum(dst, src, out=dst)
-    out = np.full((rows.shape[0], -(-(a.shape[1] + 1) // f)), np.inf,
-                  np.float32)
     for k in range(f):
         src = rows[:, f - 1::f] if k == 0 else rows[:, k - 1::f]
         dst = out[:, 1:1 + src.shape[1]] if k == 0 \
             else out[:, :src.shape[1]]
         np.minimum(dst, src, out=dst)
-    return out
+
+
+def _pool_blocks(planes, height, width):
+    """The first pooling of several planes of one face at once, block of
+    rows by block of rows: `planes` are callables (r0, r1) -> the
+    float32 rows r0 .. r1 - 1 of a (height, width) plane. One (n, n)
+    grid of tile minima per plane -- the grid `_pool_first` gives each
+    plane, cell for cell (every cell is the minimum of the same texels
+    taken in the same order)."""
+    f = 1 << PYR_BASE
+    nh = -(-(height + 1) // f)
+    nw = -(-(width + 1) // f)
+    outs = [np.full((nh, nw), np.inf, np.float32) for _ in planes]
+    for t0 in range(0, nh, _POOL_TILE_ROWS):
+        t1 = min(t0 + _POOL_TILE_ROWS, nh)
+        r0 = max(f * t0 - 1, 0)
+        r1 = min(f * t1 - 1, height)
+        if r1 <= r0:
+            continue
+        for rows, out in zip(planes, outs):
+            _pool_rows(rows(r0, r1), t0 == 0, out[t0:t1])
+    return outs
+
+
+def _pool_first(d):
+    """The minima of the finest tiles of one face, (n, n)."""
+    a = np.asarray(d, np.float32)
+    return _pool_blocks([lambda r0, r1: a[r0:r1]], a.shape[0],
+                        a.shape[1])[0]
 
 
 def _pool_next(a):
@@ -557,13 +595,13 @@ def _pool_next(a):
 def _dilate3(e):
     """The minimum over each 3 x 3 neighbourhood of a stack of
     (n + 2, n + 2) grids whose rim is the tiles beyond the face:
-    (.., n, n)."""
+    (.., n, n). Three rows first, then three columns of that: the
+    minimum of the same nine cells in four passes instead of eight."""
     n = e.shape[-1] - 2
-    out = e[..., 1:n + 1, 1:n + 1].copy()
-    for dy in range(3):
-        for dx in range(3):
-            if dy != 1 or dx != 1:
-                np.minimum(out, e[..., dy:dy + n, dx:dx + n], out=out)
+    rows = np.minimum(e[..., 0:n, :], e[..., 1:n + 1, :])
+    np.minimum(rows, e[..., 2:n + 2, :], out=rows)
+    out = np.minimum(rows[..., 0:n], rows[..., 1:n + 1])
+    np.minimum(out, rows[..., 2:n + 2], out=out)
     return out
 
 
@@ -608,24 +646,103 @@ def _seam_grids(axes, plain, size, ring):
     offset (or a ragged size) leaves partly outside the face takes the
     same bound for that part. All six faces at once: `axes` is
     (6, 3, 3), the faces' right / up / depth rows, `plain` (6, n, n)."""
-    t = float(1 << PYR_BASE)
     n = plain.shape[-1]
     e = np.full((6, n + 3 * ring, n + 3 * ring), np.inf, np.float32)
     e[:, ring:ring + n, ring:ring + n] = plain
-    s, u, f = axes[:, 0], axes[:, 1], axes[:, 2]
-    idx = np.arange(-ring, n + 2 * ring, dtype=np.float64)  # extended tiles
-    lo = idx * t - 1.0                                  # texel spans
-    hi = lo + t
     fsel = np.arange(6)[:, None, None]
-    eps = 1e-4
-    to_ndc = 2.0 / size
-    # the other way: every extended tile's borders, J + 1 of them
-    pb = np.append(lo, hi[-1]) * to_ndc - 1.0
     # each face's own tiles, every one with its eight neighbours folded
     # in: one cell of it answers a bounding box up to three tiles wide
     rim = np.full((6, n + 2, n + 2), np.inf, np.float32)
     rim[:, 1:n + 1, 1:n + 1] = plain
     near3 = _dilate3(rim)
+
+    def edge(job):
+        g, box, div = job['g'], job['box'], job['div']
+        if len(box) == 2:
+            # the image of a tile this fine is under three tiles wide:
+            # the folded cell at the box's middle covers it
+            low = near3[g[:, None, None], box[0], box[1]].astype(np.float64)
+        else:
+            y0, y1, x0, x1, ny, nx = box
+            pg = plain[g]
+            low = np.full(np.broadcast_shapes(
+                (6, 1, 1), y0.shape, y1.shape, x0.shape, x1.shape), np.inf)
+            for dy in range(ny):
+                for dx in range(nx):
+                    np.minimum(low, pg[fsel, np.minimum(y0 + dy, y1),
+                                       np.minimum(x0 + dx, x1)],
+                               out=low)
+        low = low / div * _SEAM_SLACK                           # (6, K, J)
+        # down to float32 without rounding a bound up
+        l32 = low.astype(np.float32)
+        l32 = np.where(l32 > low, np.nextafter(l32, f32(-np.inf)), l32)
+        return job['along'], job['run'], l32
+
+    # the four directions past an edge, each on its own (in threads for
+    # a large map); their corners overlap in `e`, so the minimums are
+    # applied here, one after the other
+    for along, run, l32 in _each(edge, _seam_plan(axes, n, size, ring),
+                                 size):
+        if along == 0:
+            np.minimum(e[:, :, run], l32.transpose(0, 2, 1),
+                       out=e[:, :, run])
+        else:
+            np.minimum(e[:, run, :], l32, out=e[:, run, :])
+    return e
+
+
+#: the seam plans of the cube sizes last built (`_seam_plan`): a few MB
+#: per size, so only the sizes in use stay
+_SEAM_PLANS = {}
+_SEAM_PLAN_KEEP = 3
+
+#: what the pyramid's build has done since the counters were last
+#: zeroed: seam geometries computed (`_seam_plan` misses) and pyramids
+#: built. For the tests and the probes, never read by the engine
+PYR_WORK = {'seam_plans': 0, 'pyramids': 0}
+
+
+def _thin(a):
+    """`a` (6, K, J) with every axis it is constant along collapsed to
+    one entry (it broadcasts back to the same values)."""
+    if a.shape[2] > 1 and bool((a == a[:, :, :1]).all()):
+        a = a[:, :, :1]
+    if a.shape[1] > 1 and bool((a == a[:, :1, :]).all()):
+        a = a[:, :1, :]
+    return np.ascontiguousarray(a)
+
+
+def _seam_plan(axes, n, size, ring):
+    """WHERE each tile past a cube face's edge reads its bound on the
+    neighbouring face, and what it divides it by: per direction past an
+    edge {'along', 'run', 'g', 'box', 'div'} -- the neighbour of each
+    face, the tile (or box of tiles) of the neighbour under each ring
+    tile's image, the largest divisor over the tile.
+
+    None of it depends on a depth: it is the geometry of six faces at
+    right angles, a size and a ring, the same for every cube of that
+    size wherever its lamp stands. It was computed again for every
+    pyramid -- float64 over four (6, K + 1, J + 1) grids of tile
+    corners, most of a 2048 cube's build -- and a dragged lamp builds a
+    pyramid per step. Now the statements run once per size and axes and
+    the plan is kept (`_SEAM_PLANS`); a build gathers through it. The
+    indices and divisors are the very arrays those statements gave, so
+    the ring is the same floats."""
+    key = (int(size), int(ring), int(n),
+           np.ascontiguousarray(axes, np.float64).tobytes())
+    plan = _SEAM_PLANS.get(key)
+    if plan is not None:
+        return plan
+    PYR_WORK['seam_plans'] += 1
+    t = float(1 << PYR_BASE)
+    s, u, f = axes[:, 0], axes[:, 1], axes[:, 2]
+    idx = np.arange(-ring, n + 2 * ring, dtype=np.float64)  # extended tiles
+    lo = idx * t - 1.0                                  # texel spans
+    hi = lo + t
+    eps = 1e-4
+    to_ndc = 2.0 / size
+    # the other way: every extended tile's borders, J + 1 of them
+    pb = np.append(lo, hi[-1]) * to_ndc - 1.0
 
     def per_face(v):
         return v[:, None, None]
@@ -669,36 +786,28 @@ def _seam_grids(axes, plain, size, ring):
             .astype(np.int64)
         y1 = np.clip(np.floor(corners(gy, np.maximum) + eps), 0, n - 1) \
             .astype(np.int64)
-        if int((y1 - y0).max()) <= 2 and int((x1 - x0).max()) <= 2:
-            # the image of a tile this fine is under three tiles wide:
-            # the folded cell at the box's middle covers it
-            low = near3[g[:, None, None], (y0 + y1 + 1) // 2,
-                        (x0 + x1 + 1) // 2].astype(np.float64)
+        ny, nx = int((y1 - y0).max()) + 1, int((x1 - x0).max()) + 1
+        # a tile index fits sixteen bits (a 4096 face has 1025 tiles)
+        small = np.int16 if n < 32768 else np.int64
+        if ny <= 3 and nx <= 3:
+            box = (_thin(((y0 + y1 + 1) // 2).astype(small)),
+                   _thin(((x0 + x1 + 1) // 2).astype(small)))
         else:
-            pg = plain[g]
-            low = np.full(x0.shape, np.inf)
-            for dy in range(int((y1 - y0).max()) + 1):
-                for dx in range(int((x1 - x0).max()) + 1):
-                    np.minimum(low, pg[fsel, np.minimum(y0 + dy, y1),
-                                       np.minimum(x0 + dx, x1)],
-                               out=low)
-        low = low / corners(md, np.maximum) * _SEAM_SLACK       # (6, K, J)
-        # down to float32 without rounding a bound up
-        l32 = low.astype(np.float32)
-        l32 = np.where(l32 > low, np.nextafter(l32, f32(-np.inf)), l32)
-        return along, slice(int(sel[0]), int(sel[-1]) + 1), l32
+            box = (_thin(y0.astype(small)), _thin(y1.astype(small)),
+                   _thin(x0.astype(small)), _thin(x1.astype(small)),
+                   ny, nx)
+        return {'along': along,
+                'run': slice(int(sel[0]), int(sel[-1]) + 1),
+                'g': g, 'box': box,
+                'div': _thin(corners(md, np.maximum))}
 
-    # the four directions past an edge, each on its own (in threads for
-    # a large map); their corners overlap in `e`, so the minimums are
-    # applied here, one after the other
-    for along, run, l32 in _each(edge, [(0, 1.0), (0, -1.0), (1, 1.0),
-                                        (1, -1.0)], size):
-        if along == 0:
-            np.minimum(e[:, :, run], l32.transpose(0, 2, 1),
-                       out=e[:, :, run])
-        else:
-            np.minimum(e[:, run, :], l32, out=e[:, run, :])
-    return e
+    plan = _each(edge, [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)], size)
+    while len(_SEAM_PLANS) >= _SEAM_PLAN_KEEP:
+        # (two shading threads may build pyramids at once: a plan that
+        # another thread already dropped is simply gone)
+        _SEAM_PLANS.pop(next(iter(_SEAM_PLANS), None), None)
+    _SEAM_PLANS[key] = plan
+    return plan
 
 
 def _neg_heights(face):
@@ -710,34 +819,53 @@ def _neg_heights(face):
     place, three passes over the map (a 2048 face is four million
     texels): the few roundings are covered by a slack of a millionth of
     the largest term."""
+    return _height_rows(face)(0, int(face.size))
+
+
+def _height_rows(face):
+    """`_neg_heights` by rows: a callable (r0, r1) -> the rows
+    r0 .. r1 - 1 of that plane (each texel is its own arithmetic, so a
+    block of rows is the same floats as those rows of the whole
+    plane). What the rows share is computed here, once."""
     size = int(face.size)
     s, u, f = (np.asarray(a, np.float64) for a in face_axes(face))
     c = ((np.arange(size, dtype=np.float64) + 0.5) * (2.0 / size) - 1.0) \
         * float(face.extent)
     depth = np.asarray(face.depth, np.float32)
     oz = float(face.origin[2])
-    far = float(np.abs(depth).max()) if depth.size else 0.0
+    # the largest |depth|: one of the two ends of its range (the plane of
+    # absolute values this used to take the maximum of was a 16 MB
+    # temporary per 2048 face)
+    far = max(abs(float(depth.min())), abs(float(depth.max()))) \
+        if depth.size else 0.0
     reach = float(np.abs(c).max()) if size else 0.0
     # minus z = depth (-(x s + y u + f).z) - oz for a perspective face,
     # depth (-f.z) - (x s + y u).z - oz for a parallel one
     row = (-(c * s[2])).astype(np.float32)[None, :]
-    if face.persp:
+    persp = bool(face.persp)
+    if persp:
         col = (-(c * u[2] + f[2])).astype(np.float32)[:, None]
-        neg = row + col
-        np.multiply(neg, depth, out=neg)
         big = far * (reach * (abs(s[2]) + abs(u[2])) + abs(f[2])) + abs(oz)
     else:
         col = (-(c * u[2])).astype(np.float32)[:, None]
-        neg = depth * f32(-f[2])
-        np.add(neg, row + col, out=neg)
+        scale = f32(-f[2])
         big = far * abs(f[2]) + reach * (abs(s[2]) + abs(u[2])) + abs(oz)
     # the origin's height and the slack in one pass: the float32 sum of
     # the two constants is rounded up, so the slack is never lost
     off = f32(oz + big * 1e-6)
     if float(off) < oz + big * 1e-6:
         off = np.nextafter(off, f32(np.inf))
-    np.subtract(neg, off, out=neg)
-    return neg
+
+    def rows(r0, r1):
+        if persp:
+            neg = row + col[r0:r1]
+            np.multiply(neg, depth[r0:r1], out=neg)
+        else:
+            neg = depth[r0:r1] * scale
+            np.add(neg, row + col[r0:r1], out=neg)
+        np.subtract(neg, off, out=neg)
+        return neg
+    return rows
 
 
 def _build_pyramid(sm):
@@ -762,11 +890,20 @@ def _build_pyramid(sm):
         faces = [sm]
     size = int(faces[0].size)
     lay = pyr_layout(size)
-    # the first pooling of both parts, per face
-    first = _each(lambda j: _pool_first(j[0].depth if j[1] == 0
-                                        else _neg_heights(j[0])),
-                  [(f, part) for part in (0, 1) for f in faces], size)
-    plain = np.stack(first[:len(faces)])
+    PYR_WORK['pyramids'] += 1
+
+    def first_level(face):
+        # the first pooling of both parts in ONE walk over the face's
+        # depth, block of rows by block: the depths as they stand, and
+        # minus the heights computed from the block in hand (the whole
+        # plane of them was three passes over 16 MB per 2048 face before
+        # its own pooling read it again)
+        depth = np.asarray(face.depth, np.float32)
+        return _pool_blocks([lambda r0, r1: depth[r0:r1],
+                             _height_rows(face)],
+                            depth.shape[0], depth.shape[1])
+    first = _each(first_level, list(faces), size)
+    plain = np.stack([p[0] for p in first])
     ring = 0
     if cube:
         axes = np.array([[np.asarray(a, np.float64) for a in face_axes(f)]
@@ -781,7 +918,7 @@ def _build_pyramid(sm):
     # light slants. A cube's part knows nothing past a face's edge: a
     # tile there holds minus infinity (anything may stand above), so a
     # reach that crosses a seam is searched
-    high = np.stack(first[len(faces):])
+    high = np.stack([p[1] for p in first])
     unknown = f32(-np.inf) if cube else f32(np.inf)
     part = lay['part']
 

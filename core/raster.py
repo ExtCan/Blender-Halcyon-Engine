@@ -1806,11 +1806,58 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
 #: rows per strip of a large triangle's box (cache-sized temporaries)
 DEPTH_STRIP = 64
 
-#: candidate texels per sweep of the small-triangle buckets
-DEPTH_BATCH_PX = 1_000_000
+#: candidate texels per sweep of the small-triangle buckets (a megabyte
+#: per float32 plane of a sweep: the planes of one sweep stay in cache)
+DEPTH_BATCH_PX = 262144
+
+#: a fine size class whose members' boxes hold fewer candidate texels
+#: than this is swept in its power-of-two class instead (a sweep has a
+#: fixed cost; a class this thin does not earn its own)
+DEPTH_CLASS_MIN_PX = 16384
 
 #: below this many triangles the per-map reject costs more than it saves
 DEPTH_REJECT_MIN_TRIS = 4096
+
+#: what the depth fill has swept since the counters were last zeroed:
+#: sweeps of the small-triangle buckets, the candidate texels they
+#: tested, and the texels the large triangles' strips tested. Counters
+#: for the tests and the probes (a bake in threads may lose a count;
+#: they are exact in a serial bake), never read by the engine
+DEPTH_WORK = {'sweeps': 0, 'candidates': 0, 'strip_texels': 0}
+
+
+def _fine_class(span):
+    """Round each box side up to the next of 1..8, 10, 12, 14, 16, 20,
+    24, 28, 32, 40 ..: every size up to eight, then four steps per
+    octave."""
+    span = np.maximum(span, 1)
+    # span - 1 = m 2^e with m in [0.5, 1): the octave (2^(e-1), 2^e]
+    _m, e = np.frexp((span - 1).astype(np.float64))
+    step = np.left_shift(1, np.maximum(e.astype(np.int64) - 3, 0))
+    return -(-span // step) * step
+
+
+def depth_classes(bw, bh):
+    """The (columns, rows) each small triangle's box is swept with: its
+    own box rounded up a little (`_fine_class`), or -- for a class too
+    thin to earn a sweep of its own -- up to powers of two.
+
+    The beauty fill's power-of-two classes sweep a 9 x 9 box as 16 x 16:
+    256 candidate texels for 81, of which a triangle owns under half.
+    On a 2048 map of a 55,000-triangle scene the buckets tested 8.5
+    candidates per fragment, and the candidates are the fill's cost. The
+    class is free to choose: it is only how triangles are grouped into
+    arrays (`depth_fragments`)."""
+    fw = _fine_class(bw)
+    fh = _fine_class(bh)
+    key = fw * 65536 + fh
+    uniq, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+    cand = (uniq // 65536) * (uniq % 65536) * cnt
+    thin = (cand < DEPTH_CLASS_MIN_PX)[inv.reshape(-1)]
+    if thin.any():
+        fw = np.where(thin, _size_classes(bw), fw)
+        fh = np.where(thin, _size_classes(bh), fh)
+    return fw, fh
 
 
 def blank_depth(height, width):
@@ -1901,10 +1948,22 @@ def frustum_keep(clip, tris, width, height, near_eps=1e-5):
 
 def _large_strips(t, x0, x1, x2, y0, y1, y2, area, bxmin, bxmax, bymin,
                   bymax):
-    """One large triangle's box in row strips: yields (first row, e0, e1,
-    e2, inside), each a dense (rows, columns) plane -- fill()'s own
-    statements, the row and the column factor of every edge function
-    computed once."""
+    """One large triangle's box in row strips: yields (first row, first
+    column, e0, e1, e2, inside), each a dense (rows, columns) plane --
+    fill()'s own statements, the row and the column factor of every edge
+    function computed once.
+
+    A strip's planes span only the columns that can hold a fragment of
+    it. Each test is `p - c >= EDGE_WOBBLE * -(|p| + |c|)` with p a row
+    factor and c a column factor, and every operation in it is a
+    correctly rounded float32 one, which is monotonic: over the strip's
+    rows the left side is never above `max(p) - c` and the right side
+    never under `EDGE_WOBBLE * -(max|p| + |c|)`. A column where that
+    pair fails for one edge has no texel inside in ANY row of the strip,
+    and the same for the mirrored test of a negative triangle. So the
+    planes run from the first to the last column that passes all three:
+    half the box for the half of a floor quad, the same texels inside.
+    A strip no column of which passes is not yielded at all."""
     xa, xb, xc = x0[t], x1[t], x2[t]
     ya, yb, yc = y0[t], y1[t], y2[t]
     ar = area[t]
@@ -1922,19 +1981,51 @@ def _large_strips(t, x0, x1, x2, y0, y1, y2, area, bxmin, bxmax, bymin,
         p0 = (xc - xb) * (Y - yb)
         p1 = (xa - xc) * (Y - yc)
         p2 = (xb - xa) * (Y - ya)
-        e0 = p0 - c0
-        e1 = p1 - c1
-        e2 = p2 - c2
-        w0 = np.abs(p0) + a0
-        w1 = np.abs(p1) + a1
-        w2 = np.abs(p2) + a2
+        q0, q1, q2 = np.abs(p0), np.abs(p1), np.abs(p2)
+        ca, cb = 0, xs.shape[0]
+        m0, m1, m2 = q0.max(), q1.max(), q2.max()
+        if np.isfinite(m0) and np.isfinite(m1) and np.isfinite(m2):
+            if ar > 0:
+                may = ((p0.max() - c0) >= EDGE_WOBBLE * -(m0 + a0)) \
+                    & ((p1.max() - c1) >= EDGE_WOBBLE * -(m1 + a1)) \
+                    & ((p2.max() - c2) >= EDGE_WOBBLE * -(m2 + a2))
+            else:
+                may = ((p0.min() - c0) <= EDGE_WOBBLE * (m0 + a0)) \
+                    & ((p1.min() - c1) <= EDGE_WOBBLE * (m1 + a1)) \
+                    & ((p2.min() - c2) <= EDGE_WOBBLE * (m2 + a2))
+            hit = np.flatnonzero(may[0])
+            if hit.size == 0:
+                continue
+            ca, cb = int(hit[0]), int(hit[-1]) + 1
+        DEPTH_WORK['strip_texels'] += (r1 - r0) * (cb - ca)
+        e0 = p0 - c0[:, ca:cb]
+        e1 = p1 - c1[:, ca:cb]
+        e2 = p2 - c2[:, ca:cb]
+        # inside = (e0 >= EDGE_WOBBLE * -w0) & .. with w = |p| + |c| (the
+        # mirrored test for a negative triangle), one window plane
+        # reused for the three edges. EDGE_WOBBLE * -w is the product of
+        # the constant with the sum of the two NEGATED factors: a sign
+        # never moves a rounding
         if ar > 0:
-            inside = (e0 >= EDGE_WOBBLE * -w0) & (e1 >= EDGE_WOBBLE * -w1) \
-                & (e2 >= EDGE_WOBBLE * -w2)
+            q0, q1, q2 = -q0, -q1, -q2
+            s0, s1, s2 = -a0[:, ca:cb], -a1[:, ca:cb], -a2[:, ca:cb]
+            test = np.greater_equal
         else:
-            inside = (e0 <= EDGE_WOBBLE * w0) & (e1 <= EDGE_WOBBLE * w1) \
-                & (e2 <= EDGE_WOBBLE * w2)
-        yield r0, e0, e1, e2, inside
+            s0, s1, s2 = a0[:, ca:cb], a1[:, ca:cb], a2[:, ca:cb]
+            test = np.less_equal
+        win = q0 + s0
+        win *= EDGE_WOBBLE
+        inside = test(e0, win)
+        part = np.empty_like(inside)
+        np.add(q1, s1, out=win)
+        win *= EDGE_WOBBLE
+        test(e1, win, out=part)
+        inside &= part
+        np.add(q2, s2, out=win)
+        win *= EDGE_WOBBLE
+        test(e2, win, out=part)
+        inside &= part
+        yield r0, ca, e0, e1, e2, inside
 
 
 def depth_fragments(sx, sy, z, W, H, cull='NONE', max_batch_px=None,
@@ -1978,8 +2069,8 @@ def depth_fragments(sx, sy, z, W, H, cull='NONE', max_batch_px=None,
     for t in np.nonzero(big)[0]:
         inv_area = 1.0 / area[t]
         z0, z1, z2 = z[t, 0], z[t, 1], z[t, 2]
-        c0, c1 = int(bxmin[t]), int(bxmax[t]) + 1
-        for r0, e0, e1, e2, inside in _large_strips(
+        bx0 = int(bxmin[t])
+        for r0, ca, e0, e1, e2, inside in _large_strips(
                 t, x0, x1, x2, y0, y1, y2, area, bxmin, bxmax, bymin, bymax):
             if planes is not None:
                 if not inside.any():
@@ -1989,6 +2080,8 @@ def depth_fragments(sx, sy, z, W, H, cull='NONE', max_batch_px=None,
                       + (e2 * inv_area) * z2) + 0.0
                 inside &= zz < inf
                 r1 = r0 + inside.shape[0]
+                c0 = bx0 + ca
+                c1 = c0 + inside.shape[1]
                 if planes[0] is not None:
                     view = planes[0][r0:r1, c0:c1]
                     np.minimum(view, zz, out=view, where=inside)
@@ -2006,20 +2099,23 @@ def depth_fragments(sx, sy, z, W, H, cull='NONE', max_batch_px=None,
             l1 = e1[yy, xx] * inv_area
             l2 = e2[yy, xx] * inv_area
             zz = (l0 * z0 + l1 * z1 + l2 * z2) + 0.0
-            pix = (yy + r0) * W + (xx + bxmin[t])
+            pix = (yy + r0) * W + (xx + (bx0 + ca))
             ok = zz < inf
             if not ok.all():
                 pix, zz = pix[ok], zz[ok]
             if pix.size:
                 yield pix, zz.astype(np.float32, copy=False)
 
-    # ---- small boxes: fill_batched's size classes; each class is swept
-    # once per winding, so a sweep takes one branch of the coverage test
+    # ---- small boxes: each size class is swept once per winding, so a
+    # sweep takes one branch of the coverage test. Which class a
+    # triangle is swept in, and how many triangles share a sweep, change
+    # no fragment: a candidate texel's edge functions, window and z are
+    # the same float32 operations on its own triangle and its own texel
+    # centre whatever stands beside it in the arrays.
     idx_all = np.nonzero(live & ~big)[0]
     if idx_all.size == 0:
         return
-    wc = _size_classes(bw_px[idx_all])
-    hc = _size_classes(bh_px[idx_all])
+    wc, hc = depth_classes(bw_px[idx_all], bh_px[idx_all])
     key = (wc * 65536 + hc) * 2 + (area[idx_all] > 0)
     order = np.argsort(key, kind='stable')
     key_s = key[order]
@@ -2032,57 +2128,102 @@ def depth_fragments(sx, sy, z, W, H, cull='NONE', max_batch_px=None,
         SW = int((k >> 1) // 65536)
         SH = int((k >> 1) % 65536)
         members = idx_all[order[s0:s1]]
-        per = max(int(max_batch_px // max(SW * SH, 1)), 1)
-        ox = np.arange(SW, dtype=np.int64)[None, None, :]
-        oy = np.arange(SH, dtype=np.int64)[None, :, None]
+        cells = max(SW * SH, 1)
+        per = max(int(max_batch_px // cells), 1)
+        ox = np.arange(SW, dtype=np.int64)
+        oy = np.arange(SH, dtype=np.int64)
+        # a box cell's texel, less its triangle's own corner
+        cellpix = (oy[:, None] * W + ox[None, :]).reshape(-1)
         for start in range(0, members.size, per):
             t = members[start:start + per]
-            bx = bxmin[t][:, None, None]
-            by = bymin[t][:, None, None]
-            X = (bx + ox).astype(np.float32) + 0.5          # (T, 1, SW)
-            Y = (by + oy).astype(np.float32) + 0.5          # (T, SH, 1)
-            xa, xb, xc = x0[t][:, None, None], x1[t][:, None, None], x2[t][:, None, None]
-            ya, yb, yc = y0[t][:, None, None], y1[t][:, None, None], y2[t][:, None, None]
+            T = int(t.size)
+            DEPTH_WORK['sweeps'] += 1
+            DEPTH_WORK['candidates'] += T * cells
+            # THE LAYOUT. The per-texel passes below are broadcasts of a
+            # row factor against a column factor, and NumPy runs each as
+            # an inner loop over the LAST axis. With the triangles first
+            # that axis is the box's width -- a dozen texels for a small
+            # triangle, where the loop's own start-up costs more than
+            # its values (measured: 39 ns a candidate, 19 passes). So
+            # the triangles go LAST whenever a sweep holds more of them
+            # than the box is wide, and every pass is one long run
+            tlast = T >= SW
+            if tlast:
+                tri = (None, slice(None))                   # (1, T)
+                row = (slice(None), None, slice(None))      # (SH, 1, T)
+                col = (None, slice(None), slice(None))      # (1, SW, T)
+                X = (bxmin[t][None, :] + ox[:, None]).astype(np.float32) \
+                    + 0.5                                   # (SW, T)
+                Y = (bymin[t][None, :] + oy[:, None]).astype(np.float32) \
+                    + 0.5                                   # (SH, T)
+            else:
+                tri = (slice(None), None)                   # (T, 1)
+                row = (slice(None), slice(None), None)      # (T, SH, 1)
+                col = (slice(None), None, slice(None))      # (T, 1, SW)
+                X = (bxmin[t][:, None] + ox[None, :]).astype(np.float32) \
+                    + 0.5                                   # (T, SW)
+                Y = (bymin[t][:, None] + oy[None, :]).astype(np.float32) \
+                    + 0.5                                   # (T, SH)
+            xa, xb, xc = x0[t][tri], x1[t][tri], x2[t][tri]
+            ya, yb, yc = y0[t][tri], y1[t][tri], y2[t][tri]
             p0 = (xc - xb) * (Y - yb)
             c0 = (yc - yb) * (X - xb)
             p1 = (xa - xc) * (Y - yc)
             c1 = (ya - yc) * (X - xc)
             p2 = (xb - xa) * (Y - ya)
             c2 = (yb - ya) * (X - xa)
-            e0 = p0 - c0
-            e1 = p1 - c1
-            e2 = p2 - c2
-            # the window: EDGE_WOBBLE * -w and -(EDGE_WOBBLE * w) are
-            # the same float (a sign never moves a rounding)
-            w0 = np.abs(p0) + np.abs(c0)
-            w0 *= EDGE_WOBBLE
-            w1 = np.abs(p1) + np.abs(c1)
-            w1 *= EDGE_WOBBLE
-            w2 = np.abs(p2) + np.abs(c2)
-            w2 *= EDGE_WOBBLE
+            e0 = p0[row] - c0[col]
+            e1 = p1[row] - c1[col]
+            e2 = p2[row] - c2[col]
+            # the window, EDGE_WOBBLE * (|p| + |c|), towards the outside
+            # of the winding. For a positive triangle that is its
+            # negative, and a sign never moves a rounding: the sum of
+            # the two negated factors times the constant is the same
+            # float as the negated product, without a pass to negate it
             if positive:
-                np.negative(w0, out=w0)
-                np.negative(w1, out=w1)
-                np.negative(w2, out=w2)
-                inside = e0 >= w0
-                inside &= e1 >= w1
-                inside &= e2 >= w2
+                a0, a1, a2 = -np.abs(p0), -np.abs(p1), -np.abs(p2)
+                b0, b1, b2 = -np.abs(c0), -np.abs(c1), -np.abs(c2)
+                test = np.greater_equal
             else:
-                inside = e0 <= w0
-                inside &= e1 <= w1
-                inside &= e2 <= w2
-            inside &= ox < bw_px[t][:, None, None]
-            inside &= oy < bh_px[t][:, None, None]
-            ti, yy, xx = np.nonzero(inside)
-            if ti.size == 0:
+                a0, a1, a2 = np.abs(p0), np.abs(p1), np.abs(p2)
+                b0, b1, b2 = np.abs(c0), np.abs(c1), np.abs(c2)
+                test = np.less_equal
+            win = a0[row] + b0[col]
+            win *= EDGE_WOBBLE
+            inside = test(e0, win)
+            part = np.empty_like(inside)
+            np.add(a1[row], b1[col], out=win)
+            win *= EDGE_WOBBLE
+            test(e1, win, out=part)
+            inside &= part
+            np.add(a2[row], b2[col], out=win)
+            win *= EDGE_WOBBLE
+            test(e2, win, out=part)
+            inside &= part
+            # a class may be wider or taller than a member's own box
+            bwt, bht = bw_px[t], bh_px[t]
+            if int(bwt.min()) < SW:
+                inside &= ((ox[:, None] < bwt[None, :]) if tlast
+                           else (ox[None, :] < bwt[:, None]))[col]
+            if int(bht.min()) < SH:
+                inside &= ((oy[:, None] < bht[None, :]) if tlast
+                           else (oy[None, :] < bht[:, None]))[row]
+            hit = np.flatnonzero(inside)
+            if hit.size == 0:
                 continue
+            if tlast:
+                cell = hit // T
+                ti = hit - cell * T
+            else:
+                ti = hit // cells
+                cell = hit - ti * cells
             inv_area = (1.0 / area[t])[ti]
-            l0 = e0[ti, yy, xx] * inv_area
-            l1 = e1[ti, yy, xx] * inv_area
-            l2 = e2[ti, yy, xx] * inv_area
+            l0 = e0.reshape(-1)[hit] * inv_area
+            l1 = e1.reshape(-1)[hit] * inv_area
+            l2 = e2.reshape(-1)[hit] * inv_area
             zz = (l0 * z[t, 0][ti] + l1 * z[t, 1][ti] +
                   l2 * z[t, 2][ti]) + 0.0
-            pix = (bymin[t][ti] + yy) * W + (bxmin[t][ti] + xx)
+            pix = (bymin[t] * W + bxmin[t])[ti] + cellpix[cell]
             ok = zz < inf
             if not ok.all():
                 pix, zz = pix[ok], zz[ok]
@@ -2153,7 +2294,7 @@ def rasterize_depth(verts, tris, mvp, width, height, cull='NONE',
     empty = d == inf
     if empty.all():
         return _blank()
-    d[empty] = 1.0
+    np.putmask(d, empty, np.float32(1.0))
     if not second:
         return d
     z2 = np.full((height, width), 1.0, np.float32)

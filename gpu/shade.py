@@ -734,6 +734,18 @@ def _shadow_meta(light, st, bvh=None, want_atlas=True):
     if mode in ('NONE', 'PLANAR'):
         return None, None, None
     sm = getattr(light, 'shadow_map', None)
+    if sm is None:
+        from ..core.lights import map_deferred as _map_deferred
+        if _map_deferred(light):
+            # R254: the bake left this lamp's map as a promise because
+            # no surface reads its shadow this frame (lights.map_roles:
+            # a Screen Spotlight, a lamp that adds no light, a lamp the
+            # Light Limit dropped). That is 'no shadow term', BEFORE the
+            # ray fallback below: with a BVH in the frame the missing
+            # map would otherwise read as a request for traced shadows
+            # -- rays for a lamp that casts none -- or, under a caster
+            # mask, refuse the whole frame
+            return None, None, None
     # the CPU's gate exactly: ray_shadows is the master switch for traced
     # shadows, RAY mode included (see lights.shadow)
     if getattr(st, 'ray_shadows', True) and (
