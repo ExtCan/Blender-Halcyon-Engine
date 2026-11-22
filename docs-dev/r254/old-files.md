@@ -150,7 +150,7 @@ frame before this fix, the frame after).
 - **Pictures that change.** Older shot files with linked beam lamps:
   back to the old frame.
 - **Proof.** Table above (both linked rows, opened twice);
-  `test_b_linked_beam_lamps` (14 checks).
+  `test_b_linked_beam_lamps` (15 checks).
 
 ## 3. A file that never drew a beam was rescaled (NEUT-5)
 
@@ -322,14 +322,14 @@ setting.
 
 ## Tests
 
-`tests/test_r254_old_files.py`, 86 checks in eight tests, one door
+`tests/test_r254_old_files.py`, 87 checks in eight tests, one door
 each: (a) a Sun is no beam lamp, (b) linked beam lamps, (c) the kept
 shafts, (d) append, (e) late enable + undo / redo / undo / save and the
 normal session, (f) a pending sort before `save_pre`, (g) the lamps
 inside a linked collection, (h) a file made new. Against the fork tree
 with the names the tests read shimmed onto the old modules (no
 behaviour added; `base_fail.py`): 39 checks fail, in every one of the
-eight tests.
+eight tests (and (b) stops there at the note a divided lamp carries).
 
 Run and green on this tree: test_r254_old_files, test_r254_native,
 test_r254_integration, test_r254_spot_beam, test_r254_flags,
@@ -446,6 +446,9 @@ All in
 (`run.sh old|f4|base|new <script> ...`, `runui.sh` for the xvfb
 sessions; the old files in `bl/`, logs in `logs/`):
 
+- `prove_all.sh`: every door below once more through this tree, each
+  against the old tree's frame; `logs/prove_all.txt` is its last run,
+  on bfa2d2a (the commits after it change this write-up only).
 - `vb_open.py <file> <tag> [resave] [noshadow]`, `vcmp.py a.npy b.npy`:
   the table at the top.
 - `vb_append.py <file> SCENE|LAMP <tag>`: 4. `vu_paste.py <lamp object>
