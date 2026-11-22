@@ -648,10 +648,15 @@ neutrality digests and the controls. `python -m halcyon.tests.test_r254_panels`.
   taken on 31aa3f1 -- with Near Attenuation Start set aside and checked on
   its own.
 
-Run on this tree, whole modules: test_r253_light_options (51 s),
-test_r254_native (65 s), test_r254_falloff (25 s), test_r254_flags (67 s),
-test_r254_spot_beam (44 s), test_r254_ray_road (114 s): all green. The
-tooltip-length checks live in those modules and in test_r254_panels (g).
+Run on the branch head, whole modules: test_r254_panels (13 s),
+test_r253_light_options (26 s), test_r254_native (36 s), test_r254_falloff
+(16 s), test_r254_flags (47 s), test_r254_spot_beam (29 s),
+test_r254_ray_road (56 s), test_r254_integration (5 s), test_r254_map_soft
+(60 s), test_r254_map_gpu (88 s): all green, 0 failing checks. The global
+tooltip checks (test_render test_every_setting_has_a_detailed_tooltip,
+test_tooltips_everywhere, test_shader_node_tooltips; test_r254_map_gpu
+test_i, test_r254_map_soft test_n) pass. The full suite was not run (the
+integrator's).
 
 ## Limits, and what was not done
 
