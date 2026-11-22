@@ -4646,6 +4646,32 @@ def shadow_read_apart_from_light(scene, st):
     return False
 
 
+def _kept_area_dial(vol, distance):
+    """R254: the Volumetric an Area lamp's slider held before
+    light_units.keep_beams divided it by 2 Distance^2 -- the strength
+    the lamp's Light Shafts had, and keep in a scene that carries the
+    beam_lamp_shafts mark.
+
+    The dial is a float32 and so is the quotient the sort stored, so
+    the product alone lands one step beside the dial about one time in
+    nine (3.0 at Distance 25 came back 3.0000002). The float32 values
+    whose quotient IS the stored one are searched instead: one
+    candidate is the dial exactly; of two, the shorter decimal is the
+    one a person typed."""
+    d = max(float(distance), 1e-6)
+    k = 2.0 * d * d
+    q = np.float32(vol)
+    p = np.float32(float(q) * k)
+    near = [c for c in (np.nextafter(p, np.float32(-np.inf)), p,
+                        np.nextafter(p, np.float32(np.inf)))
+            if np.float32(float(c) / k) == q]
+    if not near:
+        return float(p)
+    return float(min(near, key=lambda c: (
+        len(np.format_float_positional(c, unique=True)),
+        abs(float(c) - float(p)))))
+
+
 def shaft_sources(scene, settings, vp):
     """Screen positions of lights that scatter, for the light-shaft pass.
 
@@ -4659,9 +4685,18 @@ def shaft_sources(scene, settings, vp):
     below a spot's own pool, on top of the real beam. One lamp, one
     volumetric effect: the beam where beams are drawn, the shafts
     otherwise; a Sun or a hemi has no beam and always throws shafts.
+
+    The exception is a scene that comes from before that rule and drew
+    both (settings.beam_lamp_shafts, the mark light_units.keep_beams
+    stores when it rescales such a scene's Beam Density): there the
+    beam lamps go on throwing their shafts, so the file renders the
+    frame it rendered. That sort divided each Area lamp's Volumetric by
+    2 Distance^2 (the Area beam reads Distance now), and the shafts
+    read the slider alone, so an Area lamp's strength is put back.
     """
     out = []
     beams = bool(getattr(settings, 'spot_cones', False))
+    kept = bool(getattr(settings, 'beam_lamp_shafts', False))
     # the lamps that light a medium this frame, selected at most ONCE a
     # call and only when a candidate reaches the test below: under a
     # binding Light Limit each selection measures the scene, and asking
@@ -4671,9 +4706,14 @@ def shaft_sources(scene, settings, vp):
         vol = float(getattr(light, 'volumetric', 0.0))
         if vol <= 0.0:
             continue
-        if beams and str(light.type).upper() in _VOLUME_KINDS:
-            continue
-        if str(light.type).upper() in ('SUN', 'HEMI'):
+        kind = str(light.type).upper()
+        if kind in _VOLUME_KINDS:
+            if beams and not kept:
+                continue
+            if kept and kind == 'AREA':
+                vol = _kept_area_dial(
+                    vol, getattr(light, 'decay_end', 25.0))
+        if kind in ('SUN', 'HEMI'):
             # a directional light has no position: its shafts converge on the
             # vanishing point, which is the direction projected with w = 0
             # (R254: a HEMI is a Sun with the Hemisphere flag -- it took the
