@@ -20938,6 +20938,10 @@ def test_every_setting_does_what_it_says():
          _vol_spot, 'vol'),
         ('spot_cone_reach',    2.0,               'cookie_spot',  CONES,
          _vol_spot, 'vol'),
+        # R254: the mark of an older scene whose beams were kept -- the
+        # spot goes on throwing its Light Shafts beside its beam
+        ('beam_lamp_shafts',   True,              'cookie_spot',
+         dict(CONES, **SHAFT), _vol_spot, 'vol'),
         ('displacement_scale', 0.0,               'demo',         {},
          _attach_disp, 'disp'),
         ('default_model',      'LAMBERT',         'demo',         {},

@@ -659,6 +659,12 @@ class HALCYON_PT_spot_cones(HalcyonPanel, Panel):
         col.prop(hs, 'spot_cone_samples')
         col.prop(hs, 'spot_cone_falloff')
         col.prop(hs, 'spot_cone_reach')
+        # R254: only in a scene that carries the mark of an older file
+        # that drew beams (light_units.keep_beams): its beam lamps keep
+        # their Light Shafts beside the beam, and this is the switch
+        from . import light_units
+        if light_units.beams_kept(context.scene):
+            col.prop(hs, 'beam_lamp_shafts')
         note = col.column(align=True)
         note.active = False
         note.scale_y = 0.8

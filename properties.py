@@ -1166,6 +1166,7 @@ LABELS = {
     'spot_cones': "Volumetric Lights", 'spot_cone_density': "Beam Density",
     'spot_cone_samples': "Beam Samples", 'spot_cone_falloff': "Beam Falloff",
     'spot_cone_reach': "Beam Reach",
+    'beam_lamp_shafts': "Shafts From Beam Lamps",
     # R251 (transparency pack)
     'blend_equation': "Blend Equation", 'translucent_order': "Composite Order",
     'translucent_depth_write': "Translucent Depth Write",
@@ -2646,6 +2647,19 @@ DESCRIPTIONS = {
                   "and 3D Studio did, rather than integrating a volume. A "
                   "Sun has no beam: its Volumetric drives the Light Shafts, "
                   "as a beam lamp's does while this is off",
+    'beam_lamp_shafts': "Kept from a file made before the visible "
+                        "beam's unit changed. There one Volumetric "
+                        "slider fed two effects at once, the beam and "
+                        "the Light Shafts, and the file drew both: "
+                        "opening it multiplied the Beam Density of the "
+                        "scenes that draw beams by 631.65, so the beams "
+                        "keep their brightness, and with this on its "
+                        "Spot, Point and Area lamps go on throwing Light "
+                        "Shafts while Volumetric Lights draws their beam "
+                        "(an Area lamp's at Volumetric x 2 Distance^2, "
+                        "the value its slider held there). Off, the rule "
+                        "of every scene made since: a lamp whose beam is "
+                        "drawn throws no shafts",
     'spot_cone_samples': "Samples along each view ray. Low counts band, and "
                          "the banding is the period artefact rather than a "
                          "defect -- 8 to 16 is where those renderers sat",
