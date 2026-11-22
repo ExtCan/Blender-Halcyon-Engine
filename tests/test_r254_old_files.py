@@ -957,9 +957,8 @@ def test_h_a_new_file_is_untouched():
           'Lights dials, and only for a scene that carries it',
           ui.count("'beam_lamp_shafts'") == 1 and row > 0
           and 'light_units.beams_kept(context.scene)' in ui[row - 120:row]
-          and ui.rfind('class HALCYON_PT_spot_cones', 0, row)
-          > ui.rfind('class ', 0, ui.rfind('class HALCYON_PT_spot_cones',
-                                           0, row)))
+          and ui.rfind('\nclass ', 0, row)
+          == ui.rfind('\nclass HALCYON_PT_spot_cones(', 0, row))
 
 
 def main():
