@@ -1472,8 +1472,12 @@ def test_j_panels_follow_the_method_that_runs():
     check('...but not when the lamp\'s own Samples lifts it',
           not any('Samples is 1' in s for s in labels))
     act, labels, ops = lamp_rows('MAP', 'MAP', shadow_samples=1)
-    check('...and not on a mapped lamp',
-          not any('Samples is 1' in s for s in labels))
+    # (this pinned the note's ABSENCE on a mapped lamp, from before one
+    # Sample was the hard lookup for mapped lamps too: the size dial
+    # then did nothing under Shadow Maps with no word in the panel)
+    check('...and on a mapped lamp too, where one Sample is as hard',
+          any('Samples is 1' in s and 'mapped' in s for s in labels),
+          str(labels))
     act, labels, ops = lamp_rows('PER_LIGHT', 'PLANAR')
     check('a planar lamp under Per Light shows Floor Plane Z',
           act.get('planar_plane_z') is True)

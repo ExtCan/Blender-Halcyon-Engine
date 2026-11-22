@@ -172,14 +172,20 @@ in `<scratch>/wt/map-soft/` (`aud/widths.py`, `aud/stress.py`,
 - **The tooltips** (size-map-05, -09). Render Softness: "A constant blur of
   mapped shadows, in shadow-map texels, added to the penumbra a lamp's own
   size (Radius, Angle, Size) casts. 0 adds none. It needs Samples above 1".
-  Render Samples: "Quality of soft shadows. 1 is a hard edge for every lamp.
-  Above 1, mapped: a lamp with a size filters 4 taps per sample (16 to 64)
-  into a smooth penumbra and a lamp of size 0 takes this many taps of the
-  Softness blur; traced: rays per pixel from a sized lamp. More is smoother
-  and slower". Light Softness: "Multiplies the render's Softness for this
-  light's mapped shadow: 1 is the render setting, 0 adds no blur. The
-  penumbra itself comes from the lamp's size" (it was never texels). Light
-  Samples gains "1 is a hard edge".
+  Render Samples, as this package left it: "Quality of soft shadows. 1 is a
+  hard edge for every lamp. Above 1, mapped: a lamp with a size filters 4
+  taps per sample (16 to 64) into a smooth penumbra and a lamp of size 0
+  takes this many taps of the Softness blur; traced: rays per pixel from a
+  sized lamp. More is smoother and slower". (That is no longer the text in
+  properties.py: the map-gpu package reworded the mapped half when a
+  Softness above 1 on a size-0 lamp took the filter too -- "a lamp with a
+  size, and any lamp under a Softness above 1, filters 4 taps per sample
+  (16 to 64) into a smooth penumbra; a lamp of size 0 at Softness 1 or less
+  takes this many taps" -- see map-gpu.md, "The tooltip".) Light Softness:
+  "Multiplies the render's Softness for this light's mapped shadow: 1 is
+  the render setting, 0 adds no blur. The penumbra itself comes from the
+  lamp's size" (it was never texels; the panels package adds that it needs
+  Samples above 1). Light Samples gains "1 is a hard edge".
 
 ## The numbers
 

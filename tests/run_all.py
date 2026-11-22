@@ -77,6 +77,8 @@ def run_tests():
     from . import test_r254_bake_speed
     # R254: the mapped soft shadow's blocker search on large and small scenes
     from . import test_r254_soft_search
+    # R254: no row of the lamp panels is drawn live while it is dead
+    from . import test_r254_panels
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -301,6 +303,11 @@ def run_tests():
     print("R254 SOFT SEARCH (THE MAPPED PENUMBRA ON LARGE GROUNDS, STRIPS, SMALL SCENES)")
     print('=' * 66)
     rc |= test_r254_soft_search.main()
+    print()
+    print('=' * 66)
+    print('R254 PANELS (NO ROW OF THE LAMP PANELS IS LIVE WHILE IT IS DEAD)')
+    print('=' * 66)
+    rc |= test_r254_panels.main()
     return rc
 
 
