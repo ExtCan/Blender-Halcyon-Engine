@@ -649,7 +649,6 @@ def _seam_grids(axes, plain, size, ring):
     n = plain.shape[-1]
     e = np.full((6, n + 3 * ring, n + 3 * ring), np.inf, np.float32)
     e[:, ring:ring + n, ring:ring + n] = plain
-    fsel = np.arange(6)[:, None, None]
     # each face's own tiles, every one with its eight neighbours folded
     # in: one cell of it answers a bounding box up to three tiles wide
     rim = np.full((6, n + 2, n + 2), np.inf, np.float32)
@@ -658,21 +657,24 @@ def _seam_grids(axes, plain, size, ring):
 
     def edge(job):
         g, box, div = job['g'], job['box'], job['div']
+        low = np.empty((6,) + job['shape'])                     # (6, K, J)
         if len(box) == 2:
             # the image of a tile this fine is under three tiles wide:
             # the folded cell at the box's middle covers it
-            low = near3[g[:, None, None], box[0], box[1]].astype(np.float64)
+            for fi in range(6):
+                low[fi] = near3[g[fi]][box[0][fi], box[1][fi]]
         else:
             y0, y1, x0, x1, ny, nx = box
-            pg = plain[g]
-            low = np.full(np.broadcast_shapes(
-                (6, 1, 1), y0.shape, y1.shape, x0.shape, x1.shape), np.inf)
-            for dy in range(ny):
-                for dx in range(nx):
-                    np.minimum(low, pg[fsel, np.minimum(y0 + dy, y1),
-                                       np.minimum(x0 + dx, x1)],
-                               out=low)
-        low = low / div * _SEAM_SLACK                           # (6, K, J)
+            low[...] = np.inf
+            for fi in range(6):
+                pg = plain[g[fi]]
+                for dy in range(ny):
+                    for dx in range(nx):
+                        np.minimum(low[fi],
+                                   pg[np.minimum(y0[fi] + dy, y1[fi]),
+                                      np.minimum(x0[fi] + dx, x1[fi])],
+                                   out=low[fi])
+        low = low / div * _SEAM_SLACK
         # down to float32 without rounding a bound up
         l32 = low.astype(np.float32)
         l32 = np.where(l32 > low, np.nextafter(l32, f32(-np.inf)), l32)
@@ -703,13 +705,21 @@ PYR_WORK = {'seam_plans': 0, 'pyramids': 0}
 
 
 def _thin(a):
-    """`a` (6, K, J) with every axis it is constant along collapsed to
-    one entry (it broadcasts back to the same values)."""
-    if a.shape[2] > 1 and bool((a == a[:, :, :1]).all()):
-        a = a[:, :, :1]
-    if a.shape[1] > 1 and bool((a == a[:, :1, :]).all()):
-        a = a[:, :1, :]
+    """`a` (.., K, J) with each of its last two axes that it is constant
+    along collapsed to one entry (it broadcasts back to the same
+    values)."""
+    if a.shape[-1] > 1 and bool((a == a[..., :1]).all()):
+        a = a[..., :1]
+    if a.shape[-2] > 1 and bool((a == a[..., :1, :]).all()):
+        a = a[..., :1, :]
     return np.ascontiguousarray(a)
+
+
+def _thin_faces(a, dtype):
+    """`a` (6, K, J) as six arrays, each thinned on its own: which of a
+    tile's two coordinates on the neighbouring face depends on the
+    distance past the edge alone differs from face to face."""
+    return tuple(_thin(a[fi].astype(dtype)) for fi in range(6))
 
 
 def _seam_plan(axes, n, size, ring):
@@ -790,15 +800,15 @@ def _seam_plan(axes, n, size, ring):
         # a tile index fits sixteen bits (a 4096 face has 1025 tiles)
         small = np.int16 if n < 32768 else np.int64
         if ny <= 3 and nx <= 3:
-            box = (_thin(((y0 + y1 + 1) // 2).astype(small)),
-                   _thin(((x0 + x1 + 1) // 2).astype(small)))
+            box = (_thin_faces((y0 + y1 + 1) // 2, small),
+                   _thin_faces((x0 + x1 + 1) // 2, small))
         else:
-            box = (_thin(y0.astype(small)), _thin(y1.astype(small)),
-                   _thin(x0.astype(small)), _thin(x1.astype(small)),
+            box = (_thin_faces(y0, small), _thin_faces(y1, small),
+                   _thin_faces(x0, small), _thin_faces(x1, small),
                    ny, nx)
         return {'along': along,
                 'run': slice(int(sel[0]), int(sel[-1]) + 1),
-                'g': g, 'box': box,
+                'g': g, 'box': box, 'shape': tuple(x0.shape[1:]),
                 'div': _thin(corners(md, np.maximum))}
 
     plan = _each(edge, [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)], size)
