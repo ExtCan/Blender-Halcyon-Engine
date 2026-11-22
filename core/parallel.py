@@ -205,6 +205,210 @@ class WorkerCancelled(Exception):
     """The caller's cancel flag went up while a worker was busy."""
 
 
+# ---------------------------------------------- the maps, shared not copied
+#
+# R254: the parent bakes the frame's shadow maps once and the workers
+# adopt them -- but they travelled inside the scene's pickle, so two
+# 2048 cubes were 154 MB written down four pipes and unpickled four
+# times (1.1 s of a cold frame, more than a traced pool frame), and each
+# worker then built its own reach pyramids for the sized lamps.
+#
+# Now the depth planes, and the pyramids the parent builds once, are
+# copied into ONE shared-memory segment (multiprocessing.shared_memory)
+# and the scene's pickle carries a reference in place of each array
+# (pickle's persistent ids); a worker maps the segment and its maps are
+# read-only views into it. Nothing else about the hand-over changes: the
+# lamps still carry their maps and keys, a worker still parks them
+# (lights.adopt_shadow_maps).
+#
+# LIFETIME. The parent creates the segment, holds it while the workers
+# receive the scene, and closes and unlinks it in a `finally` as soon as
+# every worker has answered -- cancel and failure included. A worker
+# that answered holds its own mapping, which keeps the memory alive on
+# every platform: POSIX keeps an unlinked segment until its last mapping
+# goes, Windows keeps a named mapping until its last handle goes (there
+# `unlink` does nothing and the parent's handle is what keeps the name
+# alive UNTIL the workers have opened it -- hence the order). A worker
+# drops its mapping when the next scene arrives, or when it exits. The
+# segment starts with a token the pickle repeats: a worker that mapped
+# anything else (on Windows, opening a name that has just gone creates
+# a fresh zeroed block) refuses it.
+#
+# FALLBACK. Shared memory needs Python 3.13 (`track=False`: neither side
+# may hand the segment to multiprocessing's resource tracker, a helper
+# process the workers are not children of) and an OS that grants it. Any
+# failure -- creating, attaching, a worker's refusal -- is named once on
+# the console and the scene goes down the pipes exactly as before, for
+# that frame and for the rest of the session.
+
+#: False sends the maps through the pipes as before (a switch for tests
+#: and for trouble)
+SHARE_MAPS = True
+
+#: why shared maps are off for the session (None: they are on)
+_SHARE_OFF = None
+
+#: what the hand-over did since the counters were last zeroed: bytes of
+#: maps and pyramids placed in shared segments, bytes of scene pickle
+#: sent down the pipes (per worker), uploads by road. For the tests and
+#: the probes, never read by the engine
+SHARE_WORK = {'shared_bytes': 0, 'pipe_bytes': 0, 'shared': 0, 'piped': 0}
+
+_SHARE_MAGIC = b'HALCYONMAPS1'
+_SHARE_HEAD = 64
+_SHARE_ALIGN = 64
+
+
+def _share_off(why):
+    """Shared maps failed: say why, once, and stay on the pipes."""
+    global _SHARE_OFF
+    if _SHARE_OFF is None:
+        _SHARE_OFF = str(why)
+        print('[Halcyon] worker pool: the shadow maps could not be shared '
+              f'with the workers ({why}); they are sent through the pipes '
+              'for the rest of this session, as before')
+
+
+def _shm_room(size):
+    """Raise OSError when the tmpfs behind POSIX shared memory on Linux
+    (/dev/shm) has no room for `size` bytes and as much again. Where
+    there is no such directory (Windows, macOS) the OS itself answers
+    when the segment is created."""
+    try:
+        vfs = os.statvfs('/dev/shm')
+    except (AttributeError, OSError):
+        return
+    free = int(vfs.f_bavail) * int(vfs.f_frsize)
+    if free < 2 * int(size):
+        raise OSError(28, f'/dev/shm has {free // (1024 * 1024)} MB free '
+                          f'for a segment of {size // (1024 * 1024)} MB')
+
+
+class SharedMaps:
+    """The scene's shadow-map planes (and reach pyramids) in one shared
+    segment: `ids` maps id(array) to the reference its pickle carries.
+    The parent's own arrays are not touched -- the segment holds a copy
+    and the lamps keep the maps the cache serves."""
+
+    def __init__(self, scene):
+        from multiprocessing import shared_memory
+        from . import lights as LI
+        self.seg = None
+        self.ids = {}
+        self.nbytes = 0
+        blanks = list(LI._BLANK_PLANES.values())
+        arrays = []
+        seen = set()
+
+        def add(a):
+            if not isinstance(a, np.ndarray) or id(a) in seen:
+                return
+            seen.add(id(a))
+            if any(a is b for b in blanks):
+                # the one read-only plane all blank maps of a size
+                # share: a worker has its own
+                self.ids[id(a)] = ('halcyon_blank', int(a.shape[0]),
+                                   float(a.flat[0]))
+            elif a.dtype == np.float32 and a.flags.c_contiguous and a.size:
+                arrays.append(a)
+
+        for light in (getattr(scene, 'lights', None) or ()):
+            sm = getattr(light, 'shadow_map', None)
+            if sm is None:
+                continue
+            for face in (getattr(sm, 'faces', None) or [sm]):
+                add(getattr(face, 'depth', None))
+            for block in (getattr(sm, 'pyr', None) or ()):
+                add(block)
+        if not arrays:
+            return
+        offs = []
+        size = _SHARE_HEAD
+        for a in arrays:
+            offs.append(size)
+            size += -(-a.nbytes // _SHARE_ALIGN) * _SHARE_ALIGN
+        self.token = os.urandom(16)
+        _shm_room(size)
+        self.seg = shared_memory.SharedMemory(create=True, size=size,
+                                              track=False)
+        try:
+            # On Linux the segment is a file on a tmpfs (/dev/shm), and
+            # a tmpfs hands out its pages on first WRITE: in a container
+            # whose /dev/shm is 64 MB the copy below would die on a bus
+            # error half way through a 154 MB set. Asking for every page
+            # now fails cleanly instead (ENOSPC), and the maps go down
+            # the pipes
+            fd = getattr(self.seg, '_fd', -1)
+            if hasattr(os, 'posix_fallocate') and isinstance(fd, int) \
+                    and fd >= 0:
+                os.posix_fallocate(fd, 0, size)
+            buf = self.seg.buf
+            buf[:len(_SHARE_MAGIC)] = _SHARE_MAGIC
+            buf[16:32] = self.token
+            for a, off in zip(arrays, offs):
+                # (the temporary view is gone before the next statement:
+                # the segment can only close with no view left on it)
+                np.ndarray(a.shape, a.dtype, buffer=buf, offset=off)[...] = a
+                self.ids[id(a)] = ('halcyon_shm', self.seg.name, self.token,
+                                   int(off), tuple(a.shape), a.dtype.str)
+            del buf
+        except BaseException:
+            self.release()
+            raise
+        # the arrays stay referenced while their ids stand for them
+        self._keep = arrays
+        self.nbytes = int(sum(a.nbytes for a in arrays))
+
+    def dumps(self, obj):
+        """`obj` pickled with each shared array as its reference."""
+        import io
+        ids = self.ids
+
+        class _Pickler(pickle.Pickler):
+            def persistent_id(self, o):                         # noqa: N802
+                if type(o) is np.ndarray:
+                    return ids.get(id(o))
+                return None
+        out = io.BytesIO()
+        _Pickler(out, protocol=pickle.HIGHEST_PROTOCOL).dump(obj)
+        return out.getvalue()
+
+    def release(self):
+        """Close and unlink the parent's side. Idempotent; never raises
+        (a worker that mapped the segment keeps its memory)."""
+        seg, self.seg = self.seg, None
+        if seg is None:
+            return
+        try:
+            seg.close()
+        except Exception:                                       # noqa: BLE001
+            pass
+        try:
+            seg.unlink()
+        except Exception:                                       # noqa: BLE001
+            pass
+
+
+def share_maps(scene):
+    """A `SharedMaps` for the scene's baked maps, or None: nothing to
+    share, sharing switched off, or it failed (named once: `_share_off`)."""
+    if not SHARE_MAPS or _SHARE_OFF is not None:
+        return None
+    if sys.version_info < (3, 13):
+        _share_off('shared memory without a resource tracker needs Python '
+                   f'3.13, this is {sys.version_info[0]}.'
+                   f'{sys.version_info[1]}')
+        return None
+    try:
+        shared = SharedMaps(scene)
+    except Exception as exc:                                    # noqa: BLE001
+        _share_off(f'{type(exc).__name__}: {exc}')
+        return None
+    if shared.seg is None:
+        return None
+    return shared
+
+
 class Worker:
     def __init__(self, exe, parent, pkg):
         env = dict(os.environ)
@@ -412,12 +616,51 @@ class Pool:
     def upload(self, scene, settings, key, cancel=None):
         if key is not None and key == self._scene_key:
             return True
+        # R254: the baked maps go in one shared segment and the pickle
+        # carries references (see the section note above). The parent
+        # holds the segment until every worker has answered, then lets
+        # go of it whatever happened; a failure is named and the scene
+        # is sent once more with the maps inside, as it always was
+        shared = share_maps(scene)
+        if shared is not None:
+            try:
+                payload = shared.dumps(('scene', scene, settings))
+                self.error = None
+                if self._send_scene(payload, cancel):
+                    SHARE_WORK['shared'] += 1
+                    SHARE_WORK['shared_bytes'] += shared.nbytes
+                    SHARE_WORK['pipe_bytes'] += len(payload)
+                    self._scene_key = key
+                    return True
+                why = self.error or 'a worker refused the shared maps'
+            except WorkerCancelled:
+                raise
+            except Exception as exc:                            # noqa: BLE001
+                why = f'{type(exc).__name__}: {exc}'
+            finally:
+                shared.release()
+            self._scene_key = None
+            self.error = None
+            _share_off(why)
+            if not all(w.proc.poll() is None for w in self.workers):
+                self.error = f'scene upload failed: {why}'
+                return False
         # R254: ONE pickle for every worker (the scene now carries the
         # baked shadow maps -- render_parallel -- and was pickled once
         # per worker), every worker sent to before any is waited for, so
         # one unpacks while the next receives
         payload = pickle.dumps(('scene', scene, settings),
                                protocol=pickle.HIGHEST_PROTOCOL)
+        if not self._send_scene(payload, cancel):
+            return False
+        SHARE_WORK['piped'] += 1
+        SHARE_WORK['pipe_bytes'] += len(payload)
+        self._scene_key = key
+        return True
+
+    def _send_scene(self, payload, cancel=None):
+        """Send one pickled scene to every worker and collect the
+        answers: True when all took it (else `self.error` says why)."""
         issued = []
         for w in self.workers:
             try:
@@ -443,10 +686,7 @@ class Pool:
             if reply[0] != 'ok':
                 self.error = f'scene upload failed: {reply!r}'
                 ok = False
-        if not ok:
-            return False
-        self._scene_key = key
-        return True
+        return ok
 
     def render_bands(self, bands, cancel=None):
         """Farm out (y0, y1) ranges and return the arrays in the same order.
@@ -596,7 +836,16 @@ def render_parallel(scene, settings, workers, scene_key=None, progress=None,
     if scene_key is None or scene_key != pool._scene_key:
         try:
             from .render import prebake_shadows
-            prebake_shadows(scene, settings, limit=POOL_MAP_BYTES)
+            baked = prebake_shadows(scene, settings, limit=POOL_MAP_BYTES)
+            if baked and SHARE_MAPS and _SHARE_OFF is None \
+                    and sys.version_info >= (3, 13):
+                # the reach pyramids of the lamps whose lookup reads one
+                # are built here once and shared with the maps (every
+                # worker built its own, for every such lamp). Only where
+                # the maps are shared: down the pipes they would be a
+                # quarter more bytes to copy four times
+                from . import lights as _lights
+                _lights.build_map_pyramids(scene, settings)
         except Exception:                                       # noqa: BLE001
             pass
     try:

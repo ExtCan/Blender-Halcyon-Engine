@@ -1315,6 +1315,280 @@ def test_d_a_promised_map_is_no_shadow_term_with_a_bvh():
           and not metas[1][0].get('ray') and metas[1][2] is None, str(why))
 
 
+def _pool_scene(st, k=0):
+    """A sized point lamp (its lookup reads a pyramid), a Sun and a
+    point lamp so far out that most of its faces are blank."""
+    return BS._scene([
+        BS._lamp('POINT', pos=(3.0 - 0.3 * k, -3.0, 5.0), radius=0.3),
+        BS._lamp('SUN', pos=(1, 2, 6), name='S'),
+        BS._lamp('POINT', pos=(40.0, 0.0, 3.0), name='Far', energy=9e4)],
+        st)
+
+
+def _plane_list(sc):
+    out = []
+    for l in sc.lights:
+        sm = l.shadow_map
+        if sm is None:
+            continue
+        out += [f.depth for f in BS._faces(sm)]
+        out += list(getattr(sm, 'pyr', None) or ())
+    return out
+
+
+def test_e_the_worker_pool_shares_its_maps():
+    """The pool's parent bakes once, but the maps travelled inside the
+    scene's pickle: 154 MB down four pipes for two 2048 cubes, unpickled
+    four times, and every worker built its own reach pyramids. They are
+    handed over in one shared-memory segment now, the pyramids with
+    them, and any failure falls back to the pipes by name."""
+    from ..core import parallel as P
+    from ..core import worker as WK
+    work = getattr(P, 'SHARE_WORK', None)
+    if not check('the hand-over counts its bytes (parallel.SHARE_WORK)',
+                 work is not None):
+        return
+    if sys.version_info < (3, 13):
+        keep = P._SHARE_OFF
+        P._SHARE_OFF = None
+        try:
+            st = BS._settings(96)
+            sc = _pool_scene(st)
+            LI.clear_shadow_cache()
+            R.prebake_shadows(sc, st)
+            check('before Python 3.13 the maps stay on the pipes, by name',
+                  P.share_maps(sc) is None and P._SHARE_OFF is not None
+                  and '3.13' in P._SHARE_OFF, str(P._SHARE_OFF))
+        finally:
+            P._SHARE_OFF = keep
+        return
+    keep_off, keep_share = P._SHARE_OFF, P.SHARE_MAPS
+    P._SHARE_OFF, P.SHARE_MAPS = None, True
+    try:
+        _pool_checks(P, WK, work)
+    finally:
+        P._SHARE_OFF, P.SHARE_MAPS = keep_off, keep_share
+        P.shutdown()
+
+
+def _pool_checks(P, WK, work):
+    st = BS._settings(96, shadow_samples=4)
+    st.resolution_x, st.resolution_y = 160, 120
+    sc = _pool_scene(st)
+    LI.clear_shadow_cache()
+    whole = np.asarray(R.render(sc, st))
+    LI.clear_shadow_cache()
+    R.prebake_shadows(sc, st)
+    carried = LI.build_map_pyramids(sc, st)
+    check('the parent builds the pyramid of the one lamp whose lookup '
+          'reads one (the sized point lamp; not the Sun\'s, not the far '
+          'lamp\'s)', carried == 1
+          and [getattr(l.shadow_map, 'pyr', None) is not None
+               for l in sc.lights] == [True, False, False])
+    plain = pickle.dumps(('scene', sc, st), protocol=pickle.HIGHEST_PROTOCOL)
+    shared = P.share_maps(sc)
+    if not check('the baked maps go into one shared segment',
+                 shared is not None and shared.seg is not None):
+        return
+    try:
+        payload = shared.dumps(('scene', sc, st))
+        blanks = list(LI._BLANK_PLANES.values())
+        real = [a for a in _plane_list(sc)
+                if not any(a is b for b in blanks)]
+        want = sum(a.nbytes for a in {id(a): a for a in real}.values())
+        check('the segment holds every depth plane and pyramid block once '
+              '(blank planes are not sent at all), and the scene\'s pickle '
+              'no longer carries them',
+              shared.nbytes == want and len(real) < len(_plane_list(sc))
+              and len(payload) < len(plain) - 0.95 * want,
+              f'{shared.nbytes} bytes shared; pickle {len(plain)} -> '
+              f'{len(payload)}')
+
+        # ---- the worker's side, in this interpreter
+        LI.clear_shadow_cache()
+        _k, sc_w, st_w = WK._loads(payload)
+        mine, theirs = _plane_list(sc), _plane_list(sc_w)
+        check('a worker reads the same maps and pyramids, bit for bit, as '
+              'read-only views into the segment; a blank face is its own '
+              'blank plane',
+              len(mine) == len(theirs)
+              and all(a.tobytes() == b.tobytes() and a.shape == b.shape
+                      and a.dtype == b.dtype for a, b in zip(mine, theirs))
+              and all(not b.flags.writeable for b in theirs)
+              and all(any(b is p for p in LI._BLANK_PLANES.values())
+                      or not b.flags.owndata for b in theirs)
+              and any(any(b is p for p in LI._BLANK_PLANES.values())
+                      for b in theirs)
+              and len(WK._SEGMENTS) == 1)
+        LI.adopt_shadow_maps(sc_w)
+        _zero(SM.PYR_WORK)
+        with BS._spy() as wcalls:
+            band = np.asarray(R.render(sc_w, st_w, band=(40, 80)))
+        check('its band rasterises no map and builds no pyramid (the fork '
+              'point: one per worker and sized lamp), and is the in-'
+              'process frame\'s rows', not wcalls
+              and SM.PYR_WORK['pyramids'] == 0
+              and np.array_equal(band, whole[40:80]),
+              f'{len(wcalls)} faces, {SM.PYR_WORK["pyramids"]} pyramids')
+
+        # ---- lifetime: the parent lets go, the worker's mapping holds
+        name = shared.seg.name
+        shared.release()
+        shared.release()
+        gone = True
+        if not sys.platform.startswith('win'):
+            from multiprocessing import shared_memory
+            try:
+                again = shared_memory.SharedMemory(name=name, track=False)
+                again.close()
+                gone = False
+            except FileNotFoundError:
+                pass
+        check('the parent releases the segment (twice is harmless) and its '
+              'name is gone; the worker\'s views still read the maps',
+              gone and shared.seg is None
+              and all(a.tobytes() == b.tobytes()
+                      for a, b in zip(mine, _plane_list(sc_w))))
+        # the next scene arrives: the worker unmaps the one it replaces
+        del theirs, band
+        sc_w = None
+        WK._STATE['scene'] = None
+        WK._FRESH.clear()
+        WK._release_segments()
+        check('a worker unmaps the segment of the scene it replaces',
+              not WK._SEGMENTS and not WK._ZOMBIES,
+              f'{len(WK._SEGMENTS)} mapped, {len(WK._ZOMBIES)} waiting')
+    finally:
+        shared.release()
+
+    # ---- a segment that is not the one the scene names
+    shared = P.share_maps(sc)
+    try:
+        bad = shared.dumps(('scene', sc, st)).replace(shared.token,
+                                                      bytes(16))
+        import io
+        import struct
+        got = WK._read(io.BytesIO(struct.pack('>I', len(bad)) + bad))
+        check('a worker refuses a segment whose token is not the scene\'s '
+              '-- as an answer, not by dying', got[0] == 'unreadable'
+              and 'not the one the scene names' in got[1]
+              and not WK._SEGMENTS, str(got)[:120])
+    finally:
+        shared.release()
+
+    # ---- no shared memory here: named once, then the pipes
+    said = []
+    real_print = print
+    real_cls = P.SharedMaps
+
+    class Refused:
+        def __init__(self, scene):
+            raise OSError(28, 'No space left on device')
+    P.SharedMaps = Refused
+    import builtins
+    builtins.print = lambda *a, **k: said.append(' '.join(map(str, a)))
+    try:
+        first = P.share_maps(sc)
+        second = P.share_maps(sc)
+    finally:
+        builtins.print = real_print
+        P.SharedMaps = real_cls
+    check('when the segment cannot be made the hand-over says so once and '
+          'stays on the pipes for the session', first is None
+          and second is None and len(said) == 1
+          and 'could not be shared' in said[0]
+          and 'No space left' in said[0] and P._SHARE_OFF is not None,
+          str(said)[:160])
+    P._SHARE_OFF = None
+    # a /dev/shm too small for the set (a container's 64 MB): refused
+    # before a byte is written -- a tmpfs gives out its pages on first
+    # write, and a full one answers with a bus error, not an exception
+    import os
+    import types
+    real_statvfs = getattr(os, 'statvfs', None)
+    said = []
+    os.statvfs = lambda path: types.SimpleNamespace(f_bavail=10,
+                                                    f_frsize=4096)
+    builtins.print = lambda *a, **k: said.append(' '.join(map(str, a)))
+    try:
+        small = P.share_maps(sc)
+    finally:
+        builtins.print = real_print
+        if real_statvfs is None:
+            del os.statvfs
+        else:
+            os.statvfs = real_statvfs
+    check('a /dev/shm without room for the maps twice over is refused by '
+          'name before anything is written', small is None
+          and len(said) == 1 and '/dev/shm has 0 MB free' in said[0],
+          str(said)[:200])
+    P._SHARE_OFF = None
+
+    # ---- the real pool, when this interpreter can start one
+    st = BS._settings(96, shadow_samples=4)
+    st.resolution_x, st.resolution_y = 320, 240
+    refs = []
+    for k in range(2):
+        LI.clear_shadow_cache()
+        refs.append(np.asarray(R.render(_pool_scene(st, k), st)))
+    LI.clear_shadow_cache()
+    _zero(work)
+    img, err = P.render_parallel(_pool_scene(st, 0), st, workers=2,
+                                 scene_key='residue-0')
+    if img is None:
+        check('the worker pool renders (skipped: unavailable here)', True,
+              str(err))
+        return
+    check('two worker processes reading the parent\'s maps from shared '
+          'memory render the in-process frame, bitwise; nothing but the '
+          'scene went down the pipes', np.array_equal(np.asarray(img),
+                                                      refs[0])
+          and work['shared'] == 1 and work['piped'] == 0
+          and work['shared_bytes'] > 0 and work['pipe_bytes'] > 0
+          and P._SHARE_OFF is None, str(dict(work)))
+    s0, p0 = work['shared_bytes'], work['pipe_bytes']
+    LI.clear_shadow_cache()
+    img, err = P.render_parallel(_pool_scene(st, 1), st, workers=2,
+                                 scene_key='residue-1')
+    check('the next scene (the lamp moved: a new segment, the old one '
+          'unmapped by each worker) renders its own in-process frame',
+          img is not None and np.array_equal(np.asarray(img), refs[1])
+          and work['shared'] == 2 and not np.array_equal(refs[0], refs[1]),
+          str(err))
+    # a worker that refuses the segment: by name, then the pipes
+    real_dumps = P.SharedMaps.dumps
+    P.SharedMaps.dumps = lambda self, obj: real_dumps(self, obj).replace(
+        self.token, bytes(16))
+    said = []
+    import builtins
+    builtins.print = lambda *a, **k: said.append(' '.join(map(str, a)))
+    before = work['pipe_bytes']
+    try:
+        LI.clear_shadow_cache()
+        img, err = P.render_parallel(_pool_scene(st, 0), st, workers=2,
+                                     scene_key='residue-2')
+    finally:
+        builtins.print = real_print
+        P.SharedMaps.dumps = real_dumps
+    lines = [s for s in said if 'could not be shared' in s]
+    check('a worker that cannot map the segment: the frame still comes '
+          'from the pool, bitwise, with the maps sent through the pipes '
+          '-- and one console line says why', img is not None
+          and np.array_equal(np.asarray(img), refs[0])
+          and work['piped'] == 1 and len(lines) == 1
+          and P._SHARE_OFF is not None, f'{err} {lines[:1]}')
+    check('(the same scene down the pipes is the shared upload\'s pickle '
+          'plus the bytes that were shared)',
+          work['pipe_bytes'] - before >= p0 + 0.95 * s0,
+          f'{work["pipe_bytes"] - before} against {p0} + {s0}')
+    LI.clear_shadow_cache()
+    img, err = P.render_parallel(_pool_scene(st, 1), st, workers=2,
+                                 scene_key='residue-3')
+    check('...and the session stays on the pipes (the fork point\'s road)',
+          img is not None and np.array_equal(np.asarray(img), refs[1])
+          and work['piped'] == 2 and work['shared'] == 2)
+
+
 def main():
     utf8_console()
     FAILS.clear()

@@ -21,6 +21,16 @@ import sys
 
 _STATE = {'scene': None, 'settings': None}
 
+#: R254: the shared segments the scene in hand reads its shadow maps
+#: from (name -> SharedMemory), and the ones a former scene left that
+#: could not be closed yet (something still held a view)
+_SEGMENTS = {}
+_ZOMBIES = []
+#: the segments the message being read mapped
+_FRESH = set()
+
+_SHARE_MAGIC = b'HALCYONMAPS1'
+
 
 def _log(msg):
     """Append to the bootstrap's log, if one was asked for."""
@@ -46,7 +56,94 @@ def _read(stream):
         if not chunk:
             return None
         buf.extend(chunk)
-    return pickle.loads(bytes(buf))
+    try:
+        return _loads(bytes(buf))
+    except Exception as exc:                                    # noqa: BLE001
+        # the message arrived whole and the stream is in step: what
+        # failed is its content (a shared segment that would not map).
+        # That is an answer for the parent, not the end of this worker
+        import traceback
+        _log('unpickling a message RAISED %r' % (exc,))
+        _log(traceback.format_exc())
+        return ('unreadable', f'{type(exc).__name__}: {exc}')
+
+
+def _attach(name, token):
+    """The parent's shared segment `name`, mapped once per scene. It
+    must start with the magic and the token the pickle carries: a block
+    that does not is not the parent's (on Windows, opening a name that
+    has just gone creates a fresh zeroed one)."""
+    seg = _SEGMENTS.get(name)
+    if seg is None:
+        from multiprocessing import shared_memory
+        seg = shared_memory.SharedMemory(name=name, track=False)
+        head = bytes(seg.buf[:32])
+        if head[:len(_SHARE_MAGIC)] != _SHARE_MAGIC \
+                or head[16:32] != bytes(token):
+            seg.close()
+            raise IOError('the shared shadow-map segment %r is not the '
+                          'one the scene names' % (name,))
+        _SEGMENTS[name] = seg
+    _FRESH.add(name)
+    return seg
+
+
+class _Unpickler(pickle.Unpickler):
+    """R254: a scene's pickle may carry REFERENCES in place of its
+    shadow-map planes (core/parallel.SharedMaps): a plane in the
+    parent's shared segment comes back as a read-only view into it, a
+    blank plane as this process's own."""
+
+    def persistent_load(self, pid):                             # noqa: N802
+        import numpy as np
+        kind = pid[0]
+        if kind == 'halcyon_shm':
+            _k, name, token, off, shape, dtype = pid
+            seg = _attach(name, token)
+            a = np.ndarray(tuple(shape), np.dtype(dtype), buffer=seg.buf,
+                           offset=int(off))
+            a.flags.writeable = False
+            return a
+        if kind == 'halcyon_blank':
+            from . import lights as _lights
+            return _lights._blank_plane(int(pid[1]), float(pid[2]))
+        raise pickle.UnpicklingError('unknown reference %r' % (kind,))
+
+
+def _loads(data):
+    import io
+    _FRESH.clear()
+    return _Unpickler(io.BytesIO(data)).load()
+
+
+def _release_segments():
+    """Let go of the shared maps of the scene that was just replaced:
+    every segment the message in hand did not map. The maps parked in
+    this process's cache go first (they are views into it; the new
+    scene's are adopted after), then the mappings. A mapping something
+    still holds a view of stays for the next try: nothing reads it
+    again, and it ends with the process at the latest."""
+    stale = [n for n in _SEGMENTS if n not in _FRESH]
+    if not stale and not _ZOMBIES:
+        return
+    try:
+        from . import lights as _lights
+        _lights.clear_shadow_cache()
+    except Exception as exc:                                    # noqa: BLE001
+        _log('clearing the shadow cache RAISED %r' % (exc,))
+    import gc
+    gc.collect()
+    pending = [_SEGMENTS.pop(n) for n in stale] + _ZOMBIES[:]
+    del _ZOMBIES[:]
+    for seg in pending:
+        try:
+            seg.close()
+        except BufferError:
+            _ZOMBIES.append(seg)
+        except Exception as exc:                                # noqa: BLE001
+            _log('closing a shared segment RAISED %r' % (exc,))
+    _log('shared segments: %d mapped, %d waiting to close'
+         % (len(_SEGMENTS), len(_ZOMBIES)))
 
 
 class _RawOut:
@@ -124,6 +221,9 @@ def main():
             if kind == 'scene':
                 _STATE['scene'] = msg[1]
                 _STATE['settings'] = msg[2]
+                # the scene this one replaces may have read its maps
+                # from a shared segment: unmap it
+                _release_segments()
                 # R254: the parent baked the shadow maps once and the
                 # lamps carry them; parked under their keys here, this
                 # process's own build finds each one instead of
@@ -147,6 +247,9 @@ def main():
             elif kind == 'ping':
                 _write(stdout, ('ok',))
                 _log('ping answered')
+            elif kind == 'unreadable':
+                _write(stdout, ('error', 'the message could not be read: '
+                                + str(msg[1])))
             else:
                 _write(stdout, ('error', f'unknown message {kind!r}'))
         except Exception as exc:                                # noqa: BLE001
