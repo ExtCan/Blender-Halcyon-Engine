@@ -274,6 +274,9 @@ def test_a_the_same_lamps_in_the_same_order():
     rng = np.random.default_rng(254)
     bad, bound, by_mode = [], 0, {}
     steps = 0
+    # a tree that remembers nothing has nothing to forget (this test is a
+    # pin: it passes on the fork point too)
+    forget = getattr(LI, 'forget_limit_reference', lambda scene: None)
     for case in range(600):
         sc = _random_scene(rng)
         mode = ('BRIGHTEST', 'NEAREST', 'FIRST')[case % 3]
@@ -292,7 +295,7 @@ def test_a_the_same_lamps_in_the_same_order():
             if step == 'in place' and sc.mesh is not None \
                     and len(sc.mesh.verts):
                 sc.mesh.verts[:] = sc.mesh.verts * 0.3 - 5.0
-                LI.forget_limit_reference(sc)
+                forget(sc)
             want = _ref_frame_lights(sc, st)
             got = LI.frame_lights(sc, st)
             steps += 1
@@ -434,7 +437,8 @@ def test_c_a_frame_measures_once_and_nearest_never():
     eye = np.asarray(sc_n.camera.matrix_world, np.float64)[:3, 3]
     d = [float(np.linalg.norm(np.asarray(l.position, np.float64) - eye))
          for l in sc_n.lights]
-    want = [sc_n.lights[i].name for i in sorted(np.argsort(d, kind='stable')[:8])]
+    near = sorted(np.argsort(d, kind='stable')[:8])
+    want = [sc_n.lights[i].name for i in near]
     check('...and keeps the eight lamps nearest the camera, in scene '
           'order', got == want, f'{got}')
     for mode in ('BRIGHTEST', 'NEAREST', 'FIRST'):
@@ -1200,7 +1204,7 @@ def test_m_export_light_takes_each_column_length_once():
     for scale in ((1.0, 1.0, 1.0), (2.0, 0.5, 1.5)):
         m = _matrix(scale)
         for kind, (n_norm, n_cross) in want.items():
-            _export(kind, matrix=m)                  # imports, outside the count
+            _export(kind, matrix=m)            # imports, outside the count
             with _Count() as c:
                 _export(kind, matrix=m)
             check(f'{kind} at scale {scale}: export_light takes at most '
