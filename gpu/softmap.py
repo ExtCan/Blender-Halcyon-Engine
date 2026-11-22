@@ -50,7 +50,7 @@ named a cube's six faces in an `if` ladder inside the texel lookup and
 called the search twice and the filter four times, and one sized Point lamp
 at Samples 4 put 5,800 texel fetches in each material pass (175,000 for
 eight lamps at Samples 16; a driver took tens of seconds and gigabytes for
-one pass, or never finished). Three rules keep it small, and none of them
+one pass, or never finished). Four rules keep it small, and none of them
 moves a bit (the statements per tap, their order and every sum are what the
 unrolled text had):
 
@@ -61,10 +61,16 @@ unrolled text had):
     the search and the probe are two rounds of one loop, the lattices that
     cross-fade four trips of another, so a pass holds two copies of the
     texel lookup per lamp where it held 282;
+  * on the texel road a loop starts at a zero read from the lamp's texels
+    (`zk`), so no compiler can write it out trip by trip again;
   * on the texel road the functions take the lamp's tail offset and its
     rows of the pack as ARGUMENTS, so lamps of one structure share one set
     (`shared_sets`): the second to eighth like lamp is a three-line
     function.
+
+docs-dev/r254/shader-size.md has the measurements (the text, glslang, a
+driver's compile and the first draw, before and after) and what each fold
+of call sites was worth.
 """
 
 import numpy as np
@@ -172,7 +178,7 @@ def _lookup(tag, meta, tx):
                 '    vec4 hal_m2 = hal_ltex(mb + 2);',
                 '    vec4 hal_m3 = hal_ltex(mb + 3);',
                 # (the loops' first trip: 0, see z0 below)
-                '    int zk = int(min(hal_m3.x, 0.0));']
+                '    int zk = (hal_m3.x < 0.0) ? 1 : 0;']
         x_bias, x_origin = 'hal_m0.w', 'hal_m0.xyz'
         x_near, x_ext, x_texel = 'hal_m1.x', 'hal_m1.y', 'hal_m1.y'
         x_fpn, x_fmn, x_tnf = 'hal_m1.z', 'hal_m1.w', 'hal_m2.x'
@@ -219,16 +225,18 @@ def _lookup(tag, meta, tx):
 
     # WHERE THE LOOPS START. On the texel road every counted loop of the
     # lookup starts at `zk`, an int that is 0 at run time and that no
-    # compiler can know to be: min(the search pad, 0), and the pad is the
-    # Softness plus SEARCH_PAD, never below 2. A compiler that sees a
-    # constant trip count may write the loop out trip by trip, which is
-    # the text this emitter no longer writes (four lattices of 64 taps of
-    # four texels are 1,024 copies of the texel lookup again); a loop
-    # whose first trip it cannot know stays a loop. Measured on the one
-    # driver at hand (Mesa llvmpipe, which unrolls in part): compile and
-    # link of a pass 16 to 25 % shorter, the cold first draw 30 % shorter,
-    # warm frames the same. The literal road has no texel to read and
-    # keeps the constant 0
+    # compiler can know to be: 1 where the search pad is negative, and
+    # the pad is the Softness plus SEARCH_PAD, never below 2. (A compare,
+    # not a conversion of the texel: whatever a texel could ever hold,
+    # the first trip is 0 or 1 and every loop is bounded.) A compiler
+    # that sees a constant trip count may write the loop out trip by
+    # trip, which is the text this emitter no longer writes (four
+    # lattices of 64 taps of four texels are 1,024 copies of the texel
+    # lookup again); a loop whose first trip it cannot know stays a
+    # loop. Measured on the one driver at hand (Mesa llvmpipe, which
+    # unrolls in part): compile and link of a pass 16 to 25 % shorter,
+    # the cold first draw 30 % shorter, warm frames the same. The
+    # literal road has no texel to read and keeps the constant 0
     z0, z1 = ('zk', '1 + zk') if tx else ('0', '1')
 
     if persp:

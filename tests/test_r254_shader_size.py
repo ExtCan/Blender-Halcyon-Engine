@@ -378,7 +378,7 @@ def test_b_one_call_site_each():
                      else 'they start at the constant (no texel to read)'),
                   len(firsts) == 7
                   and all((f in _FIRST) == (road == 'texel') for f in firsts)
-                  and ('int zk = int(min(hal_m3.x, 0.0));' in src)
+                  and ('int zk = (hal_m3.x < 0.0) ? 1 : 0;' in src)
                   == (road == 'texel'), str(firsts))
             if cube:
                 # (the tree before: 282 copies per lamp at Samples 4)
