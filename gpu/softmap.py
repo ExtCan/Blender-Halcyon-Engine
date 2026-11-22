@@ -1,11 +1,22 @@
 """GLSL for a SIZED lamp's shadow-map term: core/softmap.py, statement for
 statement.
 
-The CPU lookup (its module docstring is the algorithm) is emitted here with
-every loop unrolled at build time: the tap tables are the float32 constants
-`softmap.search_table` / `filter_table` hand BOTH roads, the lattice stride
-is a comparison ladder, and the operations are written in the CPU's own
-order so a tap lands on the same texel on either device.
+The CPU lookup (its module docstring is the algorithm) is emitted here: the
+tap tables are the float32 constants `softmap.search_table` /
+`filter_table` hand BOTH roads, the lattice stride is a comparison ladder,
+and the operations are written in the CPU's own order so a tap lands on the
+same texel on either device.
+
+THE TEXT'S SIZE IS WHAT A DRIVER COMPILES. A GLSL compiler inlines every
+call, so a block of text per tap is a copy of everything the tap calls: the
+first form of this emitter unrolled the search and the filter tap by tap and
+named a cube's six faces in an `if` ladder inside the texel lookup, and one
+sized Point lamp at Samples 4 put 5,800 texel fetches in each material pass
+(175,000 for eight lamps at Samples 16; a driver took tens of seconds and
+gigabytes for one pass, or never finished). The taps are counted loops over
+constant tables now, and a face's rows are fetched at an index computed
+from the face: the same statements per tap in the same order, the same sum,
+one copy of each.
 
 What a fragment pays (F filter taps, B + 1 search taps; 16 and 13 at the
 default Samples 4), in texel fetches of the depth pack:
@@ -94,9 +105,54 @@ def shadow_function(i, meta, mb=None):
     # under the lamp's depth cells
     lay = SM.pyr_layout(size)
     pyr_y = voff + size * int(meta['grid'][1])
+    gw = _f(float(grid_w))
 
     def fb(fi):
         return mb + MAP_HEAD + fi * MAP_FACE
+
+    def face_cell(g, tag):
+        # a cube face's column and row on the lamp's grid of cells, in
+        # floats: whole numbers, exact, and the row is taken at the half
+        # so no rounding of the divide can move it
+        return [f'float {tag}f = float({g});',
+                f'float {tag}r = floor(({tag}f + 0.5) / {gw});',
+                f'float {tag}c = {tag}f - {tag}r * {gw};']
+
+    # THE CONSTANT TABLES, ahead of the functions. A compiler inlines
+    # every call, so text that names a face or a tap in a block of its
+    # own is a copy of everything under it per face and per tap; a table
+    # indexed by the face or by a loop's counter is one copy
+    C = []
+    if cube and not tx:
+        # the literal road's per-face values (on the texel road they are
+        # the lamp's tail texels, fetched at a computed index)
+        nf = len(faces)
+        C.append(f'const vec4 hal_sm_rw{i}[{4 * nf}] = vec4[{4 * nf}]('
+                 + ', '.join(_v4(np.asarray(faces[fi]['vp'], np.float32)[r])
+                             for fi in range(nf) for r in range(4)) + ');')
+        C.append(f'const vec3 hal_sm_ax{i}[{3 * nf}] = vec3[{3 * nf}]('
+                 + ', '.join(_vec3(axes[fi][a])
+                             for fi in range(nf) for a in range(3)) + ');')
+        if rect:
+            C.append(f'const vec3 hal_sm_re{i}[{2 * nf}] = vec3[{2 * nf}]('
+                     + ', '.join(_vec3(SM.rect_axes(shape, axes[fi])[a])
+                                 for fi in range(nf) for a in range(2))
+                     + ');')
+    # the search and the filter taps: the unit pattern alone on the texel
+    # road (the pad and the Softness multiply in the shader, a statement
+    # per tap as before), with the float32 products `search_table` /
+    # `filter_table` take beside it on the literal road
+    for nm, tab in (('ts', tab_s), ('tf', tab_f)):
+        if tx:
+            C.append(f'const vec2 hal_sm_{nm}{i}[{len(tab)}] = '
+                     f'vec2[{len(tab)}](' + ', '.join(
+                         f'vec2({_lit(a)}, {_lit(b)})'
+                         for a, b, _pa, _pb in tab) + ');')
+        else:
+            C.append(f'const vec4 hal_sm_{nm}{i}[{len(tab)}] = '
+                     f'vec4[{len(tab)}](' + ', '.join(
+                         f'vec4({_lit(a)}, {_lit(b)}, {_lit(pa)}, {_lit(pb)})'
+                         for a, b, pa, pb in tab) + ');')
 
     if tx:
         # the header texels (`material.map_texels`), fetched once
@@ -161,7 +217,7 @@ def shadow_function(i, meta, mb=None):
     # lamp's function -- SHADOWPACK_DECL. A copy opening each sized lamp's
     # text made the raw pass declare it two or three times, the
     # redefinition a strict front-end refuses)
-    L = []
+    L = list(C)
     if cube:
         # a depth texel of this face, continued past its edge onto the
         # neighbouring faces (`_CubeFetch`)
@@ -184,16 +240,22 @@ def shadow_function(i, meta, mb=None):
               '        if (a.x >= a.y && a.x >= a.z) '
               '{ g = d.x >= 0.0 ? 0 : 1; }',
               '        else if (a.y >= a.z) { g = d.y >= 0.0 ? 2 : 3; }',
-              '        else { g = d.z >= 0.0 ? 4 : 5; }',
-              '        vec3 sg = vec3(1.0, 0.0, 0.0);',
-              '        vec3 ug = vec3(0.0, 1.0, 0.0);',
-              '        vec3 fg = vec3(0.0, 0.0, 1.0);',
-              '        float gx = 0.0; float gy = 0.0;']
-        for gi in range(len(faces)):
-            L.append(f'        if (g == {gi}) {{ sg = {x_axis(gi, 0)}; '
-                     f'ug = {x_axis(gi, 1)}; fg = {x_axis(gi, 2)}; '
-                     f'gx = {_f((gi % grid_w) * size)}; '
-                     f'gy = {_f((gi // grid_w) * size + voff)}; }}')
+              '        else { g = d.z >= 0.0 ? 4 : 5; }']
+        # the neighbouring face's three axes and its cell, INDEXED by the
+        # face: the values a six-way `if (g == k)` ladder named (eighteen
+        # fetch sites on the texel road, in every copy of this function)
+        if tx:
+            L += [f'        int gb = {fb(0) + 4} + g * {MAP_FACE};',
+                  '        vec3 sg = hal_ltex(gb).xyz;',
+                  '        vec3 ug = hal_ltex(gb + 1).xyz;',
+                  '        vec3 fg = hal_ltex(gb + 2).xyz;']
+        else:
+            L += [f'        vec3 sg = hal_sm_ax{i}[g * 3];',
+                  f'        vec3 ug = hal_sm_ax{i}[g * 3 + 1];',
+                  f'        vec3 fg = hal_sm_ax{i}[g * 3 + 2];']
+        L += ['        ' + s for s in face_cell('g', 'g')] + \
+            [f'        float gx = gc * {_f(size)};',
+             f'        float gy = gr * {_f(size)} + {_f(voff)};']
         L += ['        float md = d.x * fg.x + d.y * fg.y + d.z * fg.z;',
               '        float ds = d.x * sg.x + d.y * sg.y + d.z * sg.z;',
               '        float du = d.x * ug.x + d.y * ug.y + d.z * ug.z;',
@@ -290,7 +352,9 @@ def shadow_function(i, meta, mb=None):
     grow = _lit(SM.search_grow(F))
     lamp = 'float Ax, float Ay, float Bx, float By'
     # the search pattern at one footprint t: (blocked taps, the sum of
-    # their depths). Written once; the search and the probe both call it
+    # their depths). Written once; the search and the probe both call it.
+    # The taps are ONE counted loop over the constant table -- the same
+    # taps in the same order, the same statements per tap, the same sum
     L += [f'vec2 hal_sm_find{i}(float t, {lamp}, {ctx})',
           '{',
           f'    float tg = t * {grow};',
@@ -299,27 +363,25 @@ def shadow_function(i, meta, mb=None):
         # the pad (Softness + SEARCH_PAD) is a texel: each tap's share
         # is the float32 product `search_table` takes, in a statement
         # of its own ahead of the add
-        L.append(f'    float pad = hal_ltex({mb + 3}).x;')
-    for a, b, pa, pb in tab_s:
-        if tx:
-            L += ['    {',
-                  f'    float pa = pad * {_lit(a)};',
-                  f'    float pb = pad * {_lit(b)};',
-                  f'    vec2 r = hal_sm_blk{i}('
-                  f'tg * ({_lit(a)} * Ax + {_lit(b)} * Bx) + pa, '
-                  f'tg * ({_lit(a)} * Ay + {_lit(b)} * By) + pb, '
-                  f'{cta});',
-                  '    nb += r.x; ds += r.y;',
-                  '    }']
-        else:
-            L += ['    {',
-                  f'    vec2 r = hal_sm_blk{i}('
-                  f'tg * ({_lit(a)} * Ax + {_lit(b)} * Bx) + {_lit(pa)}, '
-                  f'tg * ({_lit(a)} * Ay + {_lit(b)} * By) + {_lit(pb)}, '
-                  f'{cta});',
-                  '    nb += r.x; ds += r.y;',
-                  '    }']
-    L += ['    return vec2(nb, ds);', '}']
+        L += [f'    float pad = hal_ltex({mb + 3}).x;',
+              f'    for (int k = 0; k < {len(tab_s)}; k++) {{',
+              f'    float ta = hal_sm_ts{i}[k].x;',
+              f'    float tb = hal_sm_ts{i}[k].y;',
+              '    float pa = pad * ta;',
+              '    float pb = pad * tb;']
+    else:
+        L += [f'    for (int k = 0; k < {len(tab_s)}; k++) {{',
+              f'    float ta = hal_sm_ts{i}[k].x;',
+              f'    float tb = hal_sm_ts{i}[k].y;',
+              f'    float pa = hal_sm_ts{i}[k].z;',
+              f'    float pb = hal_sm_ts{i}[k].w;']
+    L += [f'    vec2 r = hal_sm_blk{i}('
+          'tg * (ta * Ax + tb * Bx) + pa, '
+          'tg * (ta * Ay + tb * By) + pb, '
+          f'{cta});',
+          '    nb += r.x; ds += r.y;',
+          '    }',
+          '    return vec2(nb, ds);', '}']
     # the F filter taps on one lattice. Written once; called for one
     # lattice, for the two that cross-fade, and for a strip's finer ones
     L += [f'float hal_sm_flt{i}(float tf, float fq, float sx, float sy, '
@@ -329,27 +391,23 @@ def shadow_function(i, meta, mb=None):
     if tx:
         # the Softness is a texel: each tap's share is `filter_table`'s
         # float32 product
-        L.append(f'    float sv = hal_ltex({mb + 2}).z;')
-    for a, b, sa, sb in tab_f:
-        if tx:
-            L += ['    {',
-                  f'    float sa = sv * {_lit(a)};',
-                  f'    float sb = sv * {_lit(b)};',
-                  f'    float px = u + fq * (tf * ({_lit(a)} * Ax + '
-                  f'{_lit(b)} * Bx) + sa);',
-                  f'    float py = v + fq * (tf * ({_lit(a)} * Ay + '
-                  f'{_lit(b)} * By) + sb);',
-                  f'    acc += hal_sm_tap{i}(px, py, sx, sy, {cta});',
-                  '    }']
-        else:
-            L += ['    {',
-                  f'    float px = u + fq * (tf * ({_lit(a)} * Ax + '
-                  f'{_lit(b)} * Bx) + {_lit(sa)});',
-                  f'    float py = v + fq * (tf * ({_lit(a)} * Ay + '
-                  f'{_lit(b)} * By) + {_lit(sb)});',
-                  f'    acc += hal_sm_tap{i}(px, py, sx, sy, {cta});',
-                  '    }']
-    L += ['    return acc;', '}']
+        L += [f'    float sv = hal_ltex({mb + 2}).z;',
+              f'    for (int k = 0; k < {len(tab_f)}; k++) {{',
+              f'    float ta = hal_sm_tf{i}[k].x;',
+              f'    float tb = hal_sm_tf{i}[k].y;',
+              '    float sa = sv * ta;',
+              '    float sb = sv * tb;']
+    else:
+        L += [f'    for (int k = 0; k < {len(tab_f)}; k++) {{',
+              f'    float ta = hal_sm_tf{i}[k].x;',
+              f'    float tb = hal_sm_tf{i}[k].y;',
+              f'    float sa = hal_sm_tf{i}[k].z;',
+              f'    float sb = hal_sm_tf{i}[k].w;']
+    L += ['    float px = u + fq * (tf * (ta * Ax + tb * Bx) + sa);',
+          '    float py = v + fq * (tf * (ta * Ay + tb * By) + sb);',
+          f'    acc += hal_sm_tap{i}(px, py, sx, sy, {cta});',
+          '    }',
+          '    return acc;', '}']
 
     L += [f'float hal_shadow_vis{i}(vec3 P, vec3 N, vec3 L)',
           '{'] + head + [
@@ -397,23 +455,33 @@ def shadow_function(i, meta, mb=None):
               '{ face = dvec.x >= 0.0 ? 0 : 1; }',
               '    else if (avec.y >= avec.z) '
               '{ face = dvec.y >= 0.0 ? 2 : 3; }',
-              '    else { face = dvec.z >= 0.0 ? 4 : 5; }',
-              '    float clipx = 0.0; float clipy = 0.0;',
-              '    float clipz = 0.0; float clipw = 1.0;',
-              '    float cellx = 0.0; float celly = 0.0;',
-              '    float pbx = 0.0; float pby = 0.0;']
-        for fi, fc in enumerate(faces):
-            L += [f'    if (face == {fi}) {{',
-                  f'        clipx = dot(ph, {x_row(fi, 0)});',
-                  f'        clipy = dot(ph, {x_row(fi, 1)});',
-                  f'        clipz = dot(ph, {x_row(fi, 2)});',
-                  f'        clipw = dot(ph, {x_row(fi, 3)});',
-                  f'        cellx = {_f((fi % grid_w) * size)};',
-                  f'        celly = {_f((fi // grid_w) * size + voff)};',
-                  f'        pbx = {_f(float((fi % grid_w) * lay["w"]))};',
-                  f'        pby = '
-                  f'{_f(float(pyr_y + (fi // grid_w) * lay["h"]))};'] + \
-                 ['        ' + s for s in face_consts(fi)] + ['    }']
+              '    else { face = dvec.z >= 0.0 ? 4 : 5; }']
+        # the face's rows, axes and cells, INDEXED by the face (a block
+        # per face was six copies of every fetch): its texels of the
+        # lamp's tail at a computed index, or the literal road's tables
+        if tx:
+            L.append(f'    int fb = {fb(0)} + face * {MAP_FACE};')
+            row = ['hal_ltex(fb)'] + [f'hal_ltex(fb + {r})'
+                                      for r in range(1, 9)]
+            ax_at = [f'{row[4 + a]}.xyz' for a in range(3)]
+            re_at = [f'{row[7 + a]}.xyz' for a in range(2)]
+        else:
+            row = [f'hal_sm_rw{i}[face * 4 + {r}]' for r in range(4)]
+            ax_at = [f'hal_sm_ax{i}[face * 3 + {a}]' for a in range(3)]
+            re_at = [f'hal_sm_re{i}[face * 2 + {a}]' for a in range(2)]
+        L += [f'    float clipx = dot(ph, {row[0]});',
+              f'    float clipy = dot(ph, {row[1]});',
+              f'    float clipz = dot(ph, {row[2]});',
+              f'    float clipw = dot(ph, {row[3]});'] + \
+            ['    ' + s for s in face_cell('face', 'fc')] + \
+            [f'    float cellx = fcc * {_f(size)};',
+             f'    float celly = fcr * {_f(size)} + {_f(voff)};',
+             f'    float pbx = fcc * {_f(float(lay["w"]))};',
+             f'    float pby = fcr * {_f(float(lay["h"]))} + '
+             f'{_f(float(pyr_y))};',
+             f'    sax = {ax_at[0]}; uax = {ax_at[1]}; fax = {ax_at[2]};']
+        if rect:
+            L.append(f'    e1 = {re_at[0]}; e2 = {re_at[1]};')
     else:
         L += [f'    float clipx = dot(ph, {x_row(0, 0)});',
               f'    float clipy = dot(ph, {x_row(0, 1)});',
