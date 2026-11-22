@@ -4654,10 +4654,12 @@ def _kept_area_dial(vol, distance):
 
     The dial is a float32 and so is the quotient the sort stored, so
     the product alone lands one step beside the dial about one time in
-    nine (3.0 at Distance 25 came back 3.0000002). The float32 values
-    whose quotient IS the stored one are searched instead: one
-    candidate is the dial exactly; of two, the shorter decimal is the
-    one a person typed."""
+    eight (3.0 at Distance 25 came back 3.0000002). The float32 values
+    whose quotient IS the stored one are searched instead -- the dial
+    is one of them. A value of six digits or fewer among them is the
+    number a person typed, and is taken; without one the product
+    stands (a dragged dial: right seven times in eight, one float step
+    off otherwise, and nothing stored can tell the candidates apart)."""
     d = max(float(distance), 1e-6)
     k = 2.0 * d * d
     q = np.float32(vol)
@@ -4665,11 +4667,14 @@ def _kept_area_dial(vol, distance):
     near = [c for c in (np.nextafter(p, np.float32(-np.inf)), p,
                         np.nextafter(p, np.float32(np.inf)))
             if np.float32(float(c) / k) == q]
-    if not near:
-        return float(p)
-    return float(min(near, key=lambda c: (
-        len(np.format_float_positional(c, unique=True)),
-        abs(float(c) - float(p)))))
+
+    def digits(c):
+        return len(np.format_float_positional(c, unique=True)
+                   .replace('.', '').strip('0'))
+    typed = [c for c in near if digits(c) <= 6]
+    if typed:
+        return float(min(typed, key=digits))
+    return float(p)
 
 
 def shaft_sources(scene, settings, vp):
