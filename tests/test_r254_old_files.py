@@ -671,6 +671,33 @@ def test_d_append_of_an_older_scene_or_lamp():
                   abs(float(late.halcyon.volumetric) / 0.04 - 1.0) < 1e-9
                   and float(spot2.halcyon.volumetric) == 0.03
                   and 'appended from' not in out)
+            # Ctrl+C / Ctrl+V goes through a partial .blend with no
+            # scene: no stamp, and no sign of Halcyon either
+            clip = _blend([])
+            try:
+                pasted = _lamp('Late.001', 'AREA', volumetric=0.04,
+                               decay_end=5.0, area_power='BI')
+                bpy.data = _data([kept_sc], [late, pasted])
+                out = _said(lambda: LU.sort_import([
+                    _item(pasted, clip, 'LIGHT')]))
+                check('an Area beam lamp copied and pasted inside a kept '
+                      'file was divided already: the paste does not '
+                      'divide it again',
+                      float(pasted.halcyon.volumetric) == 0.04 and out == '')
+                made = _lamp('Made.001', 'SPOT', volumetric=1.0)
+                bpy.data = _data([here], [made])
+                out = _said(lambda: LU.sort_import([
+                    _item(made, clip, 'LIGHT')]))
+                check('...and a beam lamp pasted in a new file is not '
+                      'announced as an older one', out == '')
+                bpy.data = _data([kept_sc], [pasted])
+                pasted.library = _lib(clip)
+                LU.sort_linked(bpy.data)
+                check('...nor is a lamp linked from a file with no sign '
+                      'of Halcyon divided',
+                      float(pasted.halcyon.volumetric) == 0.04)
+            finally:
+                os.remove(clip)
         finally:
             for p in (p_old, p_kept, p_sorted, p_eev):
                 os.remove(p)

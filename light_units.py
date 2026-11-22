@@ -53,7 +53,7 @@ THE STATE. Three facts, all stored in the file:
   older file whose beams were kept. Its VALUE is the render's switch
   (the user may turn the kept shafts off); that it is STORED at all,
   on or off, is what the sort reads (`beams_kept`): lamps that join
-  such a file from an unsorted file are put on its beam unit.
+  such a file from an older Halcyon file are put on its beam unit.
 
 A scene that is unstamped is either older than the stamp or was made
 in this session; the doors below are the places where the two can be
@@ -79,10 +79,13 @@ through it, once.
   the source file. The import items are sorted first: Area lamps get
   their units; an appended SCENE that arrives unstamped from an
   unsorted file is an older scene and keeps its beams like an opened
-  one (with its own lamps), then takes the stamp; an appended beam
-  lamp takes the unit of the file it joins when that file has a kept
-  scene, and is named on the console when it has none (no dial of the
-  lamp can carry 631.65: the slider stops at 4). Then every linked
+  one (with its own lamps), then takes the stamp; a beam lamp
+  appended from an older Halcyon file takes the unit of the file it
+  joins when that file has a kept scene, and is named on the console
+  when it has none (no dial of the lamp can carry 631.65: the slider
+  stops at 4). A source with no stamp and no sign of Halcyon decides
+  nothing here: the copy buffer is one, and a lamp pasted inside a
+  kept file was divided already. Then every linked
   lamp is swept as at a load: the lamps inside a linked collection or
   scene are indirect datablocks and no import item names them. A
   classic (2.79) source is the append watch's: its lamps get 'BI' with
@@ -134,7 +137,12 @@ applied with its reset over a kept scene (Beam Density and the mark
 return to their defaults together: the scene is on the new unit, its
 Area lamps' divided dials stay); a kept scene's Area beam lamp linked
 from a library that was since re-saved, had drawn beams itself and
-then lost its own mark to such a reset (read as undivided).
+then lost its own mark to such a reset (read as undivided); an Area
+beam lamp that joins a kept file from a lamp library saved under
+another engine with no stamp (no sign of Halcyon in its bytes: its
+Volumetric is left as it is); a scene a script writes out with
+`libraries.write` before any save and appends elsewhere (it arrives
+unstamped, like an older scene).
 """
 
 import os
@@ -621,6 +629,18 @@ def _report_beams(kept):
              'Lights > Shafts From Beam Lamps switches those off')
 
 
+def _older_marks(path):
+    """file_marks, or None for no path."""
+    return file_marks(path) if path else None
+
+
+def _older_file(path):
+    """True when the .blend at `path` is an older Halcyon file: it
+    shows Halcyon and carries no stamp."""
+    marks = _older_marks(path)
+    return marks is not None and bool(marks[0]) and not marks[1]
+
+
 def _library_path(light):
     lib = getattr(light, 'library', None)
     return _abspath(getattr(lib, 'filepath', '') or '',
@@ -629,16 +649,19 @@ def _library_path(light):
 
 def _old_dial(light, path):
     """Does an Area lamp that comes from the .blend at `path` still
-    carry the Volumetric of the old beam unit? A file that was never
-    sorted: yes. A sorted file divided its Area lamps' dials when it
-    kept beams of its own, and stores the mark then: no. A sorted file
-    without the mark never drew a beam, so a lamp on Blender Internal
-    units in it is an older lamp with the dial it always had."""
-    marks = file_marks(path) if path else None
+    carry the Volumetric of the old beam unit? An older Halcyon file
+    (it shows Halcyon and was never sorted): yes. A sorted file divided
+    its Area lamps' dials when it kept beams of its own, and stores the
+    mark then: no. A sorted file without the mark never drew a beam, so
+    a lamp on Blender Internal units in it is an older lamp with the
+    dial it always had. A file with no stamp and no sign of Halcyon
+    says nothing: the copy buffer is one (it holds no scene), and a
+    lamp pasted inside a kept file was divided already."""
+    marks = _older_marks(path)
     if marks is None:
         return False
     if not marks[1]:
-        return True
+        return bool(marks[0])
     kept = file_has(path, (_MARK_KEPT,))
     if kept is None or kept[0]:
         return False
@@ -826,8 +849,7 @@ def sort_import(items, data=None):
             if beams if with_scene else joins:
                 if getattr(la, 'type', '') == 'AREA' and _old_dial(la, path):
                     _divide(la)
-            elif not with_scene and (
-                    file_marks(path) or (False, True))[1] is False:
+            elif not with_scene and _older_file(path):
                 lone.append(la.name)
         if lone:
             lone.sort()

@@ -124,11 +124,17 @@ frame before this fix, the frame after).
   sort in one session does not divide twice, and a Library reload,
   which reads the lamp again, is divided again.
 - **Which library still holds the old dial** (`_old_dial`, read from the
-  library's bytes like the stamp): never sorted -> yes; sorted and it
-  stores the mark (it kept beams of its own, so its own sort divided
-  the dial) -> no; sorted without the mark -> an Area lamp on Blender
-  Internal units there is an older lamp with the dial it always had ->
-  yes. The third case is a library that is RE-SAVED by this version
+  library's bytes like the stamp): an older Halcyon file (shows
+  Halcyon, never sorted) -> yes; sorted and it stores the mark (it
+  kept beams of its own, so its own sort divided the dial) -> no;
+  sorted without the mark -> an Area lamp on Blender Internal units
+  there is an older lamp with the dial it always had -> yes; no stamp
+  and no sign of Halcyon (the copy buffer: a partial .blend without a
+  scene) -> it says nothing, so a lamp copied and pasted inside a kept
+  file is not divided a second time (`vu_paste.py`, under xvfb: the
+  pasted Area lamp arrives at 0.015 like its original; a new Spot
+  pasted in a new file prints nothing).
+  The third case is a library that is RE-SAVED by this version
   while an older shot still links it; the verifier's rule (unsorted
   libraries only) would have made that shot's Area beam 2 D^2 = 200
   times too bright the day the library was saved. Measured on files
@@ -169,10 +175,11 @@ frame before this fix, the frame after).
   plain open of the source file (Spot: bitwise the old frame; Area:
   the same 4 codes), and stable after save + reopen. A lamp of such a
   scene goes with that scene; a lone beam lamp goes with the file it
-  joins: where that has a kept scene an Area lamp's Volumetric is
-  divided for it, where it has none the lamp is named on the console
-  with the factor (no dial of the lamp can carry 631.65: the slider
-  stops at 4). An item Blender reused from an earlier append
+  joins, when it comes from an older Halcyon file: where that file
+  has a kept scene an Area lamp's Volumetric is divided for it, where
+  it has none the lamp is named on the console with the factor (no
+  dial of the lamp can carry 631.65: the slider stops at 4). An item
+  Blender reused from an earlier append
   (`append_action == 'REUSE_LOCAL'`) is not divided twice.
 - **Pictures that change.** A scene appended from an older beam file:
   the old frame instead of a dark beam.
@@ -303,13 +310,13 @@ setting.
 
 ## Tests
 
-`tests/test_r254_old_files.py`, 83 checks in eight tests, one door
+`tests/test_r254_old_files.py`, 86 checks in eight tests, one door
 each: (a) a Sun is no beam lamp, (b) linked beam lamps, (c) the kept
 shafts, (d) append, (e) late enable + undo / redo / undo / save and the
 normal session, (f) a pending sort before `save_pre`, (g) the lamps
 inside a linked collection, (h) a file made new. Against the fork tree
 with the names the tests read shimmed onto the old modules (no
-behaviour added; `base_fail.py`): 37 checks fail, in every one of the
+behaviour added; `base_fail.py`): 39 checks fail, in every one of the
 eight tests.
 
 Run and green on this tree: test_r254_old_files, test_r254_native,
@@ -343,6 +350,15 @@ integrator's).
 - A kept shot's Area beam lamp linked from a library that was re-saved,
   had drawn beams itself and then lost its own mark to such a reset or
   to its kept scene being deleted: read as undivided, divided again.
+- An Area beam lamp that joins a kept file from a lamp library saved
+  under another engine and never sorted: its bytes show no sign of
+  Halcyon (`file_marks` reads the engine's name), so its Volumetric is
+  left as it is, 2 Distance^2 too strong for the kept scene. The same
+  silence is what keeps a pasted lamp from being divided twice, and
+  the copy buffer is by far the more common of the two.
+- A scene a script writes out with `bpy.data.libraries.write` before
+  any save and appends elsewhere arrives unstamped, like an older
+  scene (the lamp form of this was already listed by native).
 - The add-on disabled and enabled again in one session over a file
   whose ONLY scene was made with Scene > New since the last save (it
   is unstamped until a save, and `register` reads every unstamped
@@ -414,7 +430,8 @@ sessions; the old files in `bl/`, logs in `logs/`):
 
 - `vb_open.py <file> <tag> [resave] [noshadow]`, `vcmp.py a.npy b.npy`:
   the table at the top.
-- `vb_append.py <file> SCENE|LAMP <tag>`: 4.
+- `vb_append.py <file> SCENE|LAMP <tag>`: 4. `vu_paste.py <lamp object>
+  [newlamp]` (through `runui.sh`): copy and paste of a beam lamp.
 - `vu_undo.py <tag> [newscene plain]` (through `runui.sh`): 5.
 - `vl1_probe.py <old.blend> <tag>`: 6.
 - `vb_two.py <dir> build|open <tag>`: 7.
