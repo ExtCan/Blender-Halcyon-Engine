@@ -2617,15 +2617,15 @@ def _limit_mesh_part(scene):
     as cookie_fingerprint does, so an address reused by another array
     can never answer. Every selection under a binding limit used to scan
     every vertex again (twice, with an axis-0 reduction): four times a
-    frame, once per GPU plan, plan-cache hits included -- 84 ms a frame
-    on a 491,000-vertex floor against the 0.3 ms the selection cost
-    before it measured the scene. The bounds are taken per column (the
-    same floats, about twenty times faster than the axis-0 reduction:
-    one millisecond per half million vertices). A new array -- every
-    export makes one -- is measured on sight; an array edited IN PLACE
-    is noticed at the next render(), which forgets the memo once per
-    frame (forget_limit_reference). The arrays are shared between the
-    calls, so they are read-only."""
+    frame and three per GPU plan, plan-cache hits included -- 84 ms a
+    frame on a 491,000-vertex floor against the 0.3 ms the selection
+    cost before it measured the scene. The bounds are taken per column
+    (the same floats, about twenty times faster than the axis-0
+    reduction: one millisecond per half million vertices). A new array
+    -- every export makes one -- is measured on sight; an array edited
+    IN PLACE is noticed at the next render(), which forgets the memo
+    once per frame (forget_limit_reference). The arrays are shared
+    between the calls, so they are read-only."""
     mesh = getattr(scene, 'mesh', None)
     verts = getattr(mesh, 'verts', None)
     if verts is None or not len(verts):
