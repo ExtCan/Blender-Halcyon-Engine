@@ -490,10 +490,12 @@ disc Area lamps). The full suite was not run (the integrator's).
   disc, square, rectangle and ellipse at Size 0 to 1 from 1 to 40 units,
   lit, at grazing angles and with the lamp across the receiver's horizon:
   worst 0.045% of the lamp's peak (was 28%, and 147% with a driver's asin).
-  On real OpenGL every frame of the table above is within one code. No new
-  texel, no signature change; an ordinary Area lamp moves by under 0.002
-  codes, a frame without an Area lamp is the same shader text and the same
-  picture bitwise, and CPU-device frames do not move.
+  On real OpenGL (Blender 5.2.2, Mesa llvmpipe) a Size 0 disc, a Size 0
+  square and discs of 0.1 and 0.25 at 6, 20 and 40 units are all within one
+  code of the CPU device, where they were up to 197 off. No new texel, no
+  signature change; an ordinary Area lamp moves by under 0.002 codes, a
+  frame without an Area lamp is the same shader text and the same picture
+  bitwise, and CPU-device frames do not move.
 - **The limit that remains.** Float32 rounding, about 2e-7 x distance /
   shortest side of the lamp's peak: 0.1% for a Size 0 lamp 100 units away,
   the 6e-3 bar at about 600 units.
