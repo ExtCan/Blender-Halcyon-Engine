@@ -187,6 +187,17 @@ def _stored(group, name):
     return group.is_property_set(name)
 
 
+def _noted(lamp):
+    """The note a divided lamp carries (what its dial was left with,
+    what it held), or None."""
+    from .. import light_units as LU
+    try:
+        left, held = lamp[LU.DIVIDED_KEY]
+        return float(left), float(held)
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
 def _said(fn):
     """Run fn, return what it printed."""
     buf = io.StringIO()
@@ -435,7 +446,7 @@ def test_b_linked_beam_lamps():
             check('...and no later sort of the session divides it again; '
                   'the lamp notes what it was left with and what it held',
                   float(lamp.halcyon.volumetric) == v1
-                  and tuple(lamp[LU.DIVIDED_KEY]) == (v1, 3.0))
+                  and _noted(lamp) == (v1, 3.0))
             check('...its Light Shafts keep the value its slider held',
                   LU.shaft_strength(lamp) == 3.0)
             LU.unregister()
@@ -617,8 +628,7 @@ def test_c_kept_scenes_keep_their_shafts():
     check('the Area lamp they share is divided (3 / 200) and notes what '
           'it was left with and what it held',
           abs(float(area.halcyon.volumetric) / 0.015 - 1.0) < 1e-9
-          and tuple(area[LU.DIVIDED_KEY])
-          == (float(area.halcyon.volumetric), 3.0))
+          and _noted(area) == (float(area.halcyon.volumetric), 3.0))
     check('...so its Light Shafts keep the value its slider held, in the '
           'scene with the switch off too; the Spot carries no note',
           LU.shaft_strength(area) == 3.0
@@ -643,7 +653,7 @@ def test_c_kept_scenes_keep_their_shafts():
     area.halcyon.volumetric = 0.03
     check('the slider of a divided lamp moved: its shafts move in '
           'proportion (twice the dial, twice the shafts)',
-          abs(LU.shaft_strength(area) / 6.0 - 1.0) < 1e-12)
+          abs((LU.shaft_strength(area) or 0.0) / 6.0 - 1.0) < 1e-12)
     area.halcyon.volumetric = 0.0
     check('...and stop at zero', LU.shaft_strength(area) == 0.0)
     area.halcyon.volumetric = 0.015
@@ -714,16 +724,18 @@ def test_c_kept_scenes_keep_their_shafts():
     lt = exported((0.015, 3.0), volumetric=0.015, decay_end=10.0)
     check('export_light hands the render the strength a divided lamp\'s '
           'shafts keep, beside the Volumetric its beam reads',
-          lt.shaft_strength == 3.0 and float(lt.volumetric) == 0.015)
+          getattr(lt, 'shaft_strength', None) == 3.0
+          and float(lt.volumetric) == 0.015)
     lt = exported(None, volumetric=0.5)
     check('...and nothing for a lamp without the note (a lamp added to '
           'the file since, every lamp of a new file)',
-          lt.shaft_strength is None and float(lt.volumetric) == 0.5)
+          getattr(lt, 'shaft_strength', 0.0) is None
+          and float(lt.volumetric) == 0.5)
     plain = EX.export_light(types.SimpleNamespace(
         name='L', data=types.SimpleNamespace(
             type='SPOT', halcyon=_hs(volumetric=1.0), **NATIVE)), _matrix())
     check('...nor for a lamp that takes no custom property at all',
-          plain.shaft_strength is None)
+          getattr(plain, 'shaft_strength', 0.0) is None)
 
     # ---- the render honours it
     sc, st = _stage(_beam_lights() + [_added_area()])
@@ -1392,10 +1404,10 @@ def test_i_the_console_is_told_about_datablocks_not_names():
               out.count('Beam Density rescaled') == 1
               and out.count('keep their Blender Internal') == 1)
         out = _said(lambda: (fakebpy.fire('undo_post', None),
-                             LU._report(['Panel']),
-                             LU._report_beams([sc_a])))
-        check('...and nothing about the same scene and lamp a second time',
-              out == '', out.strip()[:60])
+                             LU._report(['Panel'])))
+        check('...and nothing about the same lamp a second time',
+              out == '' and sc_a.halcyon.light_units_version
+              == LU.UNITS_VERSION, out.strip()[:60])
         # the add-on is disabled, file B is opened (no handler runs),
         # the add-on is enabled over it
         LU.unregister()
