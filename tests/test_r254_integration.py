@@ -305,6 +305,29 @@ def test_c_the_two_tails_of_the_light_row():
     del p0, copy
 
 
+def test_d_a_pooled_f12_never_reuses_an_earlier_scene():
+    """engine.py keyed the worker pool's kept scene on id(depsgraph):
+    Blender hands each F12 a fresh wrapper whose address CPython reuses,
+    so the key repeated and the workers rendered an EARLIER F12's scene
+    (a lamp moved or made stronger changed nothing in the picture). An
+    F12 passes no key; the pool then uploads the scene it was given."""
+    import inspect
+    import os
+    from ..core import parallel as PAR
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, 'engine.py'), encoding='utf-8') as fh:
+        src = fh.read()
+    code = '\n'.join(ln for ln in src.split('\n')
+                     if not ln.lstrip().startswith('#'))
+    check('the F12 hands the worker pool no scene key',
+          'scene_key=None' in code and 'scene_key=key' not in code)
+    check('nothing keys a kept scene on the address of a depsgraph wrapper',
+          'id(depsgraph)' not in code)
+    up = inspect.getsource(PAR.Pool.upload)
+    check('without a key the pool uploads the scene in hand',
+          'if key is not None and key == self._scene_key' in up)
+
+
 def main():
     utf8_console()
     FAILS.clear()

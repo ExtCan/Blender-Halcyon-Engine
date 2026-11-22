@@ -2738,6 +2738,19 @@ def _make_ground_light(scene, st, bvh, lts):
     from the QUANTISED WORLD POSITION -- a pure function of the point,
     so the same frame is the same picture whatever the batch order,
     chunking or device, exactly as the doctrine demands.
+
+    R254: the plane is a DIFFUSE receiver and reads the lamp's
+    contribution flags as the mesh loop's diffuse lobe does (it read
+    none: a Negative, an Only Shadow, a Specular Only or a Diffuse-off
+    lamp all lit it like a plain lamp, while the mesh lying on it went
+    dark or stayed). A lamp with no diffuse lobe (Diffuse off, Specular
+    Only) gives it nothing; a Negative lamp takes its light away, with
+    no floor, as on a mesh; an Only Shadow lamp adds nothing and takes
+    away what it would have given where its shadow falls (the lamp's
+    Shadow Colour let through, as in light_surface). `lts` is the
+    frame's whole lamp list: a lamp's place in it is its identity in
+    the soft-shadow jitter, so a skipped lamp must not renumber the
+    others.
     """
     from . import lights as LI
     amb = LI.ambient_light(scene, st)
@@ -2758,6 +2771,9 @@ def _make_ground_light(scene, st, bvh, lts):
         spx = np.floor(P[:, 0].astype(np.float64) * 64.0).astype(np.int64)
         spy = np.floor(P[:, 1].astype(np.float64) * 64.0).astype(np.int64)
         for li, light in enumerate(lts):
+            if not getattr(light, 'affect_diffuse', True) or \
+                    getattr(light, 'specular_only', False):
+                continue                    # no diffuse lobe: nothing here
             try:
                 L, rad, dist = LI.sample(light, P, st)
                 if light.type == 'HEMI':
@@ -2778,7 +2794,21 @@ def _make_ground_light(scene, st, bvh, lts):
                     continue
                 vis = LI.visibility(light, P, up, L, dist, st, bvh,
                                     sample_xy=(spx, spy, li), mask=face)
-                acc += rad * (ndl * vis * inv_pi)[:, None]
+                if getattr(light, 'only_shadow', False):
+                    # unshadowed minus shadowed under the shadow-colour
+                    # rule, the mesh loop's (1 - vis) * (1 - shcol)
+                    dark = (np.float32(1.0) - vis)[:, None]
+                    shc = np.asarray(getattr(light, 'shadow_color',
+                                             (0.0, 0.0, 0.0)), np.float32)
+                    if float(shc.max()) > 0.0:
+                        dark = dark * (np.float32(1.0) - shc[None, :])
+                    term = -(rad * (ndl * inv_pi)[:, None] * dark)
+                else:
+                    term = rad * (ndl * vis * inv_pi)[:, None]
+                if getattr(light, 'negative', False):
+                    acc -= term
+                else:
+                    acc += term
             except Exception:                                   # noqa: BLE001
                 continue
         return acc
@@ -2792,6 +2822,9 @@ def _stash_ground_light(scene, st, bvh):
     closure from an earlier frame can never light a later one. A scene
     with no lamps hands no callback at all -- there is nothing for the
     floor to react to, and the picture stays exactly what it always was.
+    That test is made on the frame's lamps, whatever their flags: a
+    floor whose only lamp gives it no diffuse light goes dark as a mesh
+    does, it does not fall back to the self-lit look (R254).
     """
     world = getattr(scene, 'world', None)
     if world is None:
@@ -5221,6 +5254,11 @@ def render(scene, settings=None, progress=None, band=None):
     # R254: one fingerprint of every cookie's texels for this frame (an
     # image edited in place is noticed here, before any cache is read)
     LI.refresh_cookie_fingerprints(getattr(scene, 'lights', None))
+    # ...and the Light Limit measures the mesh afresh this frame: what it
+    # remembers is held against the vertex array, so only an array edited
+    # in place needs this (one measurement a frame, and none at all while
+    # the limit drops no lamp)
+    LI.forget_limit_reference(scene)
     # R253: the render region in output pixels, or None (the identity --
     # every old scene takes exactly the pre-R253 paths below)
     rect = region_pixels(st, W, H)

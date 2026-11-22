@@ -79,6 +79,8 @@ def run_tests():
     from . import test_r254_soft_search
     # R254: no row of the lamp panels is drawn live while it is dead
     from . import test_r254_panels
+    # R254: Ground Plane flags, the Light Limit's cost and report
+    from . import test_r254_lights_core
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -308,6 +310,11 @@ def run_tests():
     print('R254 PANELS (NO ROW OF THE LAMP PANELS IS LIVE WHILE IT IS DEAD)')
     print('=' * 66)
     rc |= test_r254_panels.main()
+    print()
+    print('=' * 66)
+    print("R254 LIGHTS CORE (GROUND PLANE FLAGS, THE LIGHT LIMIT'S COST AND REPORT)")
+    print('=' * 66)
+    rc |= test_r254_lights_core.main()
     return rc
 
 

@@ -2608,6 +2608,79 @@ def visibility(light, P, N, L, dist, settings, bvh=None, rng=None,
     return (1.0 - (1.0 - lit) * dens).astype(np.float32)
 
 
+def _limit_mesh_part(scene):
+    """The part of the Light Limit's reference that is the MESH's alone:
+    (pts, guard, centre), or None for a scene without vertices.
+
+    Measured once per vertex array and remembered on the mesh against
+    the ARRAY it was read from -- a held reference compared with `is`,
+    as cookie_fingerprint does, so an address reused by another array
+    can never answer. Every selection under a binding limit used to scan
+    every vertex again (twice, with an axis-0 reduction): four times a
+    frame and three per GPU plan, plan-cache hits included -- 84 ms a
+    frame on a 491,000-vertex floor against the 0.3 ms the selection
+    cost before it measured the scene. The bounds are taken per column
+    (the same floats, about twenty times faster than the axis-0
+    reduction: one millisecond per half million vertices). A new array
+    -- every export makes one -- is measured on sight; an array edited
+    IN PLACE is noticed at the next render(), which forgets the memo
+    once per frame (forget_limit_reference). The arrays are shared
+    between the calls, so they are read-only."""
+    mesh = getattr(scene, 'mesh', None)
+    verts = getattr(mesh, 'verts', None)
+    if verts is None or not len(verts):
+        return None
+    memo = getattr(mesh, '_limit_ref', None)
+    if isinstance(memo, tuple) and memo[0] is verts:
+        return memo[1]
+    v = np.asarray(verts, np.float32)
+    lo = np.empty(3, np.float64)
+    hi = np.empty(3, np.float64)
+    for i in range(3):
+        # one contiguous copy of the column, then its two reductions
+        col = np.ascontiguousarray(v[:, i])
+        lo[i] = col.min()
+        hi[i] = col.max()
+    t = np.array([0.0, 0.5, 1.0])
+    g = np.stack(np.meshgrid(t, t, t, indexing='ij'), -1).reshape(-1, 3)
+    pts = (lo[None, :] + g * (hi - lo)[None, :]).astype(np.float32)
+    guard = max(0.05 * float(np.linalg.norm(hi - lo)), 1e-3)
+    centre = (lo + hi) * 0.5
+    pts.setflags(write=False)
+    centre.setflags(write=False)
+    part = (pts, guard, centre)
+    try:
+        mesh._limit_ref = (verts, part)
+    except Exception:                                           # noqa: BLE001
+        pass
+    return part
+
+
+def forget_limit_reference(scene):
+    """Forget what the Light Limit remembered of the scene's mesh, so
+    the next selection measures it again: render() calls this once per
+    frame, which is what notices a vertex array edited in place (a new
+    array needs no call: the memo is held against the array itself)."""
+    mesh = getattr(scene, 'mesh', None)
+    if getattr(mesh, '_limit_ref', None) is not None:
+        try:
+            mesh._limit_ref = None
+        except Exception:                                       # noqa: BLE001
+            pass
+
+
+def limit_eye(scene):
+    """Where the Light Limit's Nearest measures from: the camera's
+    position, read fresh on every call; the middle of the geometry's
+    bounds for a scene without a camera; None with neither. With a
+    camera no vertex is looked at."""
+    mw = getattr(getattr(scene, 'camera', None), 'matrix_world', None)
+    if mw is not None:
+        return np.asarray(mw, np.float64)[:3, 3]
+    part = _limit_mesh_part(scene)
+    return None if part is None else part[2]
+
+
 def limit_reference(scene):
     """What the Light Limit measures against (R254): (pts, guard, eye).
 
@@ -2617,18 +2690,11 @@ def limit_reference(scene):
     them, so it does not depend on the camera and an orbit never changes
     the set. `eye` is the camera's position, which Nearest measures from
     (the middle of the bounds for a scene without a camera; None with
-    neither)."""
-    pts, guard, eye = None, 0.0, None
-    verts = getattr(getattr(scene, 'mesh', None), 'verts', None)
-    if verts is not None and len(verts):
-        v = np.asarray(verts, np.float32)
-        lo = v.min(axis=0).astype(np.float64)
-        hi = v.max(axis=0).astype(np.float64)
-        t = np.array([0.0, 0.5, 1.0])
-        g = np.stack(np.meshgrid(t, t, t, indexing='ij'), -1).reshape(-1, 3)
-        pts = (lo[None, :] + g * (hi - lo)[None, :]).astype(np.float32)
-        guard = max(0.05 * float(np.linalg.norm(hi - lo)), 1e-3)
-        eye = (lo + hi) * 0.5
+    neither). The grid and the guard are the mesh's own and remembered
+    on it (_limit_mesh_part); the eye is read from the camera on every
+    call."""
+    part = _limit_mesh_part(scene)
+    pts, guard, eye = part if part is not None else (None, 0.0, None)
     mw = getattr(getattr(scene, 'camera', None), 'matrix_world', None)
     if mw is not None:
         eye = np.asarray(mw, np.float64)[:3, 3]
@@ -2701,7 +2767,9 @@ def lights_volume(light):
 
 #: R254: how the Light Limit chooses. `reference` is limit_reference's
 #: (pts, guard, eye), or a callable returning it that is read only when
-#: the limit actually drops a lamp (frame_lights hands in the scene's):
+#: the limit actually drops a lamp (frame_lights hands in the scene's; a
+#: callable with an `eye()` of its own is asked for that alone under
+#: Nearest):
 #: Brightest ranks on what each lamp delivers over the scene
 #: (limit_strength), Nearest on its distance from the camera with a Sun or
 #: hemi at distance 0 (it reaches everything), ties in scene order, and
@@ -2727,11 +2795,18 @@ def select_lights(lights, settings, reference=None):
             return kept
     if settings.light_limit_mode == 'FIRST':
         return active[:limit] + kept
-    if callable(reference):
-        reference = reference()
-    pts, guard, eye = reference if reference is not None \
-        else (None, 0.0, None)
     nearest = settings.light_limit_mode == 'NEAREST'
+    eye_of = getattr(reference, 'eye', None) if nearest else None
+    if callable(eye_of):
+        # Nearest reads the eye and nothing else: a reference that can
+        # give it alone (frame_lights') is not asked for the grid, so a
+        # scene with a camera never has its vertices measured for it
+        pts, guard, eye = None, 0.0, eye_of()
+    else:
+        if callable(reference):
+            reference = reference()
+        pts, guard, eye = reference if reference is not None \
+            else (None, 0.0, None)
     if (eye is None) if nearest else (pts is None):
         key = [float(l.energy) * float(np.mean(l.color)) for l in active]
         order = np.argsort(key)[::-1]
@@ -2750,6 +2825,22 @@ def select_lights(lights, settings, reference=None):
     return [active[i] for i in sorted(int(i) for i in order[:limit])] + kept
 
 
+class _FrameReference:
+    """The reference frame_lights hands select_lights: nothing is read
+    until the limit actually drops a lamp. Called, it is limit_reference
+    of the scene; `eye()` is the eye alone, which is all Nearest reads."""
+    __slots__ = ('scene',)
+
+    def __init__(self, scene):
+        self.scene = scene
+
+    def __call__(self):
+        return limit_reference(self.scene)
+
+    def eye(self):
+        return limit_eye(self.scene)
+
+
 def frame_lights(scene, settings):
     """The lamps this frame shades under the Light Limit: the ONE
     selection the CPU light loop, the GPU plan and its texel repack,
@@ -2759,12 +2850,14 @@ def frame_lights(scene, settings):
     They used to call select_lights with the bare lamp list, so no
     caller could say where the scene or the camera was: Nearest never
     measured a distance and Brightest compared a Sun's strength with a
-    point lamp's watts. Nothing is parked on the scene or the settings:
-    the reference is measured inside the call, and only when the limit
-    actually drops a lamp (a scene at or under it takes the old path
-    and never looks at a vertex)."""
+    point lamp's watts. The reference is read inside the call, and only
+    when the limit actually drops a lamp (a scene at or under it takes
+    the old path and never looks at a vertex). What it measures of the
+    mesh is remembered on the mesh against its vertex array
+    (_limit_mesh_part), so the many selections of a frame measure once;
+    the camera is read on every call, and Nearest reads nothing else."""
     return select_lights(getattr(scene, 'lights', None) or [], settings,
-                         reference=lambda: limit_reference(scene))
+                         reference=_FrameReference(scene))
 
 
 class _NoLimit:
@@ -2776,7 +2869,10 @@ class _NoLimit:
 
 #: R254: the last F12's limit report, for the Lighting panel to draw:
 #: {'unlit': [names], 'total': n, 'max_lights': n, 'mode': str}, empty
-#: while every lamp was lit. A report only -- no render reads it.
+#: while every lamp was lit; 'world_light': 1 is added when the world's
+#: own light holds a slot (it is not one of the `total` lamps). The F12
+#: adds 'scene', the rendered scene's stamp (engine._light_limit_report).
+#: A report only -- no render reads it.
 LAST_LIMIT_REPORT = {}
 
 
@@ -2784,26 +2880,40 @@ def limit_report(scene, settings, remember=False):
     """One line naming the lamps the Light Limit leaves unlit this frame,
     or None when every lamp is lit. The limit used to drop lamps in
     silence -- at the factory 8 a ninth lamp simply did nothing.
-    `remember` keeps the answer in LAST_LIMIT_REPORT (the F12 does)."""
+    `remember` keeps the answer in LAST_LIMIT_REPORT (the F12 does).
+
+    The world's own light (core/worldlight) keeps a slot and is never
+    dropped: it is not counted among the lamps, and the line says that
+    it holds a slot -- eight lamps under a limit of 8 lose one to it."""
     lights = frame_lights(scene, _NoLimit)
     kept = {id(l) for l in frame_lights(scene, settings)}
     out = [str(getattr(l, 'name', '') or l.type) for l in lights
            if id(l) not in kept]
+    n_world = sum(1 for l in lights if getattr(l, 'world_light', False))
+    total = len(lights) - n_world
     if remember:
         LAST_LIMIT_REPORT.clear()
         if out:
             LAST_LIMIT_REPORT.update(
-                unlit=list(out), total=len(lights),
+                unlit=list(out), total=total,
                 max_lights=int(settings.max_lights),
                 mode=str(settings.light_limit_mode))
+            if n_world:
+                LAST_LIMIT_REPORT['world_light'] = n_world
     if not out:
         return None
     names = ', '.join(out[:6])
     if len(out) > 6:
         names += f' and {len(out) - 6} more'
     mode = str(settings.light_limit_mode).capitalize()
+    held = ''
+    if n_world:
+        held = ('; the World Light holds the only slot'
+                if int(settings.max_lights) == 1 else
+                f'; the World Light holds one of the '
+                f'{int(settings.max_lights)} slots')
     return (f'Light Limit {int(settings.max_lights)} ({mode}): '
-            f'{len(out)} of {len(lights)} lamps are not lit ({names}). '
+            f'{len(out)} of {total} lamps are not lit ({names}){held}. '
             'Raise Light Limit in Render Properties > Lighting, or set it '
             'to 0 for no limit')
 
