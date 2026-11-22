@@ -1114,6 +1114,105 @@ def test_l_an_area_lamp_with_no_axes_renders_under_shadow_maps():
           f'max |CPU - GPU| {d:.2e}' if sim is not None else str(why))
 
 
+# --------------------------------- 6. a lamp's export reads its matrix once
+
+
+class _Count:
+    """Count the calls of numpy's norm and cross while a block runs."""
+
+    def __enter__(self):
+        self.norm = self.cross = 0
+        self._n, self._c = np.linalg.norm, np.cross
+
+        def norm(*a, **k):
+            self.norm += 1
+            return self._n(*a, **k)
+
+        def cross(*a, **k):
+            self.cross += 1
+            return self._c(*a, **k)
+        np.linalg.norm, np.cross = norm, cross
+        return self
+
+    def __exit__(self, *exc):
+        np.linalg.norm, np.cross = self._n, self._c
+        return False
+
+
+def test_m_export_light_takes_each_column_length_once():
+    """export_light asked numpy for the length of the same matrix
+    columns up to six times per Area lamp and five per Spot, and ran
+    np.cross on two 3-vectors for the mirrored-lamp test: an Area lamp
+    exported 2.4 times slower than before the light round, on the path
+    that runs once per lamp per slider tick. Each length is taken once
+    and the cross by component; every exported value is the same."""
+    from .test_r254_native import _export, _matrix
+    from .. import export as EX
+    want = {'AREA': (2, 0), 'SPOT': (3, 0), 'POINT': (2, 0), 'SUN': (2, 0)}
+    for scale in ((1.0, 1.0, 1.0), (2.0, 0.5, 1.5)):
+        m = _matrix(scale)
+        for kind, (n_norm, n_cross) in want.items():
+            _export(kind, matrix=m)                  # imports, outside the count
+            with _Count() as c:
+                _export(kind, matrix=m)
+            check(f'{kind} at scale {scale}: export_light takes at most '
+                  f'{n_norm} column lengths and no np.cross',
+                  c.norm <= n_norm and c.cross <= n_cross,
+                  f'{c.norm} np.linalg.norm, {c.cross} np.cross')
+    flip = getattr(EX, '_face_flipped', None)
+    check('export has the mirrored-face test by component', flip is not None)
+    rng = np.random.default_rng(11)
+    bad = n_flip = 0
+    for i in range(4000):
+        m = _matrix(scale=tuple(float(v) for v in rng.uniform(0.2, 3.0, 3)
+                                * rng.choice([-1.0, 1.0], 3)),
+                    pos=tuple(float(v) for v in rng.uniform(-5, 5, 3)),
+                    aim=tuple(float(v) for v in rng.uniform(-1, 1, 3)))
+        ax = tuple(m[:3, 0] / max(float(np.linalg.norm(m[:3, 0])), 1e-9))
+        ay = tuple(m[:3, 1] / max(float(np.linalg.norm(m[:3, 1])), 1e-9))
+        ref = float(np.dot(np.cross(np.asarray(ax, f32), np.asarray(ay, f32)),
+                           m[:3, 2])) < 0.0
+        n_flip += ref
+        if flip is not None and flip(ax, ay, m) != ref:
+            bad += 1
+    check('...and it answers as dot(cross(area_x, area_y), Z) < 0 did, on '
+          '4000 random lamp matrices (mirrored along any axes)',
+          flip is not None and bad == 0 and 1000 < n_flip < 3000,
+          f'{bad} differ, {n_flip} mirrored')
+    # the values: against the formulas, and against the helpers called on
+    # their own (which take their own lengths)
+    for scale in ((1.0, 1.0, 1.0), (2.0, 0.5, 1.5), (-1.5, 1.0, 0.7)):
+        m = _matrix(scale)
+        nx, ny = (float(np.linalg.norm(m[:3, 0])),
+                  float(np.linalg.norm(m[:3, 1])))
+        la = _export('AREA', scale=scale, size=0.8, size_y=0.3,
+                     shape='RECTANGLE')
+        scaled = abs(nx - 1.0) > 1e-5 or abs(ny - 1.0) > 1e-5
+        size = (0.8 * nx, 0.3 * ny) if scaled else (0.8, 0.3)
+        check(f'an Area lamp at scale {scale}: Size, axes and the slide\'s '
+              'frame are the values the matrix gives',
+              la.area_size == size
+              and la.frame_x == tuple(m[:3, 0] / max(nx, 1e-9))
+              and la.frame_y == tuple(m[:3, 1] / max(ny, 1e-9))
+              and la.area_x == (tuple(m[:3, 0] / max(nx, 1e-9)) if scaled
+                                else tuple(m[:3, 0])),
+              f'{la.area_size}')
+        sp = _export('SPOT', scale=scale)
+        alone = Light(type='SPOT', spot_size=float(np.radians(45.0)),
+                      spot_blend=0.15)
+        EX.spot_scale_fold(alone, m)
+        check(f'a Spot at scale {scale}: the cone folded inside '
+              'export_light is the cone spot_scale_fold gives on its own',
+              (sp.spot_size, sp.spot_blend, sp.spot_scale)
+              == (alone.spot_size, alone.spot_blend, alone.spot_scale),
+              f'{sp.spot_size} {sp.spot_scale}')
+        lamp = types.SimpleNamespace(type='AREA', shape='ELLIPSE', size=0.8,
+                                     size_y=0.3)
+        check(f'bke_light_area at scale {scale} is the face the matrix '
+              'gives', EX.bke_light_area(lamp, m)
+              == (0.8 * nx) * (0.3 * ny) * (np.pi / 4.0))
+
+
 def main():
     utf8_console()
     FAILS.clear()
