@@ -1578,7 +1578,8 @@ DESCRIPTIONS = {
                              "none-at-all, or a custom start/end ramp. "
                              "Only the law is set here: each lamp left on "
                              "Scene Default shapes it with its own distance "
-                             "dials, which its Light panel then shows",
+                             "dials, which its Halcyon Light panel then "
+                             "shows",
     'light_limit_mode': "Which lights survive when the scene has more than "
                         "the Light Limit: the ones that deliver the most "
                         "light, the ones nearest the camera, or simply the "
@@ -1600,20 +1601,28 @@ DESCRIPTIONS = {
         "go to a '<file> lamp fix log' text datablock. The Fix "
         "Appended Lamps button below does the same by hand",
     'shadow_default': "The shadow method EVERY light uses: depth maps "
-                      "rendered from each light (soft, fast, the period "
-                      "standard), traced rays (exact; a light's size "
-                      "softens them), or flat planar polygons. Per Light "
-                      "is the one setting under which each light's own "
-                      "Shadows menu decides; under the others that menu "
-                      "is only read for None (a light can always opt out)",
+                      "rendered from each light (the period standard: a "
+                      "few texel reads per pixel once a map is baked, "
+                      "but a light's map is baked again whenever the "
+                      "light or a caster moves), traced rays (exact, "
+                      "nothing to bake; the ray tree is rebuilt when a "
+                      "mesh changes), or flat planar polygons. A light's "
+                      "size softens mapped and traced shadows alike while "
+                      "Samples is above 1. Per Light is the one setting "
+                      "under which each light's own Shadows menu decides; "
+                      "under the others that menu is only read for None "
+                      "(a light can always opt out)",
     'shadow_map_size': "Resolution of each light's depth map. Small maps "
                        "give blocky period shadows; large maps sharpen "
-                       "contact edges. Lights can override individually",
+                       "contact edges. On a heavy mesh the time to bake a "
+                       "map follows the triangle count more than this "
+                       "size. Lights can override individually",
     'shadow_bias': "World-space offset that keeps a surface from shadowing "
                    "itself. Too low shows acne stippling; too high "
                    "detaches shadows from their objects (Peter Panning). "
                    "In a scene smaller than one unit across its radius "
-                   "it scales down with the scene",
+                   "it scales down with the scene. A Midpoint map (Map "
+                   "Depth) needs none and does not read it",
     'shadow_softness': "A constant blur of mapped shadows, in shadow-map "
                        "texels, added to the penumbra a lamp's own size "
                        "(Radius, Angle, Size) casts. 0 adds none. It "
@@ -3020,7 +3029,8 @@ DESCRIPTIONS = {
                   "hardware without a depth buffer",
     'max_lights': "Hardware light limit. Lights beyond this are dropped, as on "
                   "fixed-function pipelines (which ones: Light Limit Mode below; "
-                  "a render names them in its report). Zero means unlimited",
+                  "a render names them in its report, and a lamp it left out "
+                  "says so at the top of its own panels). Zero means unlimited",
 }
 
 COLOR_FIELDS = {'global_ambient', 'fog_color', 'wire_color',
@@ -3778,11 +3788,19 @@ class HalcyonLightSettings(PropertyGroup):
                     "radiance scale every Halcyon lamp uses) to the diffuse "
                     "inside a depth window from the near clip over the lamp's "
                     "Falloff End -- the headlight pool that slides with the "
-                    "camera. No shadows, no cone; it still counts as one of "
-                    "Max Lights")
+                    "camera; that Falloff End is drawn under this box "
+                    "while it is on. No shadows, no cone, no falloff law, "
+                    "projected image or caustics; it still takes a slot "
+                    "under the Light Limit")
     shadow: EnumProperty(name="Shadows", items=_items(
-        ('NONE', "None", ""), ('MAP', "Shadow Map", ""),
-        ('RAY', "Ray Traced", ""),
+        ('NONE', "None",
+         "This light casts no shadow, whatever the render's Shadow Method"),
+        ('MAP', "Shadow Map",
+         "A depth map rendered from this light; read while the render's "
+         "Shadow Method is Per Light"),
+        ('RAY', "Ray Traced",
+         "Shadow rays traced to this light; read while the render's Shadow "
+         "Method is Per Light, and cast while its Ray Shadows is on"),
         # R251 C052: appended last
         ('PLANAR', "Planar Polygons (Model 1 / Blinn)",
          "This lamp projects the casters onto the Floor Plane Z and "
@@ -3795,7 +3813,8 @@ class HalcyonLightSettings(PropertyGroup):
     shadow_bias: FloatProperty(
         name="Bias", default=0.0, min=0.0, max=10.0,
         description="Depth offset that stops a surface shadowing itself. "
-                    "0 uses the render setting's Shadow Bias")
+                    "0 uses the render setting's Shadow Bias. A Midpoint "
+                    "map (Map Depth) needs none and does not read it")
     # R251 C117: the per-lamp map depth (Maya's Use Mid Dist and
     # Blender's buffer type were per lamp)
     shadow_map_depth: EnumProperty(
@@ -3858,7 +3877,10 @@ class HalcyonLightSettings(PropertyGroup):
                     "times Distance squared, the 2.79 form factor every "
                     "Area lamp used before this option existed -- lamps "
                     "from older files and 2.79 imports are kept on it, "
-                    "and render as they did")
+                    "and render as they did. As in 2.79 the object's "
+                    "scale in X and Y multiplies such a lamp's "
+                    "brightness; in watts a scaled lamp is a larger face "
+                    "of the same Power")
     area_gamma: FloatProperty(
         name="Gamma", default=1.0, min=0.01, max=2.0,
         description="Blender Internal's area lamp Gamma (la->k): shapes "
@@ -3885,7 +3907,8 @@ class HalcyonLightSettings(PropertyGroup):
         description="Trace each beam sample back to the lamp, so the "
                     "visible beam stops at a mesh in its way instead of "
                     "shining through it. Costs a shadow ray per sample "
-                    "per pixel inside the beam")
+                    "per pixel inside the beam. Read while the beam is "
+                    "drawn: Render > Lighting > Volumetric Lights on")
     flare: FloatProperty(
         name="Lens Flare", default=0.0, min=0.0, max=4.0,
         description="Draw this lamp's lens flare: hot core, chromatic "
@@ -5209,12 +5232,15 @@ GROUP_DOCS = {
         'shadow_softness': "Multiplies the render's Softness for this "
                            "light's mapped shadow: 1 is the render "
                            "setting, 0 adds no blur. The penumbra itself "
-                           "comes from the lamp's size",
+                           "comes from the lamp's size. Like the size it "
+                           "needs Samples above 1: one Sample is a hard "
+                           "edge",
         'shadow_samples': "Taps or rays per pixel for this light's soft "
                           "shadows. 0 uses the render's Samples; 1 is a "
                           "hard edge on both methods (one tap, or one ray "
                           "at the light's centre), whatever the light's "
-                          "size",
+                          "size. A traced shadow reads it from a sized "
+                          "light only: at size 0 there is one ray",
         'shadow_density': "How dark this light's shadows get, mapped, "
                           "traced or planar. 1 is full occlusion; less lets "
                           "colour bleed through, as the era's fake fill "
