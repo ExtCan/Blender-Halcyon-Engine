@@ -610,13 +610,20 @@ class HALCYON_PT_lighting(HalcyonPanel, Panel):
         # R254: the lamps the last render left unlit, by name -- its own
         # report (core/lights.limit_report), shown while the limit and
         # the mode are still the ones that render used. The limit used
-        # to drop lamps without a word anywhere
+        # to drop lamps without a word anywhere. The report is the last
+        # render of ONE scene (the F12 stamps it with that scene's
+        # session_uid): another scene, or another file, whose limit and
+        # mode match draws no note. A report without a stamp is drawn
         try:
             from .core.lights import LAST_LIMIT_REPORT as rep
         except Exception:                                       # noqa: BLE001
             rep = {}
+        stamp = rep.get('scene')
+        here = getattr(context.scene, 'session_uid', None) or \
+            getattr(context.scene, 'name', None)
         if rep.get('unlit') and rep.get('max_lights') == hs.max_lights \
-                and rep.get('mode') == hs.light_limit_mode:
+                and rep.get('mode') == hs.light_limit_mode \
+                and (stamp is None or stamp == here):
             names = ', '.join(rep['unlit'][:4])
             if len(rep['unlit']) > 4:
                 names += f" and {len(rep['unlit']) - 4} more"
@@ -625,6 +632,10 @@ class HALCYON_PT_lighting(HalcyonPanel, Panel):
                             f"{rep.get('total', 0)} lamps not lit",
                        icon='ERROR')
             note.label(text=names, icon='BLANK1')
+            if rep.get('world_light'):
+                # eight lamps under a limit of 8 and one unlit: say why
+                note.label(text="The World Light holds one slot",
+                           icon='BLANK1')
         col.prop(hs, 'light_falloff_default')
         # the repair for lamps brought in via plain File > Append:
         # Blender's own append converts 2.79 energies to its modern
@@ -659,6 +670,12 @@ class HALCYON_PT_spot_cones(HalcyonPanel, Panel):
         col.prop(hs, 'spot_cone_samples')
         col.prop(hs, 'spot_cone_falloff')
         col.prop(hs, 'spot_cone_reach')
+        # R254: only in a scene that carries the mark of an older file
+        # that drew beams (light_units.keep_beams): its beam lamps keep
+        # their Light Shafts beside the beam, and this is the switch
+        from . import light_units
+        if light_units.beams_kept(context.scene):
+            col.prop(hs, 'beam_lamp_shafts')
         note = col.column(align=True)
         note.active = False
         note.scale_y = 0.8
@@ -2003,26 +2020,75 @@ class HALCYON_OT_adopt_shadow_settings(Operator):
         return {'FINISHED'}
 
 
-def light_shadow_method(light, hs, sh):
+def light_shadow_method(light, hs, sh, cast=None):
     """The shadow method that will RUN for one light -- 'NONE', 'MAP',
     'RAY' or 'PLANAR' -- from the light's own settings `hs` and the
     render's `sh`, by the renderer's rule (core/lights.visibility): the
-    Shadows master and the light's None veto first, a hemi sun never
-    shadows, then the render's Shadow Method decides for every light
-    unless it is Per Light. The light panel greys its rows by this, not
-    by the light's menu."""
+    Shadows master and the light's None veto first, a hemi sun, a Screen
+    Spotlight and an Ambient Only light never shadow, then the render's
+    Shadow Method decides for every light unless it is Per Light. The
+    light panel greys its rows by this, not by the light's menu.
+
+    `cast` stands in for Blender's Cast Shadow checkbox when given: the
+    Light panel asks what the light would do with the box ticked, to
+    know whether the box decides anything."""
     on, method, _rays, _n = render_shadow_state(sh)
     if hs.shadow == 'NONE' or not on:
         return 'NONE'
-    if getattr(light, 'type', '') == 'SUN' and getattr(hs, 'hemi', False):
+    kind = getattr(light, 'type', '')
+    if kind == 'SUN' and getattr(hs, 'hemi', False):
         return 'NONE'
-    if not getattr(light, 'use_shadow', True):
+    if kind == 'SPOT' and getattr(hs, 'screen_spot', False):
+        # the Model 3 ellipse is pinned to the screen: nothing to cast
+        return 'NONE'
+    if getattr(hs, 'ambient_only', False):
+        # no member of the frame's lamp list (core/lights.is_ambient_lamp)
+        return 'NONE'
+    if not (getattr(light, 'use_shadow', True) if cast is None else cast):
         # Blender's own Shadow checkbox: the export honours it
         return 'NONE'
     if method is None or method == 'PER_LIGHT':
         # (no render method in reach: the light's own menu)
         return hs.shadow
     return method
+
+
+def light_shadow_veto(light, hs, sh):
+    """Why this light casts no shadow WHATEVER its own Shadows menu and
+    Blender's Cast Shadow say, as the panel's one line -- or None while
+    those two rows still decide (R254). The Shadows block of Halcyon
+    Light and the Cast Shadow row of the Light panel grey by it and
+    print it. Without render settings in reach (the panel preview, a
+    test's bare context) there is nothing to judge by: None."""
+    on, method, _rays, _n = render_shadow_state(sh)
+    if method is None:
+        return None
+    if not on:
+        return "Shadows are switched off for the render"
+    if getattr(hs, 'ambient_only', False):
+        return "An Ambient Only light casts no shadows"
+    kind = getattr(light, 'type', '')
+    if kind == 'SUN' and getattr(hs, 'hemi', False):
+        return "A hemi light casts no shadows"
+    if kind == 'SPOT' and getattr(hs, 'screen_spot', False):
+        return "A Screen Spotlight casts no shadows"
+    return None
+
+
+def light_samples(hs, sh):
+    """The Samples one light's shadow runs with: its own when set, else
+    the render's (core/lights.shadow_sample_count's panel twin)."""
+    own = int(getattr(hs, 'shadow_samples', 0) or 0)
+    return own if own > 0 else render_shadow_state(sh)[3]
+
+
+def light_map_depth(hs, sh):
+    """'CLASSIC' or 'MIDPOINT': what this light's shadow map stores, its
+    own Map Depth or the render's (core/lights.midpoint_map's twin)."""
+    own = str(getattr(hs, 'shadow_map_depth', 'INHERIT') or 'INHERIT')
+    if own != 'INHERIT':
+        return own
+    return str(getattr(sh, 'shadow_map_depth', 'CLASSIC') or 'CLASSIC')
 
 
 def render_shadow_state(sh):
@@ -2051,8 +2117,115 @@ def light_has_size(light):
     if kind == 'SUN':
         return float(getattr(light, 'angle', 0.0) or 0.0) > 0.0
     if kind == 'AREA':
-        return float(getattr(light, 'size', 0.0) or 0.0) > 0.0
+        # (a Rectangle or an Ellipse is sized while either side is)
+        side = float(getattr(light, 'size', 0.0) or 0.0)
+        if str(getattr(light, 'shape', 'SQUARE')) in ('RECTANGLE',
+                                                      'ELLIPSE'):
+            side = max(side, float(getattr(light, 'size_y', 0.0) or 0.0))
+        return side > 0.0
     return float(getattr(light, 'shadow_soft_size', 0.0) or 0.0) > 0.0
+
+
+def light_size_dial(light):
+    """The name the Light panel draws a light's size dial under."""
+    kind = getattr(light, 'type', '')
+    return "Angle" if kind == 'SUN' else "Size" if kind == 'AREA' \
+        else "Radius"
+
+
+def light_no_shadow_reason(light, hs, sh, cast=None):
+    """Why one light casts no shadow, as a short phrase for a note, or
+    None while it casts one (R254). The vetoes of light_shadow_veto
+    first, then the light's own Shadows menu, the render's None,
+    Blender's Cast Shadow and a traced light with Ray Shadows off.
+    `cast` is light_shadow_method's: True asks what holds whatever the
+    Cast Shadow box says."""
+    veto = light_shadow_veto(light, hs, sh)
+    if veto:
+        return veto
+    _on, method, rays, _n = render_shadow_state(sh)
+    if hs.shadow == 'NONE':
+        return "Shadows is None for this light"
+    if method == 'NONE':
+        return "The render's Shadow Method is None"
+    if not (getattr(light, 'use_shadow', True) if cast is None else cast):
+        return "Cast Shadow is off"
+    if light_shadow_method(light, hs, sh, cast=cast) == 'RAY' and not rays:
+        return "Ray Shadows is off for the render"
+    return None
+
+
+def light_size_note(light, hs, sh):
+    """None while the light's size dial (Radius, a Sun's Angle, an Area
+    lamp's Size) changes the picture, else the one line that says why
+    it does not (R254) -- the Light panel greys the dial by it.
+
+    The readers of the size are few (export.py, core/lights.visibility,
+    core/softmap.lamp_shape, core/lights.cookie blur): the soft shadow,
+    mapped or traced, at more than one Sample; the blur of a projected
+    image; the Power of a lamp with Normalize off; and an Area lamp's
+    lit field. With none of them in force the dial moved no pixel and
+    nothing said so, which is how "the lights do not get softer with
+    size" reads from the user's chair."""
+    dial = light_size_dial(light)
+    if not getattr(light, 'normalize', True):
+        return None                 # the Power grows with the size
+    if getattr(hs, 'ambient_only', False):
+        return f"Ambient Only: {dial} is not read"
+    kind = getattr(light, 'type', '')
+    if kind == 'AREA':
+        return None                 # the Size shapes the lit field
+    if kind == 'SPOT' and getattr(hs, 'screen_spot', False):
+        return f"Screen Spotlight: {dial} is not read"
+    if getattr(hs, 'cookie', None) is not None:
+        return None                 # softens the projected image
+    why = light_no_shadow_reason(light, hs, sh)
+    if why:
+        return f"{why}: {dial} is not read"
+    eff = light_shadow_method(light, hs, sh)
+    if eff == 'NONE':
+        return f"This light casts no shadow: {dial} is not read"
+    if eff == 'PLANAR':
+        return f"Planar shadows are hard: {dial} is not read"
+    if light_samples(hs, sh) <= 1:
+        return f"Samples is 1, shadows are hard: {dial} is not read"
+    return None
+
+
+def light_limit_note(context, light):
+    """(line, line) when the last render's Light Limit left THIS lamp
+    unlit, else None (R254). The Lighting panel names the lamps a
+    render dropped; on the lamp itself every row then moved no pixel
+    with no word why. The same report (core/lights.LAST_LIMIT_REPORT)
+    under the same conditions: the limit and the mode are still that
+    render's, and a report stamped with a scene is this scene's. The
+    lamp is looked up by its object's name, as the report lists it; a
+    pinned datablock has no object to ask."""
+    ob = getattr(context, 'object', None)
+    if ob is None or getattr(ob, 'data', None) != light:
+        return None
+    scene = getattr(context, 'scene', None)
+    sh = getattr(scene, 'halcyon', None)
+    if sh is None:
+        return None
+    try:
+        from .core.lights import LAST_LIMIT_REPORT as rep
+    except Exception:                                           # noqa: BLE001
+        return None
+    if not rep.get('unlit') \
+            or rep.get('max_lights') != getattr(sh, 'max_lights', None) \
+            or rep.get('mode') != getattr(sh, 'light_limit_mode', None):
+        return None
+    stamp = rep.get('scene')
+    if stamp is not None and stamp != (
+            getattr(scene, 'session_uid', None)
+            or getattr(scene, 'name', None)):
+        return None
+    if getattr(ob, 'name', None) not in rep['unlit']:
+        return None
+    return ("Last render: this lamp was NOT LIT",
+            f"The Light Limit of {int(rep['max_lights'])} left it out "
+            "(Render > Lighting)")
 
 
 class HALCYON_OT_shadows_per_light(Operator):
@@ -2866,11 +3039,39 @@ def shaft_anchor_status(co):
             "From pixels brighter than the render's Shaft Threshold")
 
 
-def area_watts_label(light, hs):
+def object_face_scale(ob):
+    """|scale_x| x |scale_y| of an object's world matrix: the lengths of
+    its first two columns, the two numbers export._native_light_options
+    reads off an Area lamp's object. 1.0 for an object without a matrix
+    (and for one too degenerate to measure)."""
+    import math
+    mw = getattr(ob, 'matrix_world', None)
+    if mw is None:
+        return 1.0
+    try:
+        rows = [[float(v) for v in row][:2] for row in list(mw)[:3]]
+        nx = math.sqrt(sum(r[0] * r[0] for r in rows))
+        ny = math.sqrt(sum(r[1] * r[1] for r in rows))
+    except (TypeError, ValueError, IndexError):
+        return 1.0
+    return nx * ny
+
+
+def area_watts_label(light, hs, ob=None):
     """What a Blender Internal Area lamp gives in Blender's watts, as
     the panel's one-line note (R254). Power x Distance^2 / 2 is the
     ratio of the 2.79 form factor to Cycles and EEVEE; Gamma off 1
-    reshapes the field, so the number is then only a guide."""
+    reshapes the field, so the number is then only a guide.
+
+    A Blender Internal lamp keeps 2.79's gain under OBJECT SCALE (the
+    exporter multiplies its energy by scale_x * scale_y to the power
+    Gamma, and at Gamma 1 that is the whole of it), so the watts are
+    those of the object the panel is drawn for: `ob`, the lamp's
+    object, multiplies the number by object_face_scale. The note used
+    to print the unscaled lamp's number for any scale -- a lamp scaled
+    2 x 2 read 54 W where the matching lamp in watts is 216 W. Without
+    an object (a pinned datablock, a test's stub) the number is the
+    unscaled lamp's and the line says so."""
     from . import export as _EX
     try:
         w = _EX.area_blender_watts(float(getattr(light, 'energy', 0.0)),
@@ -2878,9 +3079,16 @@ def area_watts_label(light, hs):
                                    'BI')
     except (TypeError, ValueError):
         return ''
+    if ob is None:
+        tail = " at object scale 1"
+    else:
+        k = object_face_scale(ob)
+        w *= k
+        tail = "" if abs(k - 1.0) <= 1e-5 else f" (object scale x{k:.3g})"
     if abs(float(getattr(hs, 'area_gamma', 1.0) or 1.0) - 1.0) > 1e-6:
-        return f"About {w:.4g} W in Blender's watts at Gamma 1"
-    return f"Gives {w:.4g} W in Blender's watts"
+        return f"About {w:.4g} W in Blender's watts at Gamma 1" \
+            + tail.replace(" at ", ", ")
+    return f"Gives {w:.4g} W in Blender's watts" + tail
 
 
 class HALCYON_PT_light_native(HalcyonPanel, Panel):
@@ -2897,7 +3105,15 @@ class HALCYON_PT_light_native(HalcyonPanel, Panel):
     a Spot's Angle, Blend and Show Cone; Cast Shadow. Soft Falloff has
     no meaning here (a lamp lights from its centre) and is not drawn.
     Every lamp attribute is read through getattr: the test stub's lamps
-    carry four fields."""
+    carry four fields.
+
+    A row greys while the lamp's state leaves it unread, and the row
+    under it says why: the size dial without a soft shadow, a projected
+    image or Normalize off to read it (light_size_note); Cast Shadow on
+    a lamp that casts nothing whatever the box says
+    (light_no_shadow_reason); the cone and the size of an Ambient Only
+    lamp. A lamp the last render's Light Limit left unlit says so at
+    the top (light_limit_note)."""
 
     bl_label = "Light"
     bl_context = "data"
@@ -2911,8 +3127,24 @@ class HALCYON_PT_light_native(HalcyonPanel, Panel):
         light = context.light
         hs = getattr(light, 'halcyon', None)
         kind = str(getattr(light, 'type', 'POINT') or 'POINT')
+        sh = getattr(getattr(context, 'scene', None), 'halcyon', None)
+        # the lamp's own object, when the panel is drawn for one (a
+        # pinned datablock has none): its scale, its ray visibility,
+        # its name in the last render's Light Limit report
+        ob = getattr(context, 'object', None)
+        if ob is not None and getattr(ob, 'data', None) != light:
+            ob = None
+        # R254: an Ambient Only lamp is a flat level -- its colour and
+        # its Power are read and nothing else of this panel is
+        ambient = bool(getattr(hs, 'ambient_only', False))
         layout.row().prop(light, 'type', expand=True)
         layout.use_property_split = True
+        unlit = light_limit_note(context, light)
+        if unlit:
+            note = layout.column(align=True)
+            note.alert = True
+            note.label(text=unlit[0], icon='ERROR')
+            note.label(text=unlit[1], icon='BLANK1')
 
         col = layout.column()
         warm = bool(getattr(light, 'use_temperature', False))
@@ -2931,37 +3163,66 @@ class HALCYON_PT_light_native(HalcyonPanel, Panel):
         if hasattr(light, 'exposure'):
             col.prop(light, 'exposure')
         if hasattr(light, 'normalize'):
-            col.prop(light, 'normalize')
+            # (Blender divides a Sun's strength by its disc: at Angle 0
+            # there is none, and the switch changes nothing --
+            # export.bke_light_area returns 1)
+            point_sun = kind == 'SUN' and not float(
+                getattr(light, 'angle', 0.0) or 0.0) > 0.0
+            row = col.row()
+            row.active = not point_sun
+            row.prop(light, 'normalize')
+            if point_sun:
+                note = col.row()
+                note.active = False
+                note.label(text="Angle is 0: Normalize has no disc to "
+                                "divide by", icon='INFO')
         if kind == 'AREA' and hs is not None and hasattr(hs, 'area_power'):
             # what the Power above means. Under Blender Internal units
             # the form factor is normalised at Distance (la->dist), so
-            # the dial is a gain: the note says what it comes to
-            col.prop(hs, 'area_power')
+            # the dial is a gain: the note says what it comes to, for
+            # the object the panel is drawn for (its scale is a gain
+            # too). An ambient lamp's level is the Power as typed
+            units = col.column()
+            units.active = not ambient
+            units.prop(hs, 'area_power')
             if str(hs.area_power) == 'BI':
-                col.prop(hs, 'decay_end', text="Distance")
-                note = col.row()
+                units.prop(hs, 'decay_end', text="Distance")
+                note = units.row()
                 note.active = False
-                note.label(text=area_watts_label(light, hs), icon='INFO')
+                note.label(text=area_watts_label(light, hs, ob), icon='INFO')
 
+        # R254: the size dial greys while nothing reads it -- no soft
+        # shadow to shape (one Sample, no shadow at all, a planar one),
+        # no projected image to blur, Normalize on -- and the row under
+        # it says which. It used to be live in every state
         col = layout.column()
+        why = light_size_note(light, hs, sh) if hs is not None else None
+        size = col.column()
+        size.active = why is None
         if kind in ('POINT', 'SPOT'):
             # softens the shadow; the lamp still lights from its centre
-            col.prop(light, 'shadow_soft_size', text="Radius")
+            size.prop(light, 'shadow_soft_size', text="Radius")
         elif kind == 'SUN':
-            col.prop(light, 'angle')
+            size.prop(light, 'angle')
         elif kind == 'AREA':
-            col.prop(light, 'shape')
-            sub = col.column(align=True)
+            size.prop(light, 'shape')
+            sub = size.column(align=True)
             if str(getattr(light, 'shape', 'SQUARE')) in ('RECTANGLE',
                                                           'ELLIPSE'):
                 sub.prop(light, 'size', text="Size X")
                 sub.prop(light, 'size_y', text="Y")
             else:
                 sub.prop(light, 'size')
+        if why:
+            note = col.row()
+            note.active = False
+            note.label(text=why, icon='INFO')
         if kind == 'SPOT':
             col = layout.column()
-            col.prop(light, 'spot_size', text="Angle")
-            sub = col.column()
+            cone = col.column()
+            cone.active = not ambient
+            cone.prop(light, 'spot_size', text="Angle")
+            sub = cone.column()
             # Blend is Blender Internal's cone only, and only while
             # the Hotspot is 0: the other cone laws never read it, and
             # a Hotspot above zero replaces it (spot_cone_notes)
@@ -2971,22 +3232,36 @@ class HALCYON_PT_light_native(HalcyonPanel, Panel):
                                         or 0.0) > 0.0
                           and not getattr(hs, 'screen_spot', False))
             sub.prop(light, 'spot_blend', text="Blend", slider=True)
+            # (Blender's own viewport overlay: no render reads it)
             col.prop(light, 'show_cone')
             if getattr(light, 'use_square', False):
                 # Blender's own Square flag (a 2.79 file opened
                 # directly keeps it) renders as the Square cone; drawn
                 # only while set, so nothing hidden shapes the beam
-                col.prop(light, 'use_square', text="Square (Blender's)")
+                sq = col.row()
+                sq.active = not (ambient
+                                 or getattr(hs, 'screen_spot', False))
+                sq.prop(light, 'use_square', text="Square (Blender's)")
 
+        # R254: Cast Shadow greys while it decides nothing -- the lamp
+        # would cast no shadow with the box ticked (a hemi, a Screen
+        # Spotlight, an Ambient Only lamp, its own Shadows menu on None,
+        # the render's Shadows off or on None, a traced lamp with Ray
+        # Shadows off) -- and the row under it says which
         col = layout.column()
-        col.prop(light, 'use_shadow', text="Cast Shadow")
+        why = light_no_shadow_reason(light, hs, sh, cast=True) \
+            if hs is not None else None
+        row = col.row()
+        row.active = why is None
+        row.prop(light, 'use_shadow', text="Cast Shadow")
+        if why:
+            note = col.row()
+            note.active = False
+            note.label(text=why, icon='INFO')
 
         # Blender's Influence switches are honoured where they turn a
         # lobe OFF; each is drawn only while it does, so a default lamp
         # shows none and no hidden switch darkens one
-        ob = getattr(context, 'object', None)
-        if ob is not None and getattr(ob, 'data', None) != light:
-            ob = None                   # a pinned lamp: not this object's
         off = []
         if float(getattr(light, 'diffuse_factor', 1.0)) == 0.0:
             off.append((light, 'diffuse_factor', "Diffuse Factor"))
@@ -3019,12 +3294,34 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
         layout.use_property_split = True
         light = context.light
         hs = light.halcyon
+        # R254: three states in which the lamp reads only a few of its
+        # dials; the rows it does not read grey, and a note beside the
+        # switch says so. An Ambient Only lamp is a flat level: its
+        # colour, its Power and its Light Style. A Screen Spotlight is
+        # an ellipse on the screen: no falloff law, cone, shadow,
+        # projection or caustics, and Only Shadow is not read on one.
+        # An Only Shadow lamp lights nothing: no highlight, beam, shaft
+        # or flare. Every row used to draw live in all three
+        ambient = bool(hs.ambient_only)
+        screen = light.type == 'SPOT' \
+            and bool(getattr(hs, 'screen_spot', False))
+        shadow_only = bool(hs.only_shadow) and not (ambient or screen)
+        unlit = light_limit_note(context, light)
+        if unlit:
+            note = layout.column(align=True)
+            note.alert = True
+            note.label(text=unlit[0], icon='ERROR')
+            note.label(text=unlit[1], icon='BLANK1')
         col = layout.column()
         # R254: Colour and Power are the Light panel's rows (above);
         # they were drawn here a second time
         # R253 light options: the lamp's second colour (GL_SPECULAR /
-        # dcvSpecular) and Quake's lightstyle flicker
-        col.prop(hs, 'specular_color')
+        # dcvSpecular) and Quake's lightstyle flicker. The colour tints
+        # the lamp's highlight: greyed on a lamp that throws none
+        spec = col.row()
+        spec.active = not (ambient or screen or shadow_only
+                           or hs.diffuse_only)
+        spec.prop(hs, 'specular_color')
         col.prop(hs, 'light_style')
         sub = col.column()
         sub.active = hs.light_style != 'NORMAL'
@@ -3047,12 +3344,16 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # R254: Distance is drawn beside the Power it scales, in
             # the Light panel, and only under Blender Internal power
             # units -- a lamp in Blender's watts does not read it
-            col.prop(hs, 'area_gamma')
+            gam = col.row()
+            gam.active = not ambient
+            gam.prop(hs, 'area_gamma')
         elif light.type != 'SUN':
             # R254: no falloff rows on a Sun or a hemi -- a directional
             # lamp never reaches attenuate() on either road, so the menu
             # and its sliders changed no pixel there
-            col.prop(hs, 'decay')
+            fall = col.column()
+            fall.active = not (ambient or screen)
+            fall.prop(hs, 'decay')
             # R254: the rows follow the law the lamp actually RUNS. A
             # lamp left on Scene Default reads its own distance dials
             # for whatever law the render chose, and used to draw none
@@ -3060,7 +3361,7 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # scene: Inverse Square, the render's own default)
             mode = light_falloff_in_use(hs, getattr(context, 'scene', None))
             if hs.decay == 'DEFAULT' and FALLOFF_ROWS.get(mode):
-                note = col.row()
+                note = fall.row()
                 note.active = False
                 note.label(text="This lamp's dials for the render's "
                                 "falloff", icon='INFO')
@@ -3069,46 +3370,85 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # R0 / LightWave's Range IS Falloff End. R254: the three
             # Blender Internal laws are scaled by it too (their
             # Distance) and drew it nowhere
+            # (Blender Internal's two sliders are factors only while
+            # above zero: with both at 0 the law is flat and its
+            # Distance scales nothing, unless Sphere clips at it)
+            flat = (mode == 'BI_SLIDERS' and not hs.bi_sphere
+                    and not float(getattr(hs, 'decay_ld1', 0.0) or 0.0) > 0.0
+                    and not float(getattr(hs, 'decay_ld2', 0.0) or 0.0) > 0.0)
             for name, text in FALLOFF_ROWS.get(mode, ()):
+                if screen and name == 'decay_end':
+                    # (a Screen Spotlight reads Falloff End as its
+                    # depth: the live row is under its checkbox)
+                    continue
+                row = fall.row()
+                row.active = not (flat and name == 'decay_end')
                 if text:
-                    col.prop(hs, name, text=text)
+                    row.prop(hs, name, text=text)
                 else:
-                    col.prop(hs, name)
+                    row.prop(hs, name)
+            if flat and not (ambient or screen):
+                note = fall.row()
+                note.active = False
+                note.label(text="Both sliders are 0: no falloff, Distance "
+                                "is not read", icon='INFO')
             if mode.startswith('GX_'):
-                col.prop(hs, 'gx_ref_brite')
+                fall.prop(hs, 'gx_ref_brite')
             # R254: Blender Internal's Sphere was exported and clipped
             # the lamp on every road with no row to see or clear it. The
             # laws that draw no distance of their own show the one the
             # Sphere clips at while it is on
-            col.prop(hs, 'bi_sphere')
-            if hs.bi_sphere and not any(
+            fall.prop(hs, 'bi_sphere')
+            if hs.bi_sphere and not screen and not any(
                     n == 'decay_end' for n, _t in FALLOFF_ROWS.get(mode, ())):
-                col.prop(hs, 'decay_end', text="Sphere Distance")
+                fall.prop(hs, 'decay_end', text="Sphere Distance")
             # R253 (E): 3ds Max's Near Attenuation fade-in (the far
             # pair is the Custom Range falloff); never on a Sun or
             # a hemi -- directional lamps carry no attenuation
-            col.prop(hs, 'decay_near_start')
-            col.prop(hs, 'decay_near_end')
+            # (the fade-in exists while End is above Start: at End 0
+            # no Start is read)
+            near = fall.row()
+            near.active = float(getattr(hs, 'decay_near_end', 0.0)
+                                or 0.0) > 0.0
+            near.prop(hs, 'decay_near_start')
+            fall.prop(hs, 'decay_near_end')
         if light.type == 'SPOT':
             # R251 F012: the cone law, then the dials THAT law reads.
             # R254: Hotspot was drawn for every law and read by POV
             # alone; it is the Blender Internal law's inner angle now
             # and is drawn where it does something (the OpenGL and GX
             # laws have no inner angle), as the exponent always was
-            col.prop(hs, 'spot_law')
+            cone = col.column()
+            cone.active = not (ambient or screen)
+            cone.prop(hs, 'spot_law')
             rows, notes = spot_cone_notes(hs)
             if 'hotspot' in rows:
-                col.prop(hs, 'hotspot')
+                cone.prop(hs, 'hotspot')
             if 'spot_exponent' in rows:
-                col.prop(hs, 'spot_exponent')
+                cone.prop(hs, 'spot_exponent')
             for text in notes:
-                note = col.row()
+                note = cone.row()
                 note.active = False
                 note.label(text=text, icon='INFO')
             # R253 (A): Blender Internal's Square cone
-            col.prop(hs, 'spot_square')
+            cone.prop(hs, 'spot_square')
             # R251 F015: the Model 3 screen spotlight
-            col.prop(hs, 'screen_spot')
+            row = col.row()
+            row.active = not ambient
+            row.prop(hs, 'screen_spot')
+            if screen and not ambient:
+                # R254: the one distance the ellipse reads -- it is lit
+                # at full strength from the camera's near clip to this
+                # depth and fades past it (core/lights.screen_spot_lobe)
+                # -- had no row unless the falloff law happened to draw
+                # one. The rows the ellipse does not read grey
+                col.prop(hs, 'decay_end', text="Depth (Falloff End)")
+                note = col.column(align=True)
+                note.active = False
+                note.label(text="An ellipse on the screen, lit to this "
+                                "depth:", icon='INFO')
+                note.label(text="no falloff, cone, shadow, projection or "
+                                "caustics", icon='BLANK1')
         col.separator()
         # The method that will RUN for this lamp is what the rows below
         # grey by: the lamp's own menu only decides under the render's
@@ -3124,28 +3464,35 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
         # casts nothing: its rows grey and one row says why
         sh_on, sh_method, sh_rays, sh_samples = render_shadow_state(sh)
         ray_off = eff == 'RAY' and not sh_rays
-        col.prop(hs, 'shadow')
+        # R254: the menu greys while no item of it would change what the
+        # lamp casts -- a veto above it (the Shadows master, a hemi, a
+        # Screen Spotlight, an Ambient Only lamp, Cast Shadow off, the
+        # render's None) or a render that traces with Ray Shadows off
+        # -- and the row under it says which. It used to stay live in
+        # all of them
+        veto = light_shadow_veto(light, hs, sh)
+        cast_off = not getattr(light, 'use_shadow', True)
+        menu = col.row()
+        menu.active = (veto is None and not cast_off
+                       and sh_method != 'NONE'
+                       and not (sh_method == 'RAY' and not sh_rays))
+        menu.prop(hs, 'shadow')
         if sh_method is None:
             pass
-        elif not sh_on:
+        elif veto:
             note = col.row()
             note.active = False
-            note.label(text="Shadows are switched off for the render",
-                       icon='INFO')
-        elif hs.shadow != 'NONE' and not getattr(light, 'use_shadow', True):
+            note.label(text=veto, icon='INFO')
+        elif cast_off:
             # Blender's own Shadow checkbox, drawn as Cast Shadow in
             # the Light panel, vetoes the lamp at export
             note = col.row()
             note.active = False
             note.label(text="Cast Shadow is off for this light "
                             "(Light panel)", icon='INFO')
-        elif hs.shadow != 'NONE' and light.type == 'SUN' \
-                and getattr(hs, 'hemi', False):
-            note = col.row()
-            note.active = False
-            note.label(text="A hemi light casts no shadows", icon='INFO')
-        elif sh_method != 'PER_LIGHT' and hs.shadow != 'NONE' \
-                and hs.shadow != sh_method:
+        elif sh_method == 'NONE' or (
+                sh_method != 'PER_LIGHT' and hs.shadow != 'NONE'
+                and hs.shadow != sh_method):
             # the menu names a method the render's choice overrides:
             # say so the moment it happens, with the way out beside it
             note = col.column(align=True)
@@ -3172,8 +3519,19 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
         mapped = sub.column()
         mapped.active = eff == 'MAP'
         mapped.prop(hs, 'shadow_map_size')
-        mapped.prop(hs, 'shadow_bias')
+        # R254: a Midpoint map compares inside the caster's thickness
+        # and runs with a Bias of zero (core/lights.visibility), the
+        # lamp's own or the render's: the dial greys, and says why
+        midpoint = light_map_depth(hs, sh) == 'MIDPOINT'
+        bias = mapped.row()
+        bias.active = not midpoint
+        bias.prop(hs, 'shadow_bias')
         mapped.prop(hs, 'shadow_map_depth')         # R251 C117
+        if eff == 'MAP' and midpoint:
+            note = mapped.row()
+            note.active = False
+            note.label(text="A Midpoint map needs no Bias: it is not read",
+                       icon='INFO')
         if light.type in ('SPOT', 'POINT'):
             # R253 (F): BI's ClipSta / ClipEnd -- the map's planes
             clip = mapped.column()
@@ -3194,26 +3552,64 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             sub.operator('halcyon.adopt_shadow_settings',
                          text="Use Render Shadow Settings",
                          icon='FILE_REFRESH').scope = 'ACTIVE'
+        # R254: one Sample is one tap or one ray for every lamp -- a hard
+        # edge that neither the Softness nor the lamp's size softens --
+        # and a traced lamp of size 0 sends its one ray whatever Samples
+        # says. Each row greys while it is not read, and one note says
+        # why. The note
+        # used to exist for a traced lamp only, so under Shadow Maps
+        # the size dial did nothing with no word anywhere
+        one = light_samples(hs, sh) <= 1
+        sized = light_has_size(light)
+        dial = light_size_dial(light)
         mapped = sub.column()
-        mapped.active = eff == 'MAP'
+        mapped.active = eff == 'MAP' and not one
         mapped.prop(hs, 'shadow_softness')
         both = sub.column()
-        both.active = eff in ('MAP', 'RAY')
+        both.active = eff == 'MAP' or (eff == 'RAY' and sized)
         both.prop(hs, 'shadow_samples')
-        if eff == 'RAY' and not ray_off and light_has_size(light) \
-                and (hs.shadow_samples or sh_samples) <= 1:
+        if ray_off or eff not in ('MAP', 'RAY'):
+            pass
+        elif eff == 'MAP' and one:
+            note = sub.column(align=True)
+            note.active = False
+            note.label(text="Samples is 1: mapped shadows are hard,",
+                       icon='INFO')
+            note.label(text=("neither Softness nor the light's size "
+                             "softens them"), icon='BLANK1')
+        elif one and light.type == 'AREA':
+            # the Size still shapes the lit field: only the shadow's
+            # edge does not follow it
+            note = sub.column(align=True)
+            note.active = False
+            note.label(text="Samples is 1: traced shadows are hard,",
+                       icon='INFO')
+            note.label(text="the Size does not soften them", icon='BLANK1')
+        elif one and sized:
             # one ray goes to the lamp's centre: the size dial is dead
             note = sub.row()
             note.active = False
             note.label(text="Samples is 1: traced shadows are hard, "
                             "size is ignored", icon='INFO')
+        elif eff == 'RAY' and not sized:
+            note = sub.column(align=True)
+            note.active = False
+            note.label(text=dial + " is 0: traced shadows are hard,",
+                       icon='INFO')
+            note.label(text="Samples is not read", icon='BLANK1')
         sub.prop(hs, 'shadow_density')
-        sub.prop(hs, 'shadow_color')
+        # (the colour is given back to the lamp's diffuse inside its
+        # shadow, never to the highlight)
+        row = sub.row()
+        row.active = not hs.specular_only
+        row.prop(hs, 'shadow_color')
         # R219: every lamp kind projects its cookie -- Spot through the
         # cone, Sun tiled, Point wrapped around, Area off its face
         col.separator()
-        col.template_ID(hs, 'cookie', open='image.open')
-        sub = col.column()
+        proj = col.column()
+        proj.active = not (ambient or screen)
+        proj.template_ID(hs, 'cookie', open='image.open')
+        sub = proj.column()
         sub.active = hs.cookie is not None
         sub.prop(hs, 'cookie_strength')
         if light.type == 'SUN':
@@ -3232,23 +3628,64 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             # one converted from a Point was blurred by a value no panel
             # showed
             sub.prop(light, 'shadow_soft_size', text="Projection Blur")
-        if hs.cookie is not None:
+        if hs.cookie is not None and not (ambient or screen):
+            # (said only where an image is projected: on a Screen
+            # Spotlight the Light panel says the Radius is not read)
             note = sub.row()
             note.active = False
             note.label(text=COOKIE_BLUR_NOTE.get(
                 light.type, COOKIE_BLUR_NOTE['POINT']), icon='INFO')
         col.separator()
-        row = col.row(align=True)
-        row.prop(hs, 'diffuse_only')
-        row.prop(hs, 'specular_only')
+        # the contribution flags: none is read on an ambient lamp;
+        # Diffuse Only changes nothing on a lamp that throws no
+        # highlight to remove (Only Shadow, a Screen Spotlight)
+        flags = col.column()
+        flags.active = not ambient
+        if screen or shadow_only:
+            # (a row of its own to grey by: the pair shares one row,
+            # which only greys whole)
+            row = flags.row()
+            row.active = False
+            row.prop(hs, 'diffuse_only')
+            flags.prop(hs, 'specular_only')
+        else:
+            row = flags.row(align=True)
+            row.prop(hs, 'diffuse_only')
+            row.prop(hs, 'specular_only')
         if hs.diffuse_only and hs.specular_only:
             # R254: the two boxes sit side by side and cancel each
             # other -- each removes the other's lobe
             note = col.row()
             note.label(text="Diffuse Only + Specular Only: this lamp "
                             "lights no surface", icon='ERROR')
-        col.prop(hs, 'negative')
-        col.prop(hs, 'only_shadow')
+        elif hs.specular_only and not ambient:
+            # (the Shadow Colour and a hemi's Ground Colour tint the
+            # lamp's DIFFUSE: rows a Specular Only lamp does not read)
+            note = col.row()
+            note.active = False
+            note.label(text="Specular Only: no diffuse, the "
+                            + ("Ground" if light.type == 'SUN' and hs.hemi
+                               else "Shadow") + " Colour is not read",
+                       icon='INFO')
+        flags.prop(hs, 'negative')
+        row = flags.row()
+        row.active = not screen
+        row.prop(hs, 'only_shadow')
+        if shadow_only and (eff == 'NONE' or ray_off or hs.specular_only):
+            # an Only Shadow lamp IS its shadow on the diffuse: with no
+            # shadow to cast, or no diffuse to take away, nothing is
+            # left of it (the tooltip's "it does nothing")
+            note = col.row()
+            note.alert = True
+            note.label(text="Only Shadow, and no "
+                            + ("shadow" if eff == 'NONE' or ray_off
+                               else "diffuse")
+                            + ": this lamp does nothing", icon='ERROR')
+        elif shadow_only:
+            note = col.row()
+            note.active = False
+            note.label(text="Lights nothing: no highlight, beam, shaft or "
+                            "flare", icon='INFO')
         col.prop(hs, 'ambient_only')
         if hs.ambient_only:
             # R254: what Energy MEANS on an ambient lamp. The pool takes
@@ -3274,26 +3711,35 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
             note.label(text="No direct light, shadow, beam or flare",
                        icon='BLANK1')
         if light.type == 'SUN':
-            col.prop(hs, 'hemi')
+            hemi = col.column()
+            hemi.active = not ambient
+            hemi.prop(hs, 'hemi')
             # R253 (C): the two-tone hemisphere's ground colour
-            sub = col.column()
-            sub.active = bool(hs.hemi)
+            sub = hemi.column()
+            sub.active = bool(hs.hemi) and not hs.specular_only
             sub.prop(hs, 'hemi_ground')
-        col.prop(hs, 'volumetric')
+        # a lamp that lights no medium draws no beam, shaft or flare
+        # (core/render._medium_lamps): its rows grey
+        dark = ambient or shadow_only
+        shs = getattr(getattr(context, 'scene', None), 'halcyon', None)
+        vol = col.column()
+        vol.active = not dark
+        vol.prop(hs, 'volumetric')
         if light.type in ('SPOT', 'POINT', 'AREA'):
             # the in-air beam kinds; a SUN's volumetric drives the
             # screen-space shafts instead (no apex to march from)
-            sub = col.column()
-            sub.active = hs.volumetric > 0.0
+            beams = shs is None or bool(getattr(shs, 'spot_cones', True))
+            sub = vol.column()
+            # (Beam Occlusion shadows the BEAM: nothing to shadow while
+            # the render draws none -- the row under it says so)
+            sub.active = hs.volumetric > 0.0 and beams
             sub.prop(hs, 'volumetric_occlusion')
             # R254: the beam is drawn only while the render's Volumetric
             # Lights switch is on (off by default, in a closed sub-panel
             # of Render > Lighting). The lamp panel said nothing: the
             # slider moved no pixel and nobody could tell why. The
             # switch itself sits here while it is the reason
-            shs = getattr(getattr(context, 'scene', None), 'halcyon', None)
-            if hs.volumetric > 0.0 and shs is not None \
-                    and not getattr(shs, 'spot_cones', True):
+            if hs.volumetric > 0.0 and not beams and not dark:
                 warn = col.column(align=True)
                 warn.label(text="No beam: Volumetric Lights is off in "
                                 "Render > Lighting", icon='ERROR')
@@ -3301,7 +3747,7 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
                            icon='BLANK1')
                 warn.prop(shs, 'spot_cones',
                           text="Enable Volumetric Lights (Render)")
-        elif hs.volumetric > 0.0:
+        elif hs.volumetric > 0.0 and not dark:
             # R254: a Sun's Volumetric is the screen-space Light Shafts,
             # which converge on the sun's place in the sky -- nothing is
             # drawn with the sun behind the camera, and the panel never
@@ -3314,15 +3760,17 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
                 hint.active = False
                 hint.label(text=status[2], icon='BLANK1')
         col.separator()
-        col.prop(hs, 'flare')
-        sub = col.column()
+        flr = col.column()
+        flr.active = not dark
+        flr.prop(hs, 'flare')
+        sub = flr.column()
         sub.active = hs.flare > 0.0
         sub.prop(hs, 'flare_scale')
         row = sub.row(align=True)
         row.prop(hs, 'flare_streaks')
         row.prop(hs, 'flare_rings')
         row.prop(hs, 'flare_ghosts')
-        if hs.flare > 0.0:
+        if hs.flare > 0.0 and not dark:
             note = sub.column()
             note.active = False
             note.label(text="Draws where THIS LAMP is visible in "
@@ -3354,14 +3802,28 @@ class HALCYON_PT_light(HalcyonPanel, Panel):
                                     "the camera's view", icon='BLANK1')
         if light.type in ('SPOT', 'SUN'):
             col.separator()
-            col.prop(hs, 'caustics')
-            sub = col.column()
+            # R254: the web rides the lamp's direct light, and a
+            # projected image takes its place (core/render: "a real
+            # cookie takes priority"): greyed without the one, and
+            # under the other with a row that says so
+            slide = hs.cookie is not None and not (ambient or screen)
+            caus = col.column()
+            caus.active = not (ambient or screen or slide)
+            caus.prop(hs, 'caustics')
+            sub = caus.column()
             sub.active = hs.caustics > 0.0
             sub.prop(hs, 'caustics_scale')
             sub.prop(hs, 'caustics_speed')
+            if slide:
+                note = col.row()
+                note.active = False
+                note.label(text="The projected image takes the place of "
+                                "Caustics", icon='INFO')
         col.separator()
-        col.prop(hs, 'exclude_collection')
-        sub = col.column()
+        link = col.column()
+        link.active = not ambient
+        link.prop(hs, 'exclude_collection')
+        sub = link.column()
         sub.active = hs.exclude_collection is not None
         sub.prop(hs, 'exclude_mode')
 

@@ -26,6 +26,7 @@ either way.
 
     python -m halcyon.tests.test_r254_ray_road
 """
+import contextlib
 import inspect
 import os
 import re
@@ -39,6 +40,7 @@ import numpy as np
 from . import utf8_console
 from .test_render import _prev_engine, base_settings
 from .scenebuild import _mesh_concat, look_at_matrix, plane
+from . import fakedevice
 from . import featurematrix as FM
 from ..core import lights as LI
 from ..core import patterns as PT
@@ -980,15 +982,26 @@ def test_f_area_lamp_of_size_zero():
         check(f'{label}: no noise (neighbouring pixels as smooth as the '
               '0.25 lamp\'s)', rough(img) < ref_rough * 1.5 + 1e-4,
               f'{rough(img):.5f} against {ref_rough:.5f}')
-        st2 = _settings(shadows=False)
-        sim, cov, why, _p = _sim(_scene([mk()], st2), st2, False)
-        if sim is None:
-            check(f'{label}: the GLSL twin plans', False, str(why))
-            continue
-        rel = np.abs(sim[cov] - img[cov][:, :3]).max(axis=1) \
-            / np.maximum(img[cov][:, :3].max(axis=1), 1e-6)
-        check(f'{label}: the GLSL twin is within 1% of the CPU everywhere',
-              float(rel.max()) < 0.01, f'max relative {float(rel.max()):.4f}')
+        # the twin against the CPU twice: with the simulator's exact
+        # asin / acos, and with the ones a GLSL driver computes (pi/2
+        # minus a polynomial: fakedevice.driver_trig). A contour built
+        # on asin of a tiny chord passed the first and was 3.5% (square)
+        # to 10% (disc) off under the second, which is what a real
+        # driver then drew
+        for prec, trig in (('', contextlib.nullcontext),
+                           (' with a driver\'s asin / acos',
+                            fakedevice.driver_trig)):
+            st2 = _settings(shadows=False)
+            with trig():
+                sim, cov, why, _p = _sim(_scene([mk()], st2), st2, False)
+            if sim is None:
+                check(f'{label}: the GLSL twin plans{prec}', False, str(why))
+                continue
+            rel = np.abs(sim[cov] - img[cov][:, :3]).max(axis=1) \
+                / np.maximum(img[cov][:, :3].max(axis=1), 1e-6)
+            check(f'{label}: the GLSL twin is within 1% of the CPU '
+                  f'everywhere{prec}', float(rel.max()) < 0.01,
+                  f'max relative {float(rel.max()):.4f}')
 
     check('one shared minimum side', LI.AREA_MIN_SIDE == 0.02)
     # lamps at or above the minimum are untouched: the face is the Size's
@@ -1472,8 +1485,12 @@ def test_j_panels_follow_the_method_that_runs():
     check('...but not when the lamp\'s own Samples lifts it',
           not any('Samples is 1' in s for s in labels))
     act, labels, ops = lamp_rows('MAP', 'MAP', shadow_samples=1)
-    check('...and not on a mapped lamp',
-          not any('Samples is 1' in s for s in labels))
+    # (this pinned the note's ABSENCE on a mapped lamp, from before one
+    # Sample was the hard lookup for mapped lamps too: the size dial
+    # then did nothing under Shadow Maps with no word in the panel)
+    check('...and on a mapped lamp too, where one Sample is as hard',
+          any('Samples is 1' in s and 'mapped' in s for s in labels),
+          str(labels))
     act, labels, ops = lamp_rows('PER_LIGHT', 'PLANAR')
     check('a planar lamp under Per Light shows Floor Plane Z',
           act.get('planar_plane_z') is True)

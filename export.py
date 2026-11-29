@@ -1195,20 +1195,63 @@ def area_blender_watts(energy, distance, units):
     return float(energy) * d * d / 2.0
 
 
-def bke_light_area(la, mw):
+class _Columns:
+    """The lengths of a lamp matrix's three columns (the object's scale
+    along its axes), each taken ONCE: `cols(i)` is
+    float(np.linalg.norm(mw[:3, i])), the very call every reader made.
+
+    export_light and the helpers it calls asked for the same lengths up
+    to six times per Area lamp and five per Spot -- the Size, the
+    Blender Internal gain, the cone's scale and the slide's frame each
+    took their own -- at 2.5 microseconds a call on the path that runs
+    once per lamp per slider tick. One object per lamp, handed down; a
+    helper called on its own builds its own."""
+    __slots__ = ('mw', 'n')
+
+    def __init__(self, mw):
+        self.mw = mw
+        self.n = [None, None, None]
+
+    def __call__(self, i):
+        v = self.n[i]
+        if v is None:
+            v = self.n[i] = float(np.linalg.norm(self.mw[:3, i]))
+        return v
+
+
+def _face_flipped(ax, ay, mw):
+    """True when an Area lamp's face, wound by its two axes, looks along
+    the lamp's +Z: dot(cross(area_x, area_y), Z) < 0, the mirrored lamp
+    of _native_light_options.
+
+    The cross product is np.cross's own float32 products and
+    differences, taken by component -- np.cross on two 3-vectors is
+    twenty microseconds of Python, half of what an Area lamp's export
+    had come to cost -- and the dot is the same np.dot on the same
+    operands, so the answer is the same on every machine."""
+    f = np.float32
+    a0, a1, a2 = f(ax[0]), f(ax[1]), f(ax[2])
+    b0, b1, b2 = f(ay[0]), f(ay[1]), f(ay[2])
+    c = np.array((a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0),
+                 np.float32)
+    return float(np.dot(c, mw[:3, 2])) < 0.0
+
+
+def bke_light_area(la, mw, cols=None):
     """Blender's BKE_light_area (blenkernel/intern/light.cc), the factor
     a lamp with Normalize OFF is multiplied by: an Area lamp's face
     (Size times the object's scale, pi / 4 of it for the round shapes),
     4 pi r^2 for a Point or Spot of Radius r (4 at Radius 0), and
-    pi sin^2(angle / 2) for a Sun (1 at Angle 0)."""
+    pi sin^2(angle / 2) for a Sun (1 at Angle 0). `cols` is the matrix's
+    column lengths when the caller holds them (_Columns)."""
     kind = str(getattr(la, 'type', 'POINT'))
     if kind == 'AREA':
+        cols = cols or _Columns(mw)
         shape = str(getattr(la, 'shape', 'SQUARE'))
         sx = float(getattr(la, 'size', 1.0))
         sy = float(getattr(la, 'size_y', sx)) \
             if shape in ('RECTANGLE', 'ELLIPSE') else sx
-        a = (sx * float(np.linalg.norm(mw[:3, 0]))) \
-            * (sy * float(np.linalg.norm(mw[:3, 1])))
+        a = (sx * cols(0)) * (sy * cols(1))
         return a * (math.pi / 4.0) if shape in ('DISK', 'ELLIPSE') else a
     if kind == 'SUN':
         h = float(getattr(la, 'angle', 0.0)) * 0.5
@@ -1217,7 +1260,7 @@ def bke_light_area(la, mw):
     return 4.0 * math.pi * r * r if r > 0.0 else 4.0
 
 
-def spot_scale_fold(lt, mw):
+def spot_scale_fold(lt, mw, cols=None):
     """R254: a Spot's OBJECT scale shapes its cone, as in Blender
     (eevee_light.cc: spot_size_inv = scale.z / scale.xy, the tangent to
     the axis divided by scale.x / scale.z across and scale.y / scale.z
@@ -1231,10 +1274,10 @@ def spot_scale_fold(lt, mw):
     (inner = acos(ci + (1 - ci) blend) in the scaled frame). The POV
     hotspot angle moves the same way. When the two ratios differ the
     cone is an ellipse: spot_scale carries what is left for the
-    narrower axis (core/lights.scaled_cos and its GLSL twin)."""
-    nx = float(np.linalg.norm(mw[:3, 0]))
-    ny = float(np.linalg.norm(mw[:3, 1]))
-    nz = float(np.linalg.norm(mw[:3, 2]))
+    narrower axis (core/lights.scaled_cos and its GLSL twin). `cols` is
+    the matrix's column lengths when the caller holds them (_Columns)."""
+    cols = cols or _Columns(mw)
+    nx, ny, nz = cols(0), cols(1), cols(2)
     if min(nx, ny, nz) <= 1e-12:
         return
     kx = nx / nz
@@ -1260,13 +1303,14 @@ def spot_scale_fold(lt, mw):
         lt.spot_scale = (k / kx, k / ky)
 
 
-def _native_light_options(ob, la, hs, lt, kind, mw):
+def _native_light_options(ob, la, hs, lt, kind, mw, cols=None):
     """R254: Blender's OWN light options, with Blender's own meaning.
 
     Every statement is gated on the option being moved off its default,
     so a default lamp exports the fields it always did. Energy, colour,
     the cone angles and the two lobe switches already travel on both
-    roads; only the elliptical cone needed a field (spot_scale)."""
+    roads; only the elliptical cone needed a field (spot_scale). `cols`
+    is the matrix's column lengths when the caller holds them."""
     # Exposure: BKE_light_power = energy * 2^exposure
     ex = float(getattr(la, 'exposure', 0.0) or 0.0)
     if ex != 0.0:
@@ -1280,9 +1324,9 @@ def _native_light_options(ob, la, hs, lt, kind, mw):
                              for c, t in zip(lt.color[:3], tuple(tc)[:3]))
     # Normalize off: the lamp's power grows with its size
     if not getattr(la, 'normalize', True):
-        lt.energy = lt.energy * bke_light_area(la, mw)
+        lt.energy = lt.energy * bke_light_area(la, mw, cols)
     if kind == 'SPOT':
-        spot_scale_fold(lt, mw)
+        spot_scale_fold(lt, mw, cols)
         # Blender's own Square survives its versioning of a 2.79 file
         # opened directly; it is Blender Internal's cone exactly
         if getattr(la, 'use_square', False):
@@ -1294,10 +1338,8 @@ def _native_light_options(ob, la, hs, lt, kind, mw):
         # zero -- the lamp lit nothing. Blender keeps the handedness
         # (eevee_light.cc Light::sync negates the Y axis), so the lamp
         # goes on shining along its -Z; an unmirrored lamp runs nothing
-        ax = np.asarray(lt.area_x, np.float32)
-        ay = np.asarray(lt.area_y, np.float32)
-        if float(np.dot(np.cross(ax, ay), mw[:3, 2])) < 0.0:
-            lt.area_y = tuple(-ay)
+        if _face_flipped(lt.area_x, lt.area_y, mw):
+            lt.area_y = tuple(-np.asarray(lt.area_y, np.float32))
     if kind == 'AREA' and hs is not None \
             and area_power_units(hs) == 'WATTS':
         # Power in Blender's watts: the form factor normalised at the
@@ -1318,8 +1360,8 @@ def _native_light_options(ob, la, hs, lt, kind, mw):
         # scale folded into the Size the face is the true one and the
         # shadow softens with it; the gain is put back here, so a
         # scaled lamp of an older file keeps its brightness
-        nx = float(np.linalg.norm(mw[:3, 0]))
-        ny = float(np.linalg.norm(mw[:3, 1]))
+        cols = cols or _Columns(mw)
+        nx, ny = cols(0), cols(1)
         if (abs(nx - 1.0) > 1e-5 or abs(ny - 1.0) > 1e-5) \
                 and nx * ny > 1e-12:
             lt.energy = lt.energy * (nx * ny) ** float(lt.area_gamma)
@@ -1342,6 +1384,10 @@ def export_light(ob, matrix, unit_scale=1.0):
     direction = -mw[:3, 2]
     kind = {'POINT': 'POINT', 'SUN': 'SUN', 'SPOT': 'SPOT', 'AREA': 'AREA'}.get(
         la.type, 'POINT')
+    # the matrix's column lengths, each taken once: an Area lamp and a
+    # Spot read them several times over (a Point or a Sun only for the
+    # slide's frame at the end, as it always did)
+    cols = _Columns(mw) if kind in ('AREA', 'SPOT') else None
     lt = Light(type=kind, name=ob.name, position=tuple(pos),
                direction=tuple(direction), color=tuple(la.color[:3]),
                energy=float(la.energy),
@@ -1373,8 +1419,7 @@ def export_light(ob, matrix, unit_scale=1.0):
         # still read the unscaled Size, so a lamp scaled x4 lit the
         # floor sixteen times brighter and its penumbra did not move.
         # An unscaled lamp takes the lines above untouched
-        sxw = float(np.linalg.norm(mw[:3, 0]))
-        syw = float(np.linalg.norm(mw[:3, 1]))
+        sxw, syw = cols(0), cols(1)
         if abs(sxw - 1.0) > 1e-5 or abs(syw - 1.0) > 1e-5:
             lt.area_size = (sx * sxw, sy * syw)
             lt.area_x = tuple(mw[:3, 0] / max(sxw, 1e-9))
@@ -1407,6 +1452,11 @@ def export_light(ob, matrix, unit_scale=1.0):
         lt.spot_exponent = float(getattr(hs, 'spot_exponent', 0.0) or 0.0)
         lt.screen_spot = bool(getattr(hs, 'screen_spot', False))
         lt.volumetric = hs.volumetric
+        # R254: a lamp whose Volumetric the load-time sort of an older
+        # file divided for its beam notes what the dial held, and its
+        # Light Shafts keep reading that (None for every other lamp)
+        from . import light_units
+        lt.shaft_strength = light_units.shaft_strength(la)
         lt.volumetric_occlusion = getattr(hs, 'volumetric_occlusion', False)
         lt.flare = float(getattr(hs, 'flare', 0.0))
         lt.flare_scale = float(getattr(hs, 'flare_scale', 1.0))
@@ -1469,12 +1519,15 @@ def export_light(ob, matrix, unit_scale=1.0):
         lt.shadow = 'MAP' if getattr(la, 'use_shadow', True) else 'NONE'
     if not getattr(la, 'use_shadow', True):
         lt.shadow = 'NONE'
-    _native_light_options(ob, la, hs, lt, kind, mw)
+    _native_light_options(ob, la, hs, lt, kind, mw, cols)
     # the lamp's own axes, so a projected texture turns with the object
-    lt.frame_x = tuple(mw[:3, 0] / max(float(np.linalg.norm(mw[:3, 0])),
-                                       1e-9))
-    lt.frame_y = tuple(mw[:3, 1] / max(float(np.linalg.norm(mw[:3, 1])),
-                                       1e-9))
+    if cols is not None:
+        nx, ny = cols(0), cols(1)
+    else:
+        nx = float(np.linalg.norm(mw[:3, 0]))
+        ny = float(np.linalg.norm(mw[:3, 1]))
+    lt.frame_x = tuple(mw[:3, 0] / max(nx, 1e-9))
+    lt.frame_y = tuple(mw[:3, 1] / max(ny, 1e-9))
     return lt
 
 

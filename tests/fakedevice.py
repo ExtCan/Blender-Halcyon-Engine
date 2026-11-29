@@ -721,3 +721,79 @@ def installed_gl():
             _GL.clear()
             _GL.update(saved_gl)
             del _BOUND[:]
+
+
+# ------------------------------------------------ driver-precision asin / acos
+#
+# The simulator's asin and acos are NumPy's, correctly rounded. A GLSL
+# driver's are not: the GLSL front end of Mesa (and the classic vendor
+# formula it descends from, Abramowitz & Stegun 4.4.45) builds both from
+#
+#     asin(x) = sign(x) * (pi/2 - sqrt(1 - |x|) * P(|x|))
+#     P(a)    = pi/2 + a * (pi/4 - 1 + a * (p0 + a * p1))
+#     acos(x) = pi/2 - asin'(x)        (asin' = the same form, other p0, p1)
+#
+# in float32. Two properties the exact functions hide follow from the form:
+# the result is good to an ABSOLUTE 4e-4 (asin) / 1.6e-4 (acos), and near
+# zero asin is a difference of two numbers close to pi/2, so its RELATIVE
+# error grows as 1.2e-7 / x (1e-3 at x = 1e-4, 1e-2 at x = 1e-5). Emitted
+# arithmetic that differences such results -- the Area lamp's Stokes
+# contour summed arcs of 2 * asin(chord / 2) that cancel to (side /
+# distance)^2 -- passes against the exact functions and fails on the
+# driver. Measured on llvmpipe (Mesa 25.2.8) through Blender's OpenGL
+# backend over the whole domain and down to x = 1e-5: the driver's asin
+# and acos are within 1.2e-7 / 2.4e-7 of these formulas (a rounding step
+# or two at pi/2), and show the same 3.9e-4 / 1.6e-4 against float64.
+
+_F32 = np.float32
+#: (p0, p1) of Mesa's asin_expr: src/compiler/glsl/builtin_functions.cpp
+DRIVER_ASIN_P = (0.086566724, -0.03102955)
+DRIVER_ACOS_P = (0.08132463, -0.02363318)
+
+
+def _driver_asin_expr(x, p):
+    x = np.clip(np.asarray(x, _F32), _F32(-1.0), _F32(1.0))
+    a = np.abs(x)
+    half_pi = _F32(np.pi / 2.0)
+    poly = a * _F32(p[1])
+    poly = _F32(p[0]) + poly
+    poly = a * poly
+    poly = _F32(np.pi / 4.0 - 1.0) + poly
+    poly = a * poly
+    poly = half_pi + poly
+    root = np.sqrt(_F32(1.0) - a)
+    return (np.sign(x) * (half_pi - root * poly)).astype(_F32)
+
+
+def driver_asin(x):
+    """asin as a GLSL driver computes it (see the block above)."""
+    return _driver_asin_expr(x, DRIVER_ASIN_P)
+
+
+def driver_acos(x):
+    """acos as a GLSL driver computes it: pi/2 minus the asin form."""
+    return (_F32(np.pi / 2.0)
+            - _driver_asin_expr(x, DRIVER_ACOS_P)).astype(_F32)
+
+
+@contextlib.contextmanager
+def driver_trig():
+    """Run the simulator with a driver's asin / acos instead of the
+    exact ones.
+
+    A compiled program looks its builtins up when it RUNS, so programs
+    compiled (or cached in a plan) before the block take the swap too,
+    and take the exact functions back after it. Use it around any twin
+    proof of arithmetic that leans on a transcendental being relatively
+    exact near zero:
+
+        with fakedevice.driver_trig():
+            sim, why = GSH.simulate(job, gbuf)
+    """
+    from ..shaders import builtins as rt
+    saved = rt.asin, rt.acos
+    rt.asin, rt.acos = driver_asin, driver_acos
+    try:
+        yield
+    finally:
+        rt.asin, rt.acos = saved

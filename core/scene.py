@@ -251,6 +251,13 @@ class Light:
     affect_diffuse: bool = True
     affect_specular: bool = True
     volumetric: float = 0.0
+    # R254: the strength of this lamp's Light Shafts where it is not
+    # `volumetric`. An Area lamp of a file made before the beam's unit
+    # changed had its Volumetric divided for the beam by the load-time
+    # sort, and goes on throwing its shafts at the value the slider
+    # held (light_units.shaft_strength, set by export.export_light).
+    # None -- every other lamp -- the shafts read `volumetric`
+    shaft_strength: Any = None
     # Beam Occlusion: march samples the lamp cannot reach scatter
     # nothing, so the visible beam STOPS at a mesh in its way. Costs a
     # shadow ray per march sample, so it is a per-lamp choice
