@@ -618,7 +618,7 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   the frame at 0.02, up to 255 where Volumetric sat near 1 with Beam Density
   trimmed, and for an Area beam. The file keeps its beams through every door
   it comes in by: File > Open; a lamp rig linked from a library (its beams had
-  been 632 times dimmer); Append of an older scene or lamp;
+  been 631.65 times dimmer); Append of an older scene or lamp;
   `bpy.data.libraries.load` (the Area lamps of a collection or scene linked
   that way are on Blender Internal units at once, not after a reopen); and the
   add-on enabled over an open file followed by an undo. A file whose only
@@ -671,7 +671,7 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   scale_y on Blender Internal units (scale (2, 3): x1.000 and x6.000,
   `test_r254_integration` test_b).
 - **Area lamps of older files keep the light they gave.** A lamp saved before
-  Power Units existed has no value stored and would have opened 312 times
+  Power Units existed has no value stored and would have opened 312.5 times
   darker. `light_units.py` sorts such lamps where they arrive -- File > Open,
   Revert, Recover, the startup file, Append, Link, the add-on enabled over an
   open file -- by the file they were last saved in: a file that shows Halcyon
@@ -1276,8 +1276,7 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
     triangles (2.82 s against 2.54 s).
   - The first frame an object moves bakes the layer of everything that did not
     move, a full bake's cost: at 2048, a POINT 4.46 -> 2.02 s against 2.18 s
-    traced; a SUN 1.17 -> 1.89 s against 1.68 s, slower than before on that
-    one frame.
+    traced and a SPOT 5.81 -> 1.30 s against 2.35 s.
   - Whole bakes remain for a MIDPOINT map, more than a third of the casters
     moving and any change of the scene's bounding box. A frame with a BVH
     keeps the maps of its dark lamps and Screen Spotlights. The fill tests
@@ -1292,7 +1291,8 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
     limit measured the scene.
   - The Light Shafts stage still costs 453 ms per source at 640x480 on a frame
     that is bright everywhere (26 to 78 ms where little is bright). A lamp's
-    export is 35 microseconds per Area lamp against 26 before the audit.
+    export is 35 microseconds per Area lamp where it was 26 before the audit
+    (and 64 before the last round).
   - Costs added: one `os.stat` per file image per export, one pixel read per
     dirty image per export, and the visibility fingerprint (0.23 ms per Scene
     poke at 154 objects, 3.7 ms at 2,154).
