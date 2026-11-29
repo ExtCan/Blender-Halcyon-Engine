@@ -245,11 +245,11 @@ same machine:
   the same on both trees.
 - `test_r254_area_contour.py` compares the emitted GLSL with `area_inp`
   under exact and driver-precision asin / acos: all 74 checks pass on both
-  trees, and of its printed figures four lines move, in the last digit
-  (the residual's law 2.06e-07 -> 2.05e-07 under both precisions; the DISK
-  Size 0 frames at 20 and 40 units 0.000062 -> 0.000061 and 0.000127 ->
-  0.000126). The other modules' logs are identical line for line, timings
-  aside.
+  trees, and of its printed figures three move, in the last digit, each
+  printed under both precisions (six lines: the residual's law 2.06e-07 ->
+  2.05e-07; the DISK Size 0 frames at 20 and 40 units 0.000062 -> 0.000061
+  and 0.000127 -> 0.000126). The other modules' logs are identical line
+  for line, timings aside.
 - The full suite on both trees: see "Tests".
 
 ## 5. The claims
@@ -333,10 +333,14 @@ are all caught (7 to 41 failing checks each).
 
 The full suite (`python3 -m halcyon.tests.run_all`, which does not run the
 new module until it is registered), fork point against this tree, the two
-runs side by side on this machine: **still running when this file was
-first committed** -- about 4 600 checks into each run (the shader compiler
-and the first part of the renderer module), none failing on either tree.
-The totals replace this paragraph when both runs end.
+runs side by side on this machine (2121 s each): **14 141 checks pass and
+32 fail on both trees, the same 32 lines.** Every one of the 32 is a "the
+1.89.0 zip is beside the package" check: the previous release's zip, which
+the identity pins load, is not in this container. The two logs were then
+compared line for line. Timings, thread ids and the print order of Python
+sets aside, the only figures that differ anywhere in the suite are the
+three of `test_r254_area_contour.py` listed under "The pins". No frame
+digest, no Light Limit check and no other module's printed value moved.
 
 ## For the integrator
 
@@ -382,7 +386,8 @@ The totals replace this paragraph when both runs end.
   compared with a reference better than itself. The contour is 30% faster.
 - **Pins.** None changed: the compiled-C pin (76.5325), the exact zeros of
   `tests/test_render.py`, and the 1168 checks of the eight light modules
-  pass as they did.
+  pass as they did. The full suite is 14 141 passing checks on both trees,
+  with the same 32 failing for the missing 1.89.0 zip.
 - **Corrected.** The comment at `core/lights.AREA_MIN_SIDE` and
   `docs-dev/r254/area-contour.md` no longer leave the float64 contour's
   horizon open; `area_inp` and two test docstrings no longer call its
