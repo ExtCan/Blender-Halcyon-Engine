@@ -4692,9 +4692,21 @@ def shaft_sources(scene, settings, vp):
     below a spot's own pool, on top of the real beam. One lamp, one
     volumetric effect: the beam where beams are drawn, the shafts
     otherwise; a Sun or a hemi has no beam and always throws shafts.
+
+    The exception is a scene that comes from before that rule and drew
+    both (settings.beam_lamp_shafts, the mark light_units.keep_beams
+    stores when it rescales such a scene's Beam Density): there the
+    beam lamps go on throwing their shafts, so the file renders the
+    frame it rendered. That sort divided each Area lamp's Volumetric by
+    2 Distance^2 (the Area beam reads Distance now) and the shafts read
+    the slider alone, so such a lamp carries the strength its shafts
+    keep (Light.shaft_strength, the value the slider held) -- the lamp
+    itself, in whichever scene it throws shafts; a lamp added since
+    carries none and reads its slider.
     """
     out = []
     beams = bool(getattr(settings, 'spot_cones', False))
+    kept = bool(getattr(settings, 'beam_lamp_shafts', False))
     # the lamps that light a medium this frame, selected at most ONCE a
     # call and only when a candidate reaches the test below: under a
     # binding Light Limit each selection measures the scene, and asking
@@ -4704,9 +4716,15 @@ def shaft_sources(scene, settings, vp):
         vol = float(getattr(light, 'volumetric', 0.0))
         if vol <= 0.0:
             continue
-        if beams and str(light.type).upper() in _VOLUME_KINDS:
+        kind = str(light.type).upper()
+        if beams and not kept and kind in _VOLUME_KINDS:
             continue
-        if str(light.type).upper() in ('SUN', 'HEMI'):
+        held = getattr(light, 'shaft_strength', None)
+        if held is not None:
+            vol = float(held)
+            if vol <= 0.0:
+                continue
+        if kind in ('SUN', 'HEMI'):
             # a directional light has no position: its shafts converge on the
             # vanishing point, which is the direction projected with w = 0
             # (R254: a HEMI is a Sun with the Hemisphere flag -- it took the

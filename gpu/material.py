@@ -1875,7 +1875,10 @@ def _shadow_function(i, meta, consts):
         # a SIZED lamp: the penumbra is measured per fragment (a blocker
         # search, a width by similar triangles, a filter that wide) --
         # core/softmap.py's lookup, emitted by its twin. A lamp of size
-        # 0 never carries the key and keeps the text below
+        # 0 never carries the key and keeps the text below. (This is the
+        # lamp's whole text, its own lookup included; in a pass the
+        # assembler lets lamps of one structure share one lookup --
+        # `softmap.shared_sets`)
         from .softmap import shadow_function as _soft_map_function
         return _soft_map_function(
             i, meta, tail['map'].get(i) if tx else None)
@@ -5614,9 +5617,21 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
     # this block (the R193 declaration-order law), so the prototype goes
     # first -- once, shared with the area form factors below
     ltex_proto = False
+    # R254 (shader size): sized lamps of one STRUCTURE share one set of
+    # lookup functions on the texel road -- the functions take the
+    # lamp's tail offset as an argument, so a second like lamp's text is
+    # the call (`softmap.shared_sets`: eight like lamps cost about the
+    # text of one where each wrote its own ten kilobytes)
+    from .softmap import shadow_function as _soft_fn
+    from .softmap import shared_sets as _soft_sets
+    _tail = consts.get('light_tail') \
+        if bool(consts.get('light_texels', True)) else None
+    _shared = _soft_sets(shadows, _tail)
     for i, smeta in enumerate(shadows):
         if smeta is not None:
-            _sfn = _shadow_function(i, smeta, consts)
+            _sfn = _shadow_function(i, smeta, consts) \
+                if i not in _shared else \
+                _soft_fn(i, smeta, _tail['map'][i], _shared[i])
             if 'hal_ltex(' in _sfn and not ltex_proto:
                 shadow_fns.append('vec4 hal_ltex(int t);\n')
                 ltex_proto = True
