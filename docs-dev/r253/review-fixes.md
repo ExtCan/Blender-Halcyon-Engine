@@ -2801,72 +2801,103 @@ array sizes there alone.
   does. (The fill was first put in `Interpreter.adapt`, where it took an
   array of rows for one value: caught before it was pushed further, by that
   comment, and pinned.) *Nothing that compiled and ran correctly is
-  refused, and nothing else moved.* 4000 seeded programs (globals,
-  uniforms, a struct's field, a parameter and locals in nested blocks,
-  branches, loops and switches, six element types, one in five in the HLSL
-  dialect), each written twice. With numbers for sizes, both parsers build
-  the same tree, 4000 of 4000, and the unchanged and the changed front-end
-  run them to the same bytes. With each size spelled through the constants
-  in scope (`K1`, `K2 + 1`, `K3 - 2`, `K1 * 3`, `(K2 * 2 - K2) / 4 * 5`)
-  the changed parser builds the tree of the numbered spelling, 4000 of 4000
-  -- a size is a number in the tree -- and the program runs to the numbered
-  program's bytes; the unchanged front-end compiled 835 of those 4000, ran
-  384, and answered the numbered program's bytes for 365 and other numbers
-  for 19: the aliasing, in silence. The depth of nesting, above. And 70 of
-  70 mutations of the fix each fail the tests. *What IS newly refused* is,
-  by intent, a text no driver compiles: a size that is not a constant int
-  of at least 1, in the words above, in a declarator or in an array
-  constructor; and a member taken from an array sized by a name (`a.x`:
-  `'x' of float[3]: an array is indexed first (a[0].x)`, as for one sized
-  by a number -- it was a float, and a float has an `.x`). *What changes
-  value* is, by intent: a read past element 0 of an array sized by a name,
-  which answered element 0; and, on the node, an element of a `uniform`
-  array sized by a NUMBER, which answered another lane's socket value. With
-  sizes resolved the two refusals fire for what they name alone: `a[6] = x`
-  of a `float a[N * 2]` is `index 6 is out of range for float[6]`, and
-  `f[i] = x` is a variable index into a float. *Seen and left* (each
-  reproduced; none is this defect): a `const` can be assigned -- `N = 5;`
-  compiles and `N` reads 5 after it, where a driver refuses the text -- and
-  declared twice (the body of a function reads the last global of a name);
-  a size is the initialiser of the constant above it, whatever is assigned
-  or declared later. An index written as a constant expression (`a[N] = x`
-  of a `float a[N]`) is a variable index to the write: past the size it is
-  clamped onto the last element, where the number written out is refused by
-  name. What the interpreter forgives in the body it forgives in a size: an
-  index past a constant array is clamped (`T[5]` of an `int T[3]` is its
-  last element) and `5 % 0` is 0. A builtin of ints is typed int by the
-  interpreter's own rule, so a whole result is a size (`pow(2, 3)` is 8,
-  `sqrt(4)` is 2) where the language makes it a float and a driver refuses
-  it; a fraction is refused (`sqrt(2)`: `array size must be an int, this is
-  1.41421`). `float a[2][3];` is an array of three -- the last suffix wins;
-  there are no arrays of arrays. `float[3] a;`, the size written on the
-  type, does not parse (`expected ';', found '3'`). The size in an array
-  constructor is not held against its arguments: `float a[3] =
-  float[3](0.25, 0.5);` holds two elements. A float written as a size
-  (`a[3.0]`; `a[2.5]` is two elements) still declares the array where a
-  driver refuses it. `float b[];` with no initialiser is one element. A
-  size is held to nothing a machine can hold: `float a[1000000000];`
-  compiles, as it did, and the run ends in `MemoryError`. Arithmetic on a
-  whole array (`a + 1.0`, `a = 0.5` of a `float a[3]`) compiles and raises
-  NumPy's `ValueError` when run. A screen-space derivative of a constant is
-  a constant in the language (zero) and is not folded here (`dFdx() is not
-  evaluated at compile time`); a `static const` inside an HLSL cbuffer is
-  the cbuffer's member, a uniform, as every declaration in one is. A
-  uniform array reaches the deferred pass declared as its element type, as
-  it did (`_port_code_node` reads the type and not the size). Pinned in
-  `tests/test_shaders.py` (three tests, 125 checks: each reported shader at
-  1, 2, 3, 4 and 7 lanes; 26 ways to write a size, each compiled beside the
-  same program with the number written out and run per lane -- every lane
-  changes the element its own index names -- to the same arrays, to
-  NumPy's, and to the number in the tree; the seven places a declarator
-  stands; a uniform array on the node, its socket in every element, and run
-  with its own elements as a list and as rows; a constructor's size; the
-  HLSL dialect; the scopes; 64 refusals, each by its whole message; the
-  numbers a size could always be; 400 levels of each nesting; a constant
-  3000 constants deep; nothing computed for sizes written as numbers, and
-  no NumPy warning from one that is; 300 seeded constant expressions whose
-  declared size, value in the body of the shader at 1, 4 and 7 lanes, and
-  value in plain Python agree; what a frame cannot compute being no size).
+  refused, and nothing else moved.* Held six ways. The suite, `python3 -m
+  halcyon.tests.run_all` on the unchanged head (`d289722`, the tree of
+  `claude-cloud` at `f959f6d`) and on the changed tree, the checks compared
+  line by line: 13737 checks pass and 32 FAIL lines are printed before
+  (each the `halcyon-1.89.0.zip` no fresh container has beside the
+  package), 13862 pass and the same 32 lines are printed after, character
+  for character and in the same order; no check is lost and the 125 more
+  are the new ones (`claude-cloud` at `31aa3f1` alone: 13671 and the same
+  32 lines; the 66 between are the entry above's). Every source the suite
+  hands the parser, parsed by the unchanged parser imported beside the
+  changed one: 4583 distinct sources (text, dialect and defines). Outside
+  the new tests 3807 give the same tree and the same struct table, node for
+  node, and 4 are refused by both in the same words; all 379 that differ
+  are the new tests' own (177 parse to an array where they parsed to a
+  float, 200 are refused where they parsed, 2 sizes in hex parse where they
+  failed; the other 393 of the new tests' sources give the same tree). The
+  tree is all the rest of the front-end is handed, so the same tree is the
+  same program; and the one line outside the front-end, the evaluator's, is
+  reached by a uniform ARRAY alone, which no source of the engine's and no
+  other test declares. Every size those sources declare was counted where
+  it is read: 367 (a declarator's or an array constructor's) outside the
+  new tests, each a number of 1 or more, and not one expression computed
+  for them -- the engine's own passes size their arrays with numbers, as
+  the grep said. 4000 seeded programs (globals, uniforms, a struct's field,
+  a parameter and locals in nested blocks, branches, loops and switches,
+  six element types, one in five in the HLSL dialect), each written twice.
+  With numbers for sizes, both parsers build the same tree, 4000 of 4000,
+  and the unchanged and the changed front-end run them to the same bytes.
+  With each size spelled through the constants in scope (`K1`, `K2 + 1`,
+  `K3 - 2`, `K1 * 3`, `(K2 * 2 - K2) / 4 * 5`) the changed parser builds
+  the tree of the numbered spelling, 4000 of 4000 -- a size is a number in
+  the tree -- and the program runs to the numbered program's bytes; the
+  unchanged front-end compiled 835 of those 4000, ran 384, and answered the
+  numbered program's bytes for 365 and other numbers for 19: the aliasing,
+  in silence. 240,000 generated and token-scrambled programs, from the
+  generator the independent read wrote: 238,935 size their arrays with
+  numbers of 1 or more or have none, and of those 60,855 give the same tree
+  in both parsers, 178,001 are refused by both in the same words and 79
+  differ -- each by the size in an array constructor's brackets (with that
+  one check switched off the parsers agree on all 238,935), and each
+  refused by both front-ends: 70 by both parsers, the changed one naming
+  the size where the unchanged one went on to another error, and 9 by the
+  unchanged name check. The depth of nesting, above. And 70 of 70 mutations
+  of the fix each fail the tests. *What IS newly refused* is, by intent, a
+  text no driver compiles: a size that is not a constant int of at least 1,
+  in the words above, in a declarator or in an array constructor; and a
+  member taken from an array sized by a name (`a.x`: `'x' of float[3]: an
+  array is indexed first (a[0].x)`, as for one sized by a number -- it was
+  a float, and a float has an `.x`). *What changes value* is, by intent: a
+  read past element 0 of an array sized by a name, which answered element
+  0; and, on the node, an element of a `uniform` array sized by a NUMBER,
+  which answered another lane's socket value. With sizes resolved the two
+  refusals fire for what they name alone: `a[6] = x` of a `float a[N * 2]`
+  is `index 6 is out of range for float[6]`, and `f[i] = x` is a variable
+  index into a float. *Seen and left* (each reproduced; none is this
+  defect): a `const` can be assigned -- `N = 5;` compiles and `N` reads 5
+  after it, where a driver refuses the text -- and declared twice (the body
+  of a function reads the last global of a name); a size is the initialiser
+  of the constant above it, whatever is assigned or declared later. An
+  index written as a constant expression (`a[N] = x` of a `float a[N]`) is
+  a variable index to the write: past the size it is clamped onto the last
+  element, where the number written out is refused by name. What the
+  interpreter forgives in the body it forgives in a size: an index past a
+  constant array is clamped (`T[5]` of an `int T[3]` is its last element)
+  and `5 % 0` is 0. A builtin of ints is typed int by the interpreter's own
+  rule, so a whole result is a size (`pow(2, 3)` is 8, `sqrt(4)` is 2)
+  where the language makes it a float and a driver refuses it; a fraction
+  is refused (`sqrt(2)`: `array size must be an int, this is 1.41421`).
+  `float a[2][3];` is an array of three -- the last suffix wins; there are
+  no arrays of arrays. `float[3] a;`, the size written on the type, does
+  not parse (`expected ';', found '3'`). The size in an array constructor
+  is not held against its arguments: `float a[3] = float[3](0.25, 0.5);`
+  holds two elements. A float written as a size (`a[3.0]`; `a[2.5]` is two
+  elements) still declares the array where a driver refuses it. `float
+  b[];` with no initialiser is one element. A size is held to nothing a
+  machine can hold: `float a[1000000000];` compiles, as it did, and the run
+  ends in `MemoryError`. Arithmetic on a whole array (`a + 1.0`, `a = 0.5`
+  of a `float a[3]`) compiles and raises NumPy's `ValueError` when run. A
+  screen-space derivative of a constant is a constant in the language
+  (zero) and is not folded here (`dFdx() is not evaluated at compile
+  time`); a `static const` inside an HLSL cbuffer is the cbuffer's member,
+  a uniform, as every declaration in one is. A uniform array reaches the
+  deferred pass declared as its element type, as it did (`_port_code_node`
+  reads the type and not the size). Pinned in `tests/test_shaders.py`
+  (three tests, 125 checks: each reported shader at 1, 2, 3, 4 and 7 lanes;
+  26 ways to write a size, each compiled beside the same program with the
+  number written out and run per lane -- every lane changes the element its
+  own index names -- to the same arrays, to NumPy's, and to the number in
+  the tree; the seven places a declarator stands; a uniform array on the
+  node, its socket in every element, and run with its own elements as a
+  list and as rows; a constructor's size; the HLSL dialect; the scopes; 64
+  refusals, each by its whole message; the numbers a size could always be;
+  400 levels of each nesting; a constant 3000 constants deep; nothing
+  computed for sizes written as numbers, and no NumPy warning from one that
+  is; 300 seeded constant expressions whose declared size, value in the
+  body of the shader at 1, 4 and 7 lanes, and value in plain Python agree;
+  what a frame cannot compute being no size).
 - **Findings judged and left.** The review also named: the cel converters
   landing an Emission shader's colour twice (paint plus self-illumination)
   and the Cartoon era presets overwriting the flat-paint extras; the Toon
