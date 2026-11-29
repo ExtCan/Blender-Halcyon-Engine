@@ -1211,6 +1211,10 @@ light units' 128. The slot list now labels converted Anime / Cartoon
 materials by their style / era, and a cel or console material with
 Opacity below 1 takes the see-through pass like a Halcyon Shader one.
 
+![the same five materials as Principled BSDFs, converted to the Anime Shader in two styles, to the Cartoon Shader, and to the Console Emulation Shader as a PlayStation and a Nintendo 64](docs/halcyon_converters.png)
+
+*The same five materials through the converter (the buttons' own code, run headless). The ink line on the cel tiles is the render's Outline, switched on for them.*
+
 **143 resolution presets in nine categories (1.62, 1.84, 1.90)** — the
 Super FX's three heights (256×192 for Star Fox, 256×160, 256×128, at the
 SNES's 8:7) joined in 1.90; the shelf grew from 75: the handhelds and arcade boards (NES at its true 8:7 PPU
@@ -1351,6 +1355,10 @@ is plain, within 2e-6 for the trigonometric ones — and the Image
 Texture's own Sphere / Tube / Box projections now reach the GPU too. A
 spiral mapping is Polar plus one Math node (angle + k × radius).
 
+![Tri-Planar Texture, the Projector node's Cube Atlas, Equirectangular, Mirror Ball and Capped Cylinder modes, and the Hex Grid node, each on the same toy](docs/halcyon_mapping.png)
+
+*One image on the four parts of the toy through six coordinate generators; the Projector tiles are fed Object coordinates.*
+
 **The Add menu is families now.** Add ▸ Halcyon opens Pre-Made, then
 Shading, Blender Internal, Utilities, Vector, Retro Screen and Textures as
 submenus — 92 nodes (64 shader, 27 texture, BI Texture) sorted where a
@@ -1391,6 +1399,10 @@ every link that still has somewhere to go. Coded shaders compile natively into
 the GPU's deferred pass too, mangled and inlined, so the same source runs on
 both devices.
 
+![three Coded Shaders rendered on the CPU: the rim shader above as a material, a GLSL brick procedural, and a GLSL sky in the World tree](docs/halcyon_coded_shader.png)
+
+*The rim shader above in Self-Illumination, a brick procedural in Diffuse Color, and a Coded Shader as the world.*
+
 **Eleven sky modes** — node tree, solid, gradient, **banded gradient** (the same
 blend cut into the handful of flat steps a 256-colour palette could actually
 spare for a sky), **starfield**, Preetham physical sky, HDRI with rotation and
@@ -1428,6 +1440,10 @@ World Rotation and Strength, fades as the sun sets, keeps its place under
 the light limit, can throw light shafts, and renders the same on both
 devices. World types with no sun or moon say so. Off by default: no
 existing scene changes.
+
+![a toy with no lamps under a Bryce sky with World Light off and on, at Golden Hour, under the moon, under a Cube Map world, and a Painted sky lit by a Sun lamp](docs/halcyon_worlds.png)
+
+*No lamps in the first five tiles. The Cube Map's six faces were baked from the Golden Hour sky beside it, and its light is found in the image: the two shadows fall the same way.*
 
 **303 sky presets, every one with a rendered thumbnail.** The original 43 plus
 **260 new skies in 26 authored families** — Golden Hour, Blue Hour, High Noon,
@@ -1512,6 +1528,10 @@ writes the current heights -- sculpts included -- into a float image the
 Picture landform reads back exactly. The terrain and its water export as
 ordinary meshes, so both devices draw them the same.
 
+![the Archipelago, Badlands, River Valley and Picture landforms with the Water Plane, beside a terraced Mountain and a Volcano](docs/halcyon_terrain.png)
+
+*The four new landforms and two older ones under the Altitude & Slope material, lit by World Light alone.*
+
 **Halo materials** — the era's glow sprites, splatted against the
 frame's own depth: images, noise breakup, colour ramps over radius,
 rays, star spikes, lightning bolts, shockwave rings, halos along curve
@@ -1589,6 +1609,10 @@ panel says "Game conversion: Sony PlayStation / Gouraud, textured", and a
 material to the preset's machine, shader type and light limit in one
 click. 121 render presets.
 
+![one scene through twelve Render Presets: Super FX, Namco System 22, Naomi, PSP, RenderWare on PS2, GTA-era PS2, RenderWare on GameCube and Xbox, Wii, and the older PlayStation, Nintendo 64 and Dreamcast](docs/halcyon_consoles.png)
+
+*One scene, one camera, one preset per tile, shown with square pixels: the nine new presets and three older ones for comparison.*
+
 **Render passes.** Beside Combined the engine writes, on request,
 Blender Internal's own pass set for the compositor's Render Layers node:
 the data passes Depth, Normal, Position, UV, IndexOB, IndexMA and Mist
@@ -1610,6 +1634,10 @@ the same bytes. Vector, Cryptomatte, Ink and Halo passes are not
 produced; the compositor's ID Mask node on IndexOB / IndexMA covers
 masks.
 
+![one frame and eleven of its passes: Combined, Diffuse, Spec, Ambient, Emit, Shadow, AO, Color, Mist, Normal, Light00 and Light01](docs/halcyon_passes.png)
+
+*One render, twelve outputs. In this frame Diffuse + Spec + Ambient + Emit equals Combined to 2.4e-7 on every surface pixel.*
+
 **Render Region (Ctrl+B).** Blender's own render border works in Halcyon
 now, for F12 and for the rendered viewport. Press Ctrl+B in camera view to
 set the scene's Render Region (Output > Format shows it, with Crop to
@@ -1622,6 +1650,10 @@ box is exactly the pixel the full render would have put there, and the
 crop happens last. The box is cropped or placed in the full frame as
 Blender's checkbox says. The Output tab names the rect in pixels. Pooled
 bands, stereo pairs, accumulate AA and Pixel Scale all compose with it.
+
+![a render region, four halos, a bump-mapped toy, light shafts from the World Light, a square spot with its beam, and four frames of a pulsing Light Style](docs/halcyon_extras.png)
+
+*More of 1.92, a tile each: the Render Region, halos as the Halo node exports them, the Bump node, the World Light's shafts, a Square spot, and a Light Style at four moments.*
 
 **Camera Frame Only** (Performance panel, off by default). In camera view
 the rendered viewport shades only the pixels inside the camera frame; the
@@ -1802,6 +1834,10 @@ the lookup — its docstring is the algorithm, statement by statement — and
 as counted loops over constant tables with one call site each, because a GLSL
 compiler inlines every call and the lookup written out tap by tap took a
 driver a minute to compile.
+
+![lights and shadows in 1.92: a sized lamp's shadow at one Sample and at sixteen, an Area lamp, traced shadows, a Spot's visible beam, caustics](docs/halcyon_lighting.png)
+
+*One toy under one lamp, every tile a CPU render: the same Radius 0.5 lamp at Samples 1 and 16 on a shadow map and traced, an Area lamp, Volumetric Lights with Beam Occlusion, Caustics.*
 
 One Sample is a hard shadow for every lamp on both methods: one tap, or one
 ray at the lamp's centre. Softness is a separate dial — a constant blur of
