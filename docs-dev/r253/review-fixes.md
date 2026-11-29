@@ -2674,46 +2674,47 @@ array sizes there alone.
   worked: the preprocessor had put the number there before the parser
   looked. Reproduced headless first (`try_compile(src)`, then `prog.run({},
   {}, 4)`) on `claude-cloud` at `31aa3f1` with the entry above merged in
-  (`d289722`; on `31aa3f1` alone, which that entry had not reached, the
-  same float under the older errors). *The root.*
-  `Parser.parse_array_suffix` (`shaders/parser.py`) handed the expression
-  in the brackets to `_const_int`, which knew a number, and a minus in
-  front of one, and answered 0 for anything else -- and 0 is how a
-  declarator WITHOUT brackets is told apart. So a size the parser could not
-  read was no array at all: a plain `float`, in each of the four places the
-  one suffix parser serves (a global, a local, a parameter, a struct's
-  field). The expression itself was dropped where it was parsed, so the
-  name check (`shaders/names.py`), which walks the tree, never saw it:
-  `float a[UNDECLARED];` compiled too. *A size is a constant expression,
-  computed where it is parsed* (`Parser.array_size`). It is what the
-  language says it is (GLSL 4.3.3): a number; a `const` declared above the
-  brackets with a constant initialiser, global or local; and an operator, a
-  constructor or a builtin function applied to those -- `N`, `N * 2`, `N +
-  1`, `(N + 1) / 2`, `N > 2 ? N : 2`, `int(R) + 1`, `max(A, B)`, a
-  component, an element or a field of a constant (`D.y`, `T[1]`, `K.n`),
-  and constants made of constants to any depth (followed with a list, not
-  by recursion: 3000 deep is pinned). Its type has to be int or uint and
-  its value at least 1. The size written in an array constructor's brackets
-  (`float[N](...)`) is a size by the same rule -- it was parsed and dropped
-  as well, and `float[UNDECLARED](1.0, 2.0)` compiled -- and then
-  informative, as it was: the array is as long as its arguments. *One
-  arithmetic.* The parser does not compute a size with an evaluator of its
-  own: it hands the expression to the interpreter's `Interpreter.expr`
-  (`interp.fold`), each constant first converted to its declared type as
-  its declaration converts it. The number in the brackets is therefore the
-  number the same expression gives in the body of the shader -- `N / 2` is
-  cut toward zero in both, by the one line the entry above put in `binary`
-  -- and a loop bound written like a size is that size. *On seven lanes,
-  not one*: more lanes than a vector or a matrix has components, columns or
-  rows, as a frame has. What this interpreter cannot compute in a frame --
-  a matrix divided by a scalar, which the entry above left raising, and
-  HLSL's `fmod` of a vector and a scalar -- goes through on one or two
-  lanes, where the shapes happen to fit, and a size taken there (3, for
-  `const mat2 M = mat2(4.0) / 2.0; const int N = int(M[0][0]) + 1;`) is a
-  number the same constant never runs to in a frame (1: its failed
-  initialiser reads zero). On seven lanes it raises as it does in a frame
-  and the size is refused (`array size cannot be evaluated (ValueError:
-  ...)`). The name check walks the expression before it is computed
+  (`d289722`, which is tree for tree what `claude-cloud` became at
+  `f959f6d`; on `31aa3f1` alone, which that entry had not reached, the same
+  float under the older errors). *The root.* `Parser.parse_array_suffix`
+  (`shaders/parser.py`) handed the expression in the brackets to
+  `_const_int`, which knew a number, and a minus in front of one, and
+  answered 0 for anything else -- and 0 is how a declarator WITHOUT
+  brackets is told apart. So a size the parser could not read was no array
+  at all: a plain `float`, in each of the four places the one suffix parser
+  serves (a global, a local, a parameter, a struct's field). The expression
+  itself was dropped where it was parsed, so the name check
+  (`shaders/names.py`), which walks the tree, never saw it: `float
+  a[UNDECLARED];` compiled too. *A size is a constant expression, computed
+  where it is parsed* (`Parser.array_size`). It is what the language says
+  it is (GLSL 4.3.3): a number; a `const` declared above the brackets with
+  a constant initialiser, global or local; and an operator, a constructor
+  or a builtin function applied to those -- `N`, `N * 2`, `N + 1`, `(N + 1)
+  / 2`, `N > 2 ? N : 2`, `int(R) + 1`, `max(A, B)`, a component, an element
+  or a field of a constant (`D.y`, `T[1]`, `K.n`), and constants made of
+  constants to any depth (followed with a list, not by recursion: 3000 deep
+  is pinned). Its type has to be int or uint and its value at least 1. The
+  size written in an array constructor's brackets (`float[N](...)`) is a
+  size by the same rule -- it was parsed and dropped as well, and
+  `float[UNDECLARED](1.0, 2.0)` compiled -- and then informative, as it
+  was: the array is as long as its arguments. *One arithmetic.* The parser
+  does not compute a size with an evaluator of its own: it hands the
+  expression to the interpreter's `Interpreter.expr` (`interp.fold`), each
+  constant first converted to its declared type as its declaration converts
+  it. The number in the brackets is therefore the number the same
+  expression gives in the body of the shader -- `N / 2` is cut toward zero
+  in both, by the one line the entry above put in `binary` -- and a loop
+  bound written like a size is that size. *On seven lanes, not one*: more
+  lanes than a vector or a matrix has components, columns or rows, as a
+  frame has. What this interpreter cannot compute in a frame -- a matrix
+  divided by a scalar, which the entry above left raising, and HLSL's
+  `fmod` of a vector and a scalar -- goes through on one or two lanes,
+  where the shapes happen to fit, and a size taken there (3, for `const
+  mat2 M = mat2(4.0) / 2.0; const int N = int(M[0][0]) + 1;`) is a number
+  the same constant never runs to in a frame (1: its failed initialiser
+  reads zero). On seven lanes it raises as it does in a frame and the size
+  is refused (`array size cannot be evaluated (ValueError: ...)`). The name
+  check walks the expression before it is computed
   (`names.check_constant`), so what is wrong in a size is refused in the
   words it is refused in anywhere else (`swizzle 'z' out of range for
   ivec2`, `max() takes 2 arguments, got 1`). *Which constant a name is.*
@@ -2783,37 +2784,44 @@ array sizes there alone.
   socket.* The one place a named size had been doing something a shader
   could lean on: `uniform float w[N];` was a float uniform, the node gave
   it its one float socket, and every `w[i]` read that socket. As the array
-  it now is, it would have met what an array sized by a number met already
-  -- `Interpreter.adapt` kept the socket's value as it came, one float per
-  lane, and `subscript` indexed it as the list an array is, so `w[1]` of a
-  `uniform float w[3]` read LANE 1's value for every lane, and one number
-  for all lanes raised `TypeError`. A value that is not a list of elements
-  fills the array: every element reads the socket, as a scalar fills a
-  vector (`adapt`). `uniform float w[N]` draws what it drew, `uniform float
-  w[3]` draws it too, and a list is the array's own elements as before.
-  (The node still has one socket for an array: its elements cannot be set
-  apart there.) *Nothing that compiled and ran correctly is refused, and
-  nothing else moved.* 4000 seeded programs (globals, uniforms, a struct's
-  field, a parameter and locals in nested blocks, branches, loops and
-  switches, six element types, one in five in the HLSL dialect), each
-  written twice. With numbers for sizes, both parsers build the same tree,
-  4000 of 4000, and the unchanged and the changed front-end run them to the
-  same bytes. With each size spelled through the constants in scope (`K1`,
-  `K2 + 1`, `K3 - 2`, `K1 * 3`, `(K2 * 2 - K2) / 4 * 5`) the changed parser
-  builds the tree of the numbered spelling, 4000 of 4000 -- a size is a
-  number in the tree -- and the program runs to the numbered program's
-  bytes; the unchanged front-end compiled 835 of those 4000, ran 384, and
-  answered the numbered program's bytes for 365 and other numbers for 19:
-  the aliasing, in silence. The depth of nesting, above. And 67 of 67
-  mutations of the fix each fail the tests. *What IS newly refused* is, by
-  intent, a text no driver compiles: a size that is not a constant int of
-  at least 1, in the words above, in a declarator or in an array
+  it now is, it would have met on the node what an array sized by a number
+  met already. The node's evaluator (`core/nodeeval.n_halcyon_code`) handed
+  the program the socket's value as it came, one float per lane, where the
+  program takes an array's elements; the run indexes what it is handed as
+  the list an array is, so `w[1]` of a `uniform float w[3]` was LANE 1's
+  value for every lane. The evaluator now hands an array its socket's value
+  as every element, each converted as a uniform of the element's own type
+  is (`Interpreter.adapt`), as a scalar fills a vector: `uniform float
+  w[N]` draws on the node what it drew, and `uniform float w[3]` draws it
+  too. (The node still has one socket for an array: its elements cannot be
+  set apart there.) The interpreter itself is as it was -- a program run
+  with the array's own elements reads them element by element, a list of
+  them or one array with an element a row (the older latitude
+  `builtins.sel` speaks of), and a named size reads them as a numbered one
+  does. (The fill was first put in `Interpreter.adapt`, where it took an
+  array of rows for one value: caught before it was pushed further, by that
+  comment, and pinned.) *Nothing that compiled and ran correctly is
+  refused, and nothing else moved.* 4000 seeded programs (globals,
+  uniforms, a struct's field, a parameter and locals in nested blocks,
+  branches, loops and switches, six element types, one in five in the HLSL
+  dialect), each written twice. With numbers for sizes, both parsers build
+  the same tree, 4000 of 4000, and the unchanged and the changed front-end
+  run them to the same bytes. With each size spelled through the constants
+  in scope (`K1`, `K2 + 1`, `K3 - 2`, `K1 * 3`, `(K2 * 2 - K2) / 4 * 5`)
+  the changed parser builds the tree of the numbered spelling, 4000 of 4000
+  -- a size is a number in the tree -- and the program runs to the numbered
+  program's bytes; the unchanged front-end compiled 835 of those 4000, ran
+  384, and answered the numbered program's bytes for 365 and other numbers
+  for 19: the aliasing, in silence. The depth of nesting, above. And 70 of
+  70 mutations of the fix each fail the tests. *What IS newly refused* is,
+  by intent, a text no driver compiles: a size that is not a constant int
+  of at least 1, in the words above, in a declarator or in an array
   constructor; and a member taken from an array sized by a name (`a.x`:
   `'x' of float[3]: an array is indexed first (a[0].x)`, as for one sized
   by a number -- it was a float, and a float has an `.x`). *What changes
   value* is, by intent: a read past element 0 of an array sized by a name,
-  which answered element 0; and an element of a `uniform` array sized by a
-  NUMBER whose socket is fed, which answered another lane's value. With
+  which answered element 0; and, on the node, an element of a `uniform`
+  array sized by a NUMBER, which answered another lane's socket value. With
   sizes resolved the two refusals fire for what they name alone: `a[6] = x`
   of a `float a[N * 2]` is `index 6 is out of range for float[6]`, and
   `f[i] = x` is a variable index into a float. *Seen and left* (each
@@ -2846,19 +2854,19 @@ array sizes there alone.
   the cbuffer's member, a uniform, as every declaration in one is. A
   uniform array reaches the deferred pass declared as its element type, as
   it did (`_port_code_node` reads the type and not the size). Pinned in
-  `tests/test_shaders.py` (three tests, 123 checks: each reported shader at
+  `tests/test_shaders.py` (three tests, 125 checks: each reported shader at
   1, 2, 3, 4 and 7 lanes; 26 ways to write a size, each compiled beside the
   same program with the number written out and run per lane -- every lane
   changes the element its own index names -- to the same arrays, to
   NumPy's, and to the number in the tree; the seven places a declarator
-  stands; a uniform array fed a float per lane, one number, a list and
-  nothing; a constructor's size; the HLSL dialect; the scopes; 64 refusals,
-  each by its whole message; the numbers a size could always be; 400 levels
-  of each nesting; a constant 3000 constants deep; nothing computed for
-  sizes written as numbers, and no NumPy warning from one that is; 300
-  seeded constant expressions whose declared size, value in the body of the
-  shader at 1, 4 and 7 lanes, and value in plain Python agree; what a frame
-  cannot compute being no size).
+  stands; a uniform array on the node, its socket in every element, and run
+  with its own elements as a list and as rows; a constructor's size; the
+  HLSL dialect; the scopes; 64 refusals, each by its whole message; the
+  numbers a size could always be; 400 levels of each nesting; a constant
+  3000 constants deep; nothing computed for sizes written as numbers, and
+  no NumPy warning from one that is; 300 seeded constant expressions whose
+  declared size, value in the body of the shader at 1, 4 and 7 lanes, and
+  value in plain Python agree; what a frame cannot compute being no size).
 - **Findings judged and left.** The review also named: the cel converters
   landing an Emission shader's colour twice (paint plus self-illumination)
   and the Cartoon era presets overwriting the flat-paint extras; the Toon
