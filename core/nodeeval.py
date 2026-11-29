@@ -1981,6 +1981,70 @@ def has_bump(graph):
     return False
 
 
+def _feeders(nodes, root, socket=None):
+    """The ids of the nodes of ONE tree that the node `root` is fed from,
+    through any chain of links: what `root`'s inputs name (its input
+    `socket` alone, when one is given), then what every input of those
+    names, and so on."""
+    todo = [s['link'][0] for s in (nodes.get(root) or {}).get('inputs') or ()
+            if s.get('link') and (socket is None or socket in (
+                s.get('name'), s.get('identifier')))]
+    fed = set()
+    while todo:
+        nid = todo.pop()
+        if nid in fed or nid not in nodes:
+            continue
+        fed.add(nid)
+        todo.extend(s['link'][0] for s in nodes[nid].get('inputs') or ()
+                    if s.get('link'))
+    return fed
+
+
+def first_in_trees(graph, pick, _output='output', _socket='Surface'):
+    """What `pick(node)` answers for the first node of a material that
+    answers anything but None; None when no node does.
+
+    The questions asked of a graph WITHOUT evaluating it -- which master
+    names the shading model, and with it the shading rate, the wire
+    carve and a machine's combine (`core/render.material_model`,
+    `material_wire_size`, `core/console.console_node`) -- were asked of
+    `graph['nodes']`, the material's own tree. A master INSIDE a node
+    group answered none of them: a Gouraud master shaded per pixel, a
+    Flat one too, a Wireframe one drew a flat fill with no edges. The
+    evaluator had no such blind spot (`n_group` shades the group's
+    tree), so the closure named one model and the rate was chosen for
+    another.
+
+    The order is the one every existing file was answered in, and then
+    one step further. A tree's own nodes are asked first, in node order,
+    wired or not: that is the old question and its old answer. Only a
+    tree in which NONE answers asks its node groups -- those its output
+    is fed from (the Material Output's Surface; any socket of a group's
+    Group Output), in node order, each group's tree asked this same way,
+    to any depth. A group nothing wires to the surface is never asked:
+    nothing asked groups before, and a group left over beside a
+    Principled material must not start shading it per face or carving
+    it into wires.
+    """
+    nodes = (graph or {}).get('nodes') or {}
+    groups = []
+    for nid, node in nodes.items():
+        got = pick(node)
+        if got is not None:
+            return got
+        if node.get('bl_idname') == 'ShaderNodeGroup' and node.get('group'):
+            groups.append(nid)
+    if groups:
+        fed = _feeders(nodes, graph.get(_output), _socket)
+        for nid in groups:
+            if nid in fed:
+                got = first_in_trees(nodes[nid]['group'], pick,
+                                     'group_output', None)
+                if got is not None:
+                    return got
+    return None
+
+
 class _BumpTree:
     """One tree of a material as the Bump dependency walk reads it: its
     nodes and, below the material's own tree, the group node that holds
