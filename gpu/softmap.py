@@ -62,7 +62,9 @@ unrolled text had):
     cross-fade four trips of another, so a pass holds two copies of the
     texel lookup per lamp where it held 282;
   * on the texel road a loop starts at a zero read from the lamp's texels
-    (`zk`), so no compiler can write it out trip by trip again;
+    (`zk`), so a compiler that writes out loops of a known trip count
+    does not (measured on Mesa's OpenGL and Vulkan software drivers; a
+    hardware vendor's compiler has not seen this text);
   * on the texel road the functions take the lamp's tail offset and its
     rows of the pack as ARGUMENTS, so lamps of one structure share one set
     (`shared_sets`): the second to eighth like lamp is a three-line
