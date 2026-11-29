@@ -1,0 +1,3380 @@
+# Halcyon 1.92.0 names, read from the source under Blender 5.2.2 LTS
+# --- property groups: bpy.types.Scene/Material/Light/World .halcyon
+scene.halcyon.max_transparent_layers  Int  16  [0..2147483647]  "Max Transparent Layers"
+scene.halcyon.fast_background  Bool  True  "Fast Background"
+scene.halcyon.cache_shadows  Bool  True  "Cache Shadow Maps"
+scene.halcyon.spot_cones  Bool  False  "Volumetric Lights"
+scene.halcyon.spot_cone_density  Float  1  [0..100000]  "Beam Density"
+scene.halcyon.spot_cone_samples  Int  12  [0..2147483647]  "Beam Samples"
+scene.halcyon.spot_cone_falloff  Float  2  [-1e+06..1e+06]  "Beam Falloff"
+scene.halcyon.spot_cone_reach  Float  64  [-1e+06..1e+06]  "Beam Reach"
+scene.halcyon.beam_lamp_shafts  Bool  False  "Shafts From Beam Lamps"
+scene.halcyon.volume_steps  Int  48  [4..256]  "Volume Steps"
+scene.halcyon.volume_shadows  Bool  True  "Volume Shadows"
+scene.halcyon.render_device  Enum  'CPU'  {CPU|GPU}  "Device"
+scene.halcyon.gpu_post  Bool  True  "GPU Post Processing"
+scene.halcyon.gpu_shading  Bool  True  "GPU Shading"
+scene.halcyon.gpu_raster  Bool  True  "GPU Rasteriser"
+scene.halcyon.gpu_hold_context  Bool  False  "Hold GPU Context (freezes UI)"
+scene.halcyon.layer_gpu_min_frac  Float  0.02  [-1e+06..1e+06]  "Layer Gpu Min Frac"
+scene.halcyon.gpu_scissor  Bool  True  "Scissor Layer Passes"
+scene.halcyon.viewport_gpu  Bool  True  "Viewport GPU"
+scene.halcyon.use_processes  Bool  False  "Use Worker Processes"
+scene.halcyon.process_count  Int  0  [0..64]  "Processes"
+scene.halcyon.displacement_scale  Float  1  [0..8]  "Displacement"
+scene.halcyon.lens_distortion  Float  0  [-1..1]  "Lens Distortion"
+scene.halcyon.chromatic_aberration  Float  0  [0..8]  "Chromatic Aberration"
+scene.halcyon.lens_vignette_edges  Bool  True  "Lens Vignette Edges"
+scene.halcyon.shaft_threshold  Float  0.85  [0..4]  "Shaft Threshold"
+scene.halcyon.shaft_length  Float  0.6  [0..1]  "Shaft Length"
+scene.halcyon.shaft_decay  Float  0.92  [0.5..1]  "Shaft Decay"
+scene.halcyon.shaft_samples  Int  24  [2..128]  "Shaft Samples"
+scene.halcyon.dof  Bool  False  "Dof"
+scene.halcyon.dof_focus  Float  8  [0.01..10000]  "Dof Focus"
+scene.halcyon.dof_amount  Float  1  [0..8]  "Dof Amount"
+scene.halcyon.dof_layers  Int  5  [2..16]  "Dof Layers"
+scene.halcyon.dof_max_radius  Float  24  [1..128]  "Dof Max Radius"
+scene.halcyon.dof_method  Enum  'POST'  {POST|LENS_ACCUMULATE}  "DOF Method"
+scene.halcyon.dof_lens_pattern  Enum  'HALTON_DISC'  {HALTON_DISC|MAX_SPIRAL}  "Lens Pattern"
+scene.halcyon.dof_lens_samples  Int  23  [2..64]  "Lens Passes"
+scene.halcyon.palette_lock  Bool  True  "Lock Palette"
+scene.halcyon.film_transparent  Bool  False  "Transparent Film"
+scene.halcyon.res_preset  Enum  'CUSTOM'  {CUSTOM|NTSC_SQ|PAL_SQ|NTSC_D1|PAL_D1|NTSC_D1_WIDE|PAL_D1_WIDE|NTSC_TOASTER|HDTV_720|HDTV_1080|HERCULES|EGA|QVGA|VGA|SVGA|XGA|XGA_PLUS|HD_1366|HD_900|SXGA|SXGA_PLUS|UXGA|WXGA|WSXGA_PLUS|WUXGA|WQXGA|QXGA|QSXGA|SUN_WS|NEXT_MEGAPIXEL|PC98|MAC_13|MAC_16|MAC_PORTRAIT|MAC_TWO_PAGE|CGA|VGA_13H|QUAKE|MAC_CLASSIC|ATARI_ST|AMIGA_NTSC|AMIGA_PAL|AMIGA_HIRES|AMIGA_LACE|ZX_SPECTRUM|C64|MSX|APPLE_II|ATARI_8BIT|BBC_MICRO|CPC|VIC20|ATARI_ST_MED|ATARI_ST_HI|X68000|PC88|NES|SNES|SUPERFX_192|SUPERFX_160|SUPERFX_128|GENESIS|NEOGEO|CPS2|TG16|SATURN|PSX|PSX_HI|N64|N64_HI|CD_3DO|DREAMCAST|GAMECUBE|PS2|XBOX|GAMEBOY|GBA|NDS|PSP|VIRTUAL_BOY|GAMEGEAR|LYNX|WONDERSWAN|QCIF|CIF|VCD_NTSC|VCD_PAL|SVCD_NTSC|SVCD_PAL|DV_NTSC|DV_PAL|DVD_NTSC|DVD_PAL|HDV_1080|DVCPRO_HD|QUICKTIME_160|QUICKTAKE|MAVICA|DC120|PHOTOCD_BASE|PHOTOCD_4BASE|PHOTOCD_16BASE|TEXTURE_128|TEXTURE_256|TEXTURE_512|TEXTURE_1024|TEXTURE_2048|TEXTURE_4096|QTVR_CLASSIC|PANO_2K|PANO_4K|PANO_8K|ENV_1K|ENV_2K|ENV_4K|ENV_8K|FILM_FULL_2K|FILM_FULL_4K|FILM_ACADEMY_2K|FILM_SCOPE_2K|FILM_SUPER16_2K|QHD_1440|UHD_4K|UHD_5K|UHD_8K|DCI_2K|DCI_4K|CINEMA_FLAT|CINEMA_SCOPE|FHD_ULTRAWIDE|QHD_ULTRAWIDE|VERTICAL_FHD|VERTICAL_4K|SQUARE_1K|SQUARE_2K|SOCIAL_SQUARE|SOCIAL_STORY|SOCIAL_PORTRAIT|DQHD|UWQHD_5K2K|A4_150|A4_300|A3_300|US_LETTER_300}  "Res Preset"
+scene.halcyon.resolution_x  Int  320  [1..16384]  "Resolution X"
+scene.halcyon.resolution_y  Int  240  [1..16384]  "Resolution Y"
+scene.halcyon.pixel_aspect_x  Float  1  [0.01..100]  "Pixel Aspect X"
+scene.halcyon.pixel_aspect_y  Float  1  [0.01..100]  "Pixel Aspect Y"
+scene.halcyon.viewport_camera_frame  Bool  False  "Camera Frame Only"
+scene.halcyon.aa_mode  Enum  'SUPERSAMPLE'  {NONE|SUPERSAMPLE|EDGE|ADAPTIVE|ACCUMULATE}  "Anti-Aliasing"
+scene.halcyon.aa_samples  Int  1  [1..64]  "Samples"
+scene.halcyon.aa_filter  Enum  'BOX'  {BOX|TRIANGLE|GAUSS|CATROM|MITCHELL}  "Filter"
+scene.halcyon.aa_filter_width  Float  1  [0.1..4]  "Filter Width"
+scene.halcyon.aa_sample_pattern  Enum  'GRID'  {GRID|JITTER}  "Sample Pattern"
+scene.halcyon.aa_clamp_samples  Bool  False  "Limit Dynamic Range"
+scene.halcyon.aa_gamma_blend  Bool  False  "Gamma-2 Sample Blend"
+scene.halcyon.aa_edge_threshold  Float  0.1  [0..100]  "Edge Depth Threshold"
+scene.halcyon.n64_coverage_aa  Bool  False  "N64 Coverage AA"
+scene.halcyon.n64_divot  Bool  True  "N64 Divot Filter"
+scene.halcyon.motion_blur  Bool  False  "Motion Blur"
+scene.halcyon.motion_shutter  Float  0.5  [0..4]  "Shutter (frames)"
+scene.halcyon.motion_steps  Int  5  [2..64]  "Blur Steps"
+scene.halcyon.motion_blur_mode  Enum  'MEAN'  {MEAN|MAX_SLICES|LW_FIELD}  "Blur Mode"
+scene.halcyon.motion_samples  Int  10  [1..32]  "Samples (Max)"
+scene.halcyon.motion_dither  Float  0  [0..1]  "Pass Dither"
+scene.halcyon.motion_dither_tile  Int  32  [8..64]  "Dither Tile (px)"
+scene.halcyon.stereo_mode  Enum  'NONE'  {NONE|ANAGLYPH|SBS|CROSS}  "Stereo"
+scene.halcyon.stereo_eye_distance  Float  0.065  [0.001..2]  "Eye Distance"
+scene.halcyon.stereo_convergence  Float  8  [0.05..500]  "Convergence"
+scene.halcyon.stereo_parallax_layers  Bool  False  "Parallax Layers (Virtual Boy)"
+scene.halcyon.stereo_parallax_max  Int  16  [1..64]  "Parallax Cap (px)"
+scene.halcyon.camera_yshear  Bool  False  "Y-Shear Pitch"
+scene.halcyon.pano_parts  Int  1  [1..16]  "Pano Parts (2.4)"
+scene.halcyon.backface_cull  Bool  False  "Backface Cull"
+scene.halcyon.two_sided_lighting  Bool  True  "Two Sided Lighting"
+scene.halcyon.subpixel_precision  Enum  'FLOAT'  {FLOAT|FIXED_4|FIXED_1|INTEGER}  "Subpixel Precision"
+scene.halcyon.pixel_center  Enum  'HALF'  {HALF|INTEGER_D3D}  "Pixel Centre"
+scene.halcyon.vertex_snap  Bool  False  "Vertex Snapping"
+scene.halcyon.vertex_snap_grid  Float  1  [0.05..16]  "Snap Grid (px)"
+scene.halcyon.vertex_quantize  Enum  'NONE'  {NONE|PS1|N64}  "Vertex Format"
+scene.halcyon.vertex_units  Float  64  [1..4096]  "Vertex Units"
+scene.halcyon.depth_precision  Int  24  [4..32]  "Z-Buffer Bits"
+scene.halcyon.depth_encoding  Enum  'LINEAR'  {LINEAR|N64_FLOAT18|GC_14E2|GC_13E3|GC_12E4|W_FIXED|VOODOO_W16}  "Z-Buffer Encoding"
+scene.halcyon.depth_sort  Enum  'ZBUFFER'  {ZBUFFER|PAINTERS}  "Depth Method"
+scene.halcyon.painters_key  Enum  'CENTROID'  {CENTROID|NEAREST|FARTHEST|ORDERING_TABLE}  "Painters Key"
+scene.halcyon.ot_length  Int  4096  [16..65536]  "Table Entries"
+scene.halcyon.ot_far  Float  40  [0.1..100000]  "Table Far Distance"
+scene.halcyon.clip_near_epsilon  Float  1e-05  [1e-06..1]  "Clip Near Epsilon"
+scene.halcyon.near_clip_mode  Enum  'CLIP'  {CLIP|REJECT}  "Near Plane"
+scene.halcyon.default_model  Enum  'PHONG'  {LAMBERT|GOURAUD|FLAT|PHONG|BLINN_PHONG|BLINN|COOK_TORRANCE|OREN_NAYAR|MINNAERT|WARD|ANISOTROPIC|METAL|STRAUSS|MULTI_LAYER|TOON|TRANSLUCENT|CONSTANT|WIREFRAME|BI_COOKTORR|BI_PHONG|BI_BLINN|ANIME|CARTOON|OREN_NAYAR_BLINN|MAX_PHONG|MAX_BLINN|MAX_METAL|MAX_ANISOTROPIC|MAX_MULTI_LAYER|MAX_OREN_NAYAR_BLINN|MAX_STRAUSS|MAX_TRANSLUCENT|GX_LIGHT|SEGA_MODEL2|SEGA_MODEL3|DS_FIXED|FLAT_GL_LAST|FLAT_D3D_FIRST|PS1_MODULATE|PS2_HIGHLIGHT|SATURN_ADD|N64_COMBINE|S22_MODULATE|D3D_SEPARATE_SPEC|PCX_INTENSITY|DS_TOON|DS_HIGHLIGHT|MEGA_DRIVE_SH|SUPERFX_PLOT|RENDERWARE_PS2|RENDERWARE_GC|RENDERWARE_PC|DS_DECAL|DECAL_ALPHA|ADD8_COMBINE|N64_SHADE|N64_BLENDRGBA|JAGUAR_CRY|THREEDO_PIXC}  "Default Shader"
+scene.halcyon.force_model  Enum  'NONE'  {NONE|LAMBERT|GOURAUD|FLAT|PHONG|BLINN_PHONG|BLINN|COOK_TORRANCE|OREN_NAYAR|MINNAERT|WARD|ANISOTROPIC|METAL|STRAUSS|MULTI_LAYER|TOON|TRANSLUCENT|CONSTANT|WIREFRAME|BI_COOKTORR|BI_PHONG|BI_BLINN|ANIME|CARTOON|OREN_NAYAR_BLINN|MAX_PHONG|MAX_BLINN|MAX_METAL|MAX_ANISOTROPIC|MAX_MULTI_LAYER|MAX_OREN_NAYAR_BLINN|MAX_STRAUSS|MAX_TRANSLUCENT|GX_LIGHT|SEGA_MODEL2|SEGA_MODEL3|DS_FIXED|FLAT_GL_LAST|FLAT_D3D_FIRST|PS1_MODULATE|PS2_HIGHLIGHT|SATURN_ADD|N64_COMBINE|S22_MODULATE|D3D_SEPARATE_SPEC|PCX_INTENSITY|DS_TOON|DS_HIGHLIGHT|MEGA_DRIVE_SH|SUPERFX_PLOT|RENDERWARE_PS2|RENDERWARE_GC|RENDERWARE_PC|DS_DECAL|DECAL_ALPHA|ADD8_COMBINE|N64_SHADE|N64_BLENDRGBA|JAGUAR_CRY|THREEDO_PIXC}  "Override Shader"
+scene.halcyon.shading_rate  Enum  'PIXEL'  {PIXEL|VERTEX|FACE}  "Shading Rate"
+scene.halcyon.normal_source  Enum  'AUTO'  {AUTO|SMOOTH|FACE}  "Normal Source"
+scene.halcyon.shading_rate_area  Float  0  [0..64]  "Shading Rate Area (REYES)"
+scene.halcyon.specular_in_gamma  Bool  True  "Specular in Gamma Space"
+scene.halcyon.specular_viewer  Enum  'PIXEL'  {PIXEL|AXIS}  "Specular Viewer"
+scene.halcyon.clamp_specular  Bool  True  "Clamp Specular"
+scene.halcyon.light_clamp  Float  0  [0..1000]  "Light Clamp"
+scene.halcyon.crand_per_frame  Bool  False  "Crand Flickers per Frame"
+scene.halcyon.ambient_occlusion  Bool  False  "Ambient Occlusion"
+scene.halcyon.sss  Bool  True  "Sss"
+scene.halcyon.auto_fix_appended_lamps  Bool  True  "Auto Fix Appended Lamps"
+scene.halcyon.ao_distance  Float  1  [0.001..1000]  "Ao Distance"
+scene.halcyon.ao_samples  Int  8  [1..256]  "Ao Samples"
+scene.halcyon.ao_intensity  Float  1  [0..1]  "Ao Intensity"
+scene.halcyon.radiosity  Bool  False  "Radiosity"
+scene.halcyon.radiosity_samples  Int  8  [1..64]  "Gather Samples"
+scene.halcyon.radiosity_distance  Float  3  [0.01..1000]  "Gather Distance"
+scene.halcyon.radiosity_intensity  Float  1  [0..4]  "Bleed Intensity"
+scene.halcyon.radiosity_spacing  Int  2  [1..8]  "Gather Spacing"
+scene.halcyon.global_ambient  FloatVector  (0.05, 0.05, 0.06)  [0..1]  "Global Ambient"
+scene.halcyon.global_ambient_level  Float  1  [0..10]  "Global Ambient Level"
+scene.halcyon.light_falloff_default  Enum  'INVERSE_SQUARE'  {NONE|INVERSE|INVERSE_SQUARE|CUSTOM|BI_LINEAR|BI_SQUARE|BI_SLIDERS|GL_3TERM|POV_FADE_LINEAR|POV_FADE_SQUARE|GX_GENTLE|GX_MEDIUM|GX_STEEP|NOMINAL_INVERSE|NOMINAL_INV_SQUARE}  "Light Falloff Default"
+scene.halcyon.max_lights  Int  8  [0..64]  "Light Limit"
+scene.halcyon.light_limit_mode  Enum  'BRIGHTEST'  {BRIGHTEST|NEAREST|FIRST}  "Light Limit Mode"
+scene.halcyon.shadows  Bool  True  "Shadows"
+scene.halcyon.shadow_default  Enum  'MAP'  {NONE|MAP|RAY|PER_LIGHT|PLANAR}  "Shadow Method"
+scene.halcyon.shadow_map_size  Int  512  [32..4096]  "Shadow Map Size"
+scene.halcyon.shadow_bias  Float  0.02  [0..10]  "Shadow Bias"
+scene.halcyon.shadow_map_depth  Enum  'CLASSIC'  {CLASSIC|MIDPOINT}  "Map Depth"
+scene.halcyon.shadow_softness  Float  1  [0..32]  "Shadow Softness"
+scene.halcyon.shadow_samples  Int  4  [1..64]  "Shadow Samples"
+scene.halcyon.planar_plane_z  Float  0  [-10000..10000]  "Floor Plane Z"
+scene.halcyon.modvol_scale  Int  128  [0..255]  "DC Shadow Scale"
+scene.halcyon.raytrace  Bool  False  "Raytrace"
+scene.halcyon.ray_depth  Int  2  [0..16]  "Ray Depth"
+scene.halcyon.ray_reflection  Bool  True  "Ray Reflection"
+scene.halcyon.ray_refraction  Bool  True  "Ray Refraction"
+scene.halcyon.ray_shadows  Bool  True  "Ray Shadows"
+scene.halcyon.ray_bias  Float  0.001  [0..1]  "Ray Bias"
+scene.halcyon.reflection_blur  Float  0  [0..45]  "Reflection Blur"
+scene.halcyon.reflection_blur_samples  Int  1  [1..64]  "Blur Samples"
+scene.halcyon.env_reflection  Bool  True  "Env Reflection"
+scene.halcyon.tex_filter  Enum  'NEAREST'  {NEAREST|BILINEAR|TRILINEAR|N64_3POINT|POV_NORMDIST|SUMMED_AREA}  "Texture Filter"
+scene.halcyon.tex_mipmap  Bool  False  "Tex Mipmap"
+scene.halcyon.tex_mip_bias  Float  0  [-4..4]  "Tex Mip Bias"
+scene.halcyon.tex_aniso  Int  1  [1..16]  "Tex Aniso"
+scene.halcyon.tex_max_size  Int  0  [0..4096]  "Texture Size Limit"
+scene.halcyon.tex_quantize  Int  0  [0..256]  "Texture Colours"
+scene.halcyon.tex_perspective  Bool  True  "Perspective Correction"
+scene.halcyon.tex_affine_subdiv  Int  0  [0..64]  "Tex Affine Subdiv"
+scene.halcyon.tex_wrap_default  Enum  'REPEAT'  {REPEAT|EXTEND|CLIP|MIRROR}  "Tex Wrap Default"
+scene.halcyon.tex_format  Enum  'NONE'  {NONE|RGB565|ARGB1555|ARGB4444|RGB332|RGB5550|I8|A8|AI44|AI88|I4|I4_MODEL2|A3I5|A5I3|YIQ422|AYIQ8422}  "Texel Format"
+scene.halcyon.tex_tmem_format  Enum  'OFF'  {OFF|RGBA16|RGBA32|CI8|CI4|IA16|IA8|IA4|I8|I4}  "TMEM Budget (N64)"
+scene.halcyon.tex_compress  Enum  'NONE'  {NONE|DXT1|DXT1_NV2A|CMPR_GC|VQ_DC}  "Block Compression"
+scene.halcyon.tex_frac_bits  Enum  'FLOAT'  {FLOAT|BITS_4|BITS_8}  "Bilinear Fraction Bits"
+scene.halcyon.tex_clamp_mode  Enum  'EDGE'  {EDGE|GL_CLAMP}  "Extend Clamp Mode"
+scene.halcyon.tex_colorkey  Bool  False  "Chroma Key (after filter)"
+scene.halcyon.tex_colorkey_range  Int  0  [0..255]  "Chroma Key Range"
+scene.halcyon.tex_mip_select  Enum  'FILTER'  {FILTER|BLEND|NEAREST_LEVEL|DITHER_VOODOO}  "Mip Level Select"
+scene.halcyon.tex_lod_source  Enum  'DERIVATIVE'  {DERIVATIVE|GS_Q|TRIANGLE}  "Mip LOD Source"
+scene.halcyon.tex_lod_k  Float  0  [-64..63.9375]  "GS LOD K"
+scene.halcyon.tex_lod_l  Int  0  [0..3]  "GS LOD L"
+scene.halcyon.tex_lod_sharpen  Bool  False  "Sharpen (N64)"
+scene.halcyon.generated_space  Enum  'OBJECT'  {OBJECT|WORLD}  "Generated Space"
+scene.halcyon.transparency  Enum  'SORTED'  {NONE|STIPPLE|SORTED|ABUFFER}  "Transparency"
+scene.halcyon.stipple_pattern  Enum  'BAYER4'  {BAYER2|BAYER4|BAYER8|BAYER16|HALFTONE|COLUMNS|N64_NOISE}  "Stipple Pattern"
+scene.halcyon.alpha_bits  Int  8  [1..8]  "Alpha Bits"
+scene.halcyon.alpha_threshold  Float  0  [0..1]  "Alpha Threshold"
+scene.halcyon.blend_equation  Enum  'ALPHA'  {ALPHA|PS1_AVG|PS1_ADD|PS1_SUB|PS1_QUARTER|SATURN_HALF|SATURN_SHADOW|THREEDO_SUB|THREEDO_XOR|SNES_ADD|SNES_SUB|SNES_ADD_HALF|SNES_SUB_HALF|GBA|DS|FUZZ|THIN_WALL|IMAGINE_FOG}  "Blend Equation"
+scene.halcyon.translucent_order  Enum  'DEPTH'  {DEPTH|Y_SORT|SUBMISSION}  "Composite Order"
+scene.halcyon.translucent_depth_write  Bool  False  "Translucent Depth Write"
+scene.halcyon.framebuffer  Enum  'NONE'  {NONE|PS2_CT16|GC_RGBA6|VOODOO_565_4X4|VOODOO_565_2X2}  "Framebuffer Format"
+scene.halcyon.fb_dither  Bool  True  "Buffer Dither"
+scene.halcyon.fb_dither_subtract  Bool  True  "Dither Subtraction"
+scene.halcyon.fog  Bool  False  "Fog"
+scene.halcyon.fog_mode  Enum  'LINEAR'  {LINEAR|EXP|EXP2|TABLE16|GTE_1Z|GROUND}  "Fog Mode"
+scene.halcyon.fog_table  Enum  'NONE'  {NONE|VOODOO64|PVR128|DS32}  "Hardware Fog Table"
+scene.halcyon.fog_depth  Enum  'W'  {W|Z}  "Fog Depth"
+scene.halcyon.fog_color  FloatVector  (0.5, 0.55, 0.65)  [0..1]  "Fog Color"
+scene.halcyon.fog_start  Float  5  [0..100000]  "Fog Start"
+scene.halcyon.fog_end  Float  40  [0..100000]  "Fog End"
+scene.halcyon.fog_density  Float  0.05  [0..10]  "Fog Density"
+scene.halcyon.fog_vertex  Bool  False  "Fog Vertex"
+scene.halcyon.fog_dither  Bool  False  "Fog Dither (Voodoo2)"
+scene.halcyon.fog_face  Bool  False  "Per-Polygon Fog (Namco System 21)"
+scene.halcyon.fog_range_adjust  Bool  False  "Fog Range Adjust (GameCube)"
+scene.halcyon.fog_ambient  Float  1  [0..4]  "Fog Ambient (Model 3)"
+scene.halcyon.fog_bank1_start  Float  0  [0..100000]  "Bank 1 Start"
+scene.halcyon.fog_bank1_end  Float  0  [0..100000]  "Bank 1 End"
+scene.halcyon.fog_color_source  Enum  'FIXED'  {FIXED|BACKDROP}  "Fog Target"
+scene.halcyon.fog_ground_offset  Float  0  [-100000..100000]  "Fog Ground Offset"
+scene.halcyon.fog_ground_alt  Float  1  [0.001..100000]  "Fog Ground Altitude"
+scene.halcyon.fog_turbulence  Float  0  [0..10]  "Fog Turbulence"
+scene.halcyon.fog_turb_depth  Float  0.5  [0..1]  "Fog Turbulence Depth"
+scene.halcyon.fog_bands  Int  0  [0..16]  "Fog Bands"
+scene.halcyon.fog_spot  Float  0  [0..4]  "Spotlight Fog (Model 3)"
+scene.halcyon.fog_height  Bool  False  "Height Fog"
+scene.halcyon.fog_height_top  Float  2  [-100000..100000]  "Fog Top"
+scene.halcyon.fog_height_falloff  Float  0.5  [0..100]  "Height Falloff"
+scene.halcyon.glow  Bool  False  "Glow"
+scene.halcyon.glow_threshold  Float  0.85  [0..4]  "Glow Threshold"
+scene.halcyon.glow_radius  Float  12  [1..128]  "Glow Radius"
+scene.halcyon.glow_intensity  Float  0.6  [0..4]  "Glow Intensity"
+scene.halcyon.glow_quality  Enum  'GAUSS'  {BOX|GAUSS}  "Glow Quality"
+scene.halcyon.star_filter  Bool  False  "Star Filter"
+scene.halcyon.star_points  Int  4  [2..12]  "Star Points"
+scene.halcyon.star_length  Float  30  [1..256]  "Star Length"
+scene.halcyon.star_rotation  Float  0  [0..6.2832]  "Star Rotation"
+scene.halcyon.star_intensity  Float  0.5  [0..4]  "Star Intensity"
+scene.halcyon.lens_flare  Bool  False  "Lens Flare"
+scene.halcyon.flare_intensity  Float  0.5  [0..4]  "Flare Intensity"
+scene.halcyon.flare_ghosts  Int  5  [1..12]  "Flare Ghosts"
+scene.halcyon.flare_streak  Float  0.4  [0..2]  "Flare Streak"
+scene.halcyon.color_depth  Enum  '24'  {32|24|16|15|12|8|4|1|HAM8|HAM6|CRY16|YJK}  "Colour Depth"
+scene.halcyon.palette_mode  Enum  'ADAPTIVE'  {ADAPTIVE|VGA256|MAC256|WEB216|FIXED_666|WIN20|EGA16|CGA4|GRAY|CUSTOM|EHB|SUPERFX16}  "Palette"
+scene.halcyon.palette_size  Int  256  [2..256]  "Palette Size"
+scene.halcyon.palette_method  Enum  'MEDIAN_CUT'  {MEDIAN_CUT|OCTREE|POPULARITY|KMEANS}  "Quantiser"
+scene.halcyon.palette_bits  Enum  'NONE'  {NONE|BITS_1|BITS_2|CPC_27|BITS_3|BITS_4|BITS_5|BITS_6}  "Register Depth"
+scene.halcyon.attribute_cells  Enum  'NONE'  {NONE|ZX_SPECTRUM|MSX1|C64_HIRES|C64_MULTI}  "Attribute Cells"
+scene.halcyon.scanline_palette  Enum  'NONE'  {NONE|SPECTRUM_512|DYNAMIC_HIRES|SHAM}  "Scanline Palette"
+scene.halcyon.dither  Enum  'NONE'  {NONE|BAYER2|BAYER4|BAYER8|BAYER16|HALFTONE|FLOYD|JJN|STUCKI|ATKINSON|BURKES|SIERRA|SIERRA_LITE|NOISE}  "Dither"
+scene.halcyon.dither_strength  Float  1  [0..2]  "Dither Strength"
+scene.halcyon.dither_serpentine  Bool  True  "Dither Serpentine"
+scene.halcyon.exposure  Float  1  [0..64]  "Exposure"
+scene.halcyon.gamma  Float  1  [0.1..5]  "Gamma"
+scene.halcyon.contrast  Float  0  [-1..4]  "Contrast"
+scene.halcyon.saturation  Float  1  [0..4]  "Saturation"
+scene.halcyon.brightness  Float  0  [-1..1]  "Brightness"
+scene.halcyon.color_management  Enum  'NONE'  {NONE|SRGB|FILMIC|REINHARD}  "View Transform"
+scene.halcyon.input_gamma_naive  Bool  True  "Input Gamma Naive"
+scene.halcyon.super_black  Bool  False  "Super Black"
+scene.halcyon.super_black_threshold  Int  15  [0..255]  "Super Black Threshold"
+scene.halcyon.video_color_check  Enum  'NONE'  {NONE|FLAG_BLACK|SCALE_LUMA|SCALE_SAT}  "Video Color Check"
+scene.halcyon.video_system  Enum  'NTSC'  {NTSC|PAL}  "Video System"
+scene.halcyon.video_ire_limit  Enum  'IRE_120'  {IRE_120|IRE_110}  "IRE Limit"
+scene.halcyon.crt  Bool  False  "CRT Simulation"
+scene.halcyon.crt_scanlines  Float  0  [0..1]  "Crt Scanlines"
+scene.halcyon.crt_mask  Enum  'NONE'  {NONE|APERTURE|SLOT|SHADOW}  "Crt Mask"
+scene.halcyon.crt_mask_strength  Float  0.4  [0..1]  "Crt Mask Strength"
+scene.halcyon.crt_bloom  Float  0  [0..2]  "Crt Bloom"
+scene.halcyon.crt_curvature  Float  0  [0..2]  "Crt Curvature"
+scene.halcyon.crt_vignette  Float  0  [0..2]  "Crt Vignette"
+scene.halcyon.composite  Bool  False  "Composite Video"
+scene.halcyon.composite_bleed  Float  0.5  [0..2]  "Composite Bleed"
+scene.halcyon.composite_ringing  Float  0.3  [0..2]  "Composite Ringing"
+scene.halcyon.composite_dot_crawl  Float  0  [0..2]  "Composite Dot Crawl"
+scene.halcyon.interlace  Enum  'NONE'  {NONE|FIELDS|BLEND}  "Interlace"
+scene.halcyon.jpeg_artifacts  Bool  False  "JPEG Artefacts"
+scene.halcyon.jpeg_quality  Int  60  [1..100]  "Jpeg Quality"
+scene.halcyon.jpeg_passes  Int  1  [1..8]  "Jpeg Passes"
+scene.halcyon.block_size  Int  8  [4..16]  "Block Size"
+scene.halcyon.vi_dither_filter  Bool  False  "VI De-dither (N64)"
+scene.halcyon.vi_gamma  Enum  'NONE'  {NONE|GAMMA|GAMMA_DITHER|DITHER_ONLY}  "VI Gamma (N64)"
+scene.halcyon.copy_filter  Enum  'NONE'  {NONE|DEFLICKER|DEFLICKER_AA}  "Copy Filter (GameCube)"
+scene.halcyon.crtc_blend  Enum  'NONE'  {NONE|PREVIOUS_FRAME|BG_COLOR}  "CRTC Blend (PS2)"
+scene.halcyon.crtc_alpha  Int  128  [0..255]  "CRTC Alpha"
+scene.halcyon.crtc_bg_color  FloatVector  (0, 0, 0)  [0..1]  "CRTC Background"
+scene.halcyon.video_filter  Enum  'NONE'  {NONE|VOODOO1|VOODOO2}  "Scan-out Filter (3dfx)"
+scene.halcyon.video_filter_threshold  Int  64  [0..255]  "Filter Threshold"
+scene.halcyon.chroma_format  Enum  'NONE'  {NONE|Y422|Y411|Y420_MPEG1|Y420_MPEG2|Y420_DVPAL|XFB_422}  "Chroma Sampling"
+scene.halcyon.chroma_upsample  Enum  'HOLD'  {HOLD|LINEAR}  "Chroma Upsample"
+scene.halcyon.signal  Enum  'RGB'  {RGB|SVIDEO|SVIDEO_PAL|RF}  "Cable"
+scene.halcyon.rf_bandwidth  Float  3.2  [2..4.2]  "RF Bandwidth (MHz)"
+scene.halcyon.rf_beat  Float  0  [0..2]  "RF 920 kHz Beat"
+scene.halcyon.rf_snow  Float  0  [0..0.5]  "RF Snow"
+scene.halcyon.rf_ghost  Float  0  [0..1]  "RF Ghost"
+scene.halcyon.rf_ghost_delay  Float  1  [0.1..5]  "Ghost Delay (us)"
+scene.halcyon.pal_decoder  Enum  'NONE'  {NONE|DELAY_LINE|SIMPLE}  "PAL Decoder"
+scene.halcyon.pal_phase_error  Float  0  [0..45]  "PAL Phase Error"
+scene.halcyon.pal_crawl  Float  0  [0..2]  "PAL Crawl"
+scene.halcyon.tape  Enum  'NONE'  {NONE|VHS|SVHS|BETAMAX|UMATIC|VIDEO8|HI8|BETACAM|BETACAM_SP|TYPE_C}  "Tape Format"
+scene.halcyon.tape_generations  Int  1  [1..8]  "Generations"
+scene.halcyon.tape_noise  Float  0.02  [0..0.5]  "Tape Noise"
+scene.halcyon.tape_head_switch  Bool  True  "Head Switch"
+scene.halcyon.tape_dropouts  Float  0  [0..50]  "Dropouts / Frame"
+scene.halcyon.mpeg1  Bool  False  "MPEG-1 (Video CD)"
+scene.halcyon.mpeg1_qscale  Int  8  [1..31]  "MPEG-1 Scale"
+scene.halcyon.mpeg1_gop  Int  15  [0..30]  "MPEG-1 GOP"
+scene.halcyon.smacker  Bool  False  "Smacker Blocks"
+scene.halcyon.smacker_quality  Float  0.5  [0..1]  "Smacker Quality"
+scene.halcyon.matte_glow  Bool  False  "Matte Glow (Tron)"
+scene.halcyon.matte_glow_radius  Float  8  [1..64]  "Matte Radius"
+scene.halcyon.matte_glow_passes  Int  3  [1..5]  "Matte Passes"
+scene.halcyon.matte_glow_exposure  Float  1  [0..4]  "Matte Exposure"
+scene.halcyon.output_scale  Enum  'NONE'  {NONE|2X|3X|4X|THREEDO_2X|GBA_MODE5}  "Pixel Scale"
+scene.halcyon.pixel_grid  Bool  False  "Pixel Grid"
+scene.halcyon.threads  Int  1  [0..64]  "Threads"
+scene.halcyon.preview_scale  Int  4  [1..16]  "Preview Scale"
+scene.halcyon.orbit_scale  Int  0  [0..16]  "Orbit Pixel Size"
+scene.halcyon.progressive  Bool  True  "Progressive"
+scene.halcyon.material_override  Enum  'NONE'  {NONE|CLAY}  "Material Override"
+scene.halcyon.override_color  FloatVector  (0.7, 0.7, 0.7)  [0..1]  "Override Colour"
+scene.halcyon.seed  Int  0  [0..1073741824]  "Seed"
+scene.halcyon.render_wire  Bool  False  "Wireframe Overlay"
+scene.halcyon.wire_mode  Enum  'ALL'  {ALL|CREASE|ELITE|BEAM}  "Edges"
+scene.halcyon.wire_angle  Float  25  [0..180]  "Crease Angle"
+scene.halcyon.wire_color  FloatVector  (0, 0, 0)  [0..1]  "Wire Colour"
+scene.halcyon.wire_width  Float  1  [0.1..8]  "Wire Width"
+scene.halcyon.wire_dot_distance  Float  0  [0..100000]  "Dot Distance"
+scene.halcyon.beam_machine  Enum  'AVG'  {DVG|AVG|STARWARS}  "Vector Generator"
+scene.halcyon.beam_sigma  Float  0.7  [0.2..4]  "Beam Spot"
+scene.halcyon.outline  Bool  False  "Cartoon Outlines"
+scene.halcyon.outline_color  FloatVector  (0, 0, 0)  [0..1]  "Ink Colour"
+scene.halcyon.outline_width  Int  1  [1..8]  "Ink Width"
+scene.halcyon.outline_opacity  Float  1  [0..1]  "Ink Opacity"
+scene.halcyon.outline_objects  Bool  True  "Object Edges"
+scene.halcyon.outline_materials  Bool  False  "Material Edges"
+scene.halcyon.outline_depth  Bool  True  "Depth Breaks"
+scene.halcyon.outline_depth_threshold  Float  0.02  [0.0005..1]  "Depth Threshold"
+scene.halcyon.outline_normals  Bool  True  "Creases"
+scene.halcyon.outline_normal_angle  Float  60  [5..179]  "Crease Angle"
+scene.halcyon.outline_over_sky  Bool  True  "Ink Silhouettes"
+scene.halcyon.outline_marked  Bool  False  "Marked Edges"
+scene.halcyon.ink_style  Enum  'CLEAN'  {CLEAN|BRUSH|PENCIL}  "Line Style"
+scene.halcyon.ink_reference_height  Int  0  [0..8640]  "True To Height"
+scene.halcyon.ink_taper  Float  0  [0..1]  "Depth Taper"
+scene.halcyon.ink_interior_scale  Float  1  [0..2]  "Interior Scale"
+scene.halcyon.ink_weight_noise  Float  0  [0..1]  "Weight Noise"
+scene.halcyon.ink_weight_scale  Float  24  [2..400]  "Weight Scale"
+scene.halcyon.ink_shadow_side  Float  0  [0..1]  "Shadow Side"
+scene.halcyon.ink_boil  Float  0  [0..16]  "Boil"
+scene.halcyon.ink_boil_fps  Int  12  [0..60]  "Boil Rate"
+scene.halcyon.ink_boil_scale  Float  18  [2..400]  "Boil Scale"
+scene.halcyon.ink_pencil_strokes  Int  3  [1..6]  "Pencil Strokes"
+scene.halcyon.ink_pencil_spread  Float  1.5  [0..12]  "Pencil Spread"
+scene.halcyon.ink_grain  Float  0  [0..1]  "Grain"
+scene.halcyon.ink_color_mode  Enum  'FIXED'  {FIXED|FILL|GRADIENT}  "Line Colour"
+scene.halcyon.ink_fill_darken  Float  0.45  [0..1]  "Fill Darken"
+scene.halcyon.ink_color2  FloatVector  (0.35, 0.1, 0.45)  [0..1]  "Ink Colour 2"
+scene.halcyon.ink_gradient  Enum  'DEPTH'  {DEPTH|VERTICAL|LIGHT}  "Gradient"
+scene.halcyon.ink_end_taper  Float  0  [0..1]  "End Taper"
+scene.halcyon.ink_end_length  Float  12  [1..200]  "End Length"
+scene.halcyon.ink_roughness  Float  0  [0..1]  "Roughness"
+scene.halcyon.ink_roughness_scale  Float  6  [1..64]  "Roughness Scale"
+scene.halcyon.ink_drift  Float  0  [0..8]  "Drift"
+scene.halcyon.ink_gaps  Float  0  [0..1]  "Gaps"
+scene.halcyon.ink_texture  Enum  'SOLID'  {SOLID|STREAKS|CHARCOAL}  "Line Texture"
+scene.halcyon.ink_texture_amount  Float  0.6  [0..1]  "Texture Amount"
+scene.halcyon.outline_form  Bool  False  "Form Lines"
+scene.halcyon.outline_form_threshold  Float  0.3  [0.02..5]  "Form Threshold"
+scene.halcyon.outline_shadow  Bool  False  "Shadow Lines"
+scene.halcyon.outline_shadow_level  Float  0.1  [-0.5..0.9]  "Shadow Level"
+scene.halcyon.outline_tone  Bool  False  "Tone Lines"
+scene.halcyon.outline_tone_threshold  Float  0.15  [0.02..1]  "Tone Threshold"
+scene.halcyon.ink_isophote  Float  0  [0..1]  "Light Weight"
+scene.halcyon.ink_isophote_range  Float  24  [2..200]  "Light Range"
+scene.halcyon.ink_smooth  Float  0  [0..6]  "Smooth"
+scene.halcyon.ink_pressure  Float  0  [0..1]  "Pressure"
+scene.halcyon.ink_overshoot  Float  0  [0..40]  "Overshoot"
+scene.halcyon.ink_anchor  Enum  'SCREEN'  {SCREEN|SURFACE}  "Anchor"
+scene.halcyon.film_grade  Enum  'NONE'  {NONE|TECHNICOLOR|EASTMAN_70S|TV_80S|VHS|MONO}  "Film Stock"
+scene.halcyon.film_grade_amount  Float  1  [0..1]  "Stock Amount"
+scene.halcyon.film_softness  Float  0  [0..6]  "Softness"
+scene.halcyon.film_weave  Float  0  [0..8]  "Gate Weave"
+scene.halcyon.film_dust  Float  0  [0..1]  "Dust & Hairs"
+scene.halcyon.film_grain  Float  0  [0..1]  "Grain"
+scene.halcyon.film_flicker  Float  0  [0..1]  "Flicker"
+scene.halcyon.film_hold  Int  1  [1..4]  "Shoot On"
+scene.halcyon.film_halftone  Float  0  [0..1]  "Halftone"
+scene.halcyon.film_halftone_pitch  Float  6  [2..40]  "Halftone Pitch"
+scene.halcyon.film_misregister  Float  0  [0..6]  "Paint Misregistration"
+scene.halcyon.film_bleed  Float  0  [0..4]  "Paint Bleed"
+scene.halcyon.film_process  Enum  'NONE'  {NONE|THREE_STRIP|TWO_COLOUR}  "Colour Process"
+scene.halcyon.film_process_amount  Float  1  [0..1]  "Process Amount"
+scene.halcyon.film_exposure  Float  0  [-3..3]  "Exposure"
+scene.halcyon.film_gamma  Float  1.3  [0.8..3]  "Print Gamma"
+scene.halcyon.film_density  Float  2.4  [1..3.5]  "Dye Density"
+scene.halcyon.film_filters  Float  0.3  [-0.3..0.6]  "Filter Sharpness"
+scene.halcyon.film_dye_purity  Float  0.5  [0..1]  "Dye Purity"
+scene.halcyon.film_key  Float  0  [0..1]  "Silver Key"
+scene.halcyon.film_halation  Float  0  [0..1]  "Halation"
+scene.halcyon.film_halation_radius  Float  12  [2..64]  "Halation Radius"
+scene.halcyon.film_register  Float  0  [0..4]  "Register"
+scene.halcyon.film_grain_size  Float  1  [0.3..8]  "Grain Size"
+scene.halcyon.film_grain_clump  Float  0  [0..1]  "Grain Clump"
+scene.halcyon.film_grain_chroma  Float  0.5  [0..1]  "Grain Chroma"
+scene.halcyon.film_dust_size  Float  1.5  [0.3..8]  "Dust Size"
+scene.halcyon.film_dust_negative  Float  0.25  [0..1]  "Negative Dust"
+scene.halcyon.film_dust_cel  Float  0  [0..1]  "Cel Dust"
+scene.halcyon.film_hairs  Float  0  [0..1]  "Hairs"
+scene.halcyon.film_hair_length  Float  90  [10..600]  "Hair Length"
+scene.halcyon.film_hair_width  Float  1.5  [0.5..6]  "Hair Width"
+scene.halcyon.film_hair_hold  Int  12  [1..240]  "Hair Hold"
+scene.halcyon.film_scratches  Float  0  [0..1]  "Scratches"
+scene.halcyon.film_scratch_width  Float  1.2  [0.5..8]  "Scratch Width"
+scene.halcyon.film_scratch_hold  Int  48  [1..2000]  "Scratch Hold"
+scene.halcyon.film_scratch_side  Enum  'EMULSION'  {EMULSION|BASE}  "Scratch Side"
+scene.halcyon.film_reel  Float  0  [0..22]  "Reel Length"
+scene.halcyon.bg_paint  Float  0  [0..1]  "Brush Strokes"
+scene.halcyon.bg_stroke_size  Float  22  [2..200]  "Stroke Size"
+scene.halcyon.bg_stroke_length  Float  3  [1..8]  "Stroke Length"
+scene.halcyon.bg_direction  Enum  'GRADIENT'  {GRADIENT|NORMAL|ANGLE}  "Stroke Direction"
+scene.halcyon.bg_angle  Float  20  [-180..180]  "Stroke Angle"
+scene.halcyon.bg_spread  Float  0.5  [0..1]  "Spread"
+scene.halcyon.bg_bristles  Float  0.6  [0..1]  "Bristles"
+scene.halcyon.bg_variation  Float  0.25  [0..1]  "Variation"
+scene.halcyon.bg_smooth  Float  2  [0..12]  "Base Smoothing"
+scene.halcyon.bg_paper  Float  0  [0..1]  "Board"
+scene.halcyon.setback  Float  0  [0..16]  "Setback"
+scene.halcyon.setback_start  Float  10  [0..10000]  "Setback Start"
+scene.halcyon.setback_range  Float  20  [0.01..10000]  "Setback Range"
+scene.halcyon.setback_sky  Bool  True  "Setback the Sky"
+scene.halcyon.show_stats  Bool  False  "Timing Breakdown"
+scene.halcyon.watermark  String  ''  "Burn-In Text"
+scene.halcyon.pass_depth  Bool  False  "Depth"
+scene.halcyon.pass_normal  Bool  False  "Normal"
+scene.halcyon.pass_position  Bool  False  "Position"
+scene.halcyon.pass_uv  Bool  False  "UV"
+scene.halcyon.pass_object_index  Bool  False  "Object Index"
+scene.halcyon.pass_material_index  Bool  False  "Material Index"
+scene.halcyon.pass_mist  Bool  False  "Mist"
+scene.halcyon.pass_environment  Bool  False  "Environment"
+scene.halcyon.pass_beauty  Bool  False  "Beauty (Linear)"
+scene.halcyon.pass_diffuse  Bool  False  "Diffuse"
+scene.halcyon.pass_specular  Bool  False  "Specular"
+scene.halcyon.pass_ambient  Bool  False  "Ambient"
+scene.halcyon.pass_emission  Bool  False  "Emission"
+scene.halcyon.pass_shadow  Bool  False  "Shadow"
+scene.halcyon.pass_ao  Bool  False  "Ambient Occlusion"
+scene.halcyon.pass_color  Bool  False  "Color"
+scene.halcyon.pass_lights  Bool  False  "Per-Lamp Passes"
+scene.halcyon.debug_pass  Enum  'BEAUTY'  {BEAUTY|DEPTH|NORMAL|UV|MATID|OVERDRAW|WIREFRAME}  "Render Pass"
+scene.halcyon.preset  Enum  'DEFAULT'  {DEFAULT|MAX_R2|STUDIO_R4|MAX_2012|ALIAS_POWER|MAYA_4|AUTOSHADE|BLENDER_241|BLENDER_INTERNAL|BRYCE_2|BRYCE_STILL|CINEMA4D_4|ELECTRIC_IMAGE|ANIMATION_MASTER|IMAGINE_3|LIGHTWAVE_56|LIGHTSCAPE|POVRAY_2|POVRAY_31|RAY_DREAM_5|REAL3D|RENDERMAN|SOFTIMAGE_3D|INFINID_4|STRATA_PRO|TURBO_SILVER|VISTAPRO|VUE_DESPRIT|WAVEFRONT|TRUESPACE_2|AMIGA_AGA|AMIGA_EHB|AMIGA_OCS|APPLE_IIGS|ATARI_ST|SPECTRUM_512|CGA|C64|DOOM|EGA|ELITE_BBC|HERCULES|MSX1|MSX2|MSX2_PLUS|MAC_1BIT|MAC_8BIT|PC98|NEXTSTEP|QUAKE_SW|SGI_INDY|SVGA_HICOLOR|X68000|VGA_13H|WIN31|WIN95|ZX_SPECTRUM|THREEDO|VOODOO|VOODOO2|JAGUAR|D3D_RETAIL_1997|GTA_PS2|GAME_BOY|GBA_MODE5|GAME_GEAR|XBOX|NEO_GEO|N64|NDS|GAMECUBE|WII|PSX|PS2|PSX_HIRES|POWERVR_PCX2|RENDERWARE_GC|RENDERWARE_PS2|RENDERWARE_XBOX|SEGA_32X|DREAMCAST|MEGA_DRIVE|SATURN|PSP|SUPERFX|SNES|VIRTUAL_BOY|PAL_TV|RF_MODULATOR|SVIDEO|SGI_BROADCAST|VHS|VIDEO_CD|TOASTER|CD_ROM_FMV|WEB_JPEG|WEB_PNG8|SMACKER_FMV|WEB_GIF|CEL_FLAT_10S|CEL_SILENT_20S|CEL_MONO_30S|CEL_CINECOLOR_40S|CEL_TECHNICOLOR_40S|CEL_FLEISCHER_41|CEL_TV_70S|CEL_OVA_80S|CEL_VHS_80S|CEL_ANIME_MOVIE_80S|CEL_DIGITAL_00S|CEL_TWO_STRIP_30S|CEL_ANIME_MODERN|COMIC_PRINT|TRON_1982|ATARI_VECTOR|NAMCO_S21|NAMCO_S22|MODEL1|SEGA_MODEL2|SEGA_MODEL3|NAOMI}  "Preset"
+scene.halcyon.convert_detection  Enum  'AUTO'  {AUTO|SET}  "Shader Detection"
+scene.halcyon.convert_model  Enum  'PHONG'  {LAMBERT|GOURAUD|FLAT|PHONG|BLINN_PHONG|BLINN|COOK_TORRANCE|OREN_NAYAR|MINNAERT|WARD|ANISOTROPIC|METAL|STRAUSS|MULTI_LAYER|TOON|TRANSLUCENT|CONSTANT|WIREFRAME|BI_COOKTORR|BI_PHONG|BI_BLINN|OREN_NAYAR_BLINN}  "Model"
+scene.halcyon.convert_anime_style  Enum  'CUSTOM'  {CUSTOM|MOVIE_80S|TV_80S|OVA_80S|TV_90S|DIGITAL_00S|MODERN_20S}  "Anime Style"
+scene.halcyon.convert_anime_compat  Enum  'GENERIC'  {GENERIC|ARCSYS|DBFZ|KAKAROT|SPARKING|GENSHIN|ZZZ}  "Anime Compatibility"
+scene.halcyon.convert_cartoon_era  Enum  'CUSTOM'  {CUSTOM|GOLDEN_40S|UPA_50S|XEROX_60S|SATURDAY_70S|FEATURE_90S|TV_90S|NOIR_40S|FLAT_10S|INK_N_PAINT}  "Cartoon Era"
+scene.halcyon.convert_console  Enum  'PS1'  {GAMECUBE|MODEL2|MODEL3|DS|PS1|PS2|PSP|SATURN|N64|SYSTEM22|DREAMCAST|PC_FIXED|PCX|MEGADRIVE|SUPERFX|JAGUAR|THREEDO|RENDERWARE}  "Console"
+scene.halcyon.ui_tab  Enum  'SAMPLING'  {SAMPLING|SHADING|OUTPUT|DISPLAY}  "Tab"
+scene.halcyon.light_units_version  Int  0  [0..'']  "Light Units Version"
+scene.halcyon.palette_image  Pointer  -> Image  "Palette Image"
+material.halcyon.use_override  Bool  False  "Halcyon Shader"
+material.halcyon.strand  Bool  False  "Hair Geometry"
+material.halcyon.alpha_mode  Enum  'BLEND'  {BLEND|CLIP|CLIP_BLEND}  "Alpha Mode"
+material.halcyon.alpha_clip  Float  0.5  [0..1]  "Clip Threshold"
+material.halcyon.blend_mode  Enum  'INHERIT'  {INHERIT|ALPHA|PS1_AVG|PS1_ADD|PS1_SUB|PS1_QUARTER|SATURN_HALF|SATURN_SHADOW|SATURN_HALF_LUM|THREEDO_SUB|THREEDO_XOR|SNES_ADD|SNES_SUB|SNES_ADD_HALF|SNES_SUB_HALF|GBA|DS|FUZZ|THIN_WALL|IMAGINE_FOG|ENV_HOLE}  "Blend Mode"
+material.halcyon.z_offset  Float  0  [-1000..1000]  "Z Offset"
+material.halcyon.z_invert  Bool  False  "Invert Z Depth"
+material.halcyon.thin_wall_offset  Float  0.5  [0..10]  "Thickness Offset"
+material.halcyon.fog_length  Float  1  [0..100000]  "Fog Length"
+material.halcyon.model  Enum  'PHONG'  {LAMBERT|GOURAUD|FLAT|PHONG|BLINN_PHONG|BLINN|COOK_TORRANCE|OREN_NAYAR|MINNAERT|WARD|ANISOTROPIC|METAL|STRAUSS|MULTI_LAYER|TOON|TRANSLUCENT|CONSTANT|WIREFRAME|BI_COOKTORR|BI_PHONG|BI_BLINN|ANIME|CARTOON|OREN_NAYAR_BLINN|MAX_PHONG|MAX_BLINN|MAX_METAL|MAX_ANISOTROPIC|MAX_MULTI_LAYER|MAX_OREN_NAYAR_BLINN|MAX_STRAUSS|MAX_TRANSLUCENT|GX_LIGHT|SEGA_MODEL2|SEGA_MODEL3|DS_FIXED|FLAT_GL_LAST|FLAT_D3D_FIRST|PS1_MODULATE|PS2_HIGHLIGHT|SATURN_ADD|N64_COMBINE|S22_MODULATE|D3D_SEPARATE_SPEC|PCX_INTENSITY|DS_TOON|DS_HIGHLIGHT|MEGA_DRIVE_SH|SUPERFX_PLOT|RENDERWARE_PS2|RENDERWARE_GC|RENDERWARE_PC|DS_DECAL|DECAL_ALPHA|ADD8_COMBINE|N64_SHADE|N64_BLENDRGBA|JAGUAR_CRY|THREEDO_PIXC}  "Model"
+material.halcyon.diffuse  FloatVector  (0.8, 0.8, 0.8)  [0..1]  "Diffuse"
+material.halcyon.diffuse_level  Float  1  [0..2]  "Diffuse Level"
+material.halcyon.specular  FloatVector  (1, 1, 1)  [0..1]  "Specular"
+material.halcyon.specular_level  Float  0.5  [0..4]  "Specular Level"
+material.halcyon.glossiness  Float  25  [0.5..8192]  "Glossiness"
+material.halcyon.ambient_level  Float  1  [0..4]  "Ambient"
+material.halcyon.emission  FloatVector  (0, 0, 0)  [0..1]  "Self-Illumination"
+material.halcyon.emission_level  Float  0  [0..64]  "Self-Illum Level"
+material.halcyon.opacity  Float  1  [0..1]  "Opacity"
+material.halcyon.ior  Float  1.45  [1..4]  "IOR"
+material.halcyon.roughness  Float  0.3  [0..1]  "Roughness"
+material.halcyon.anisotropy  Float  0  [-1..1]  "Anisotropy"
+material.halcyon.aniso_rotation  Float  0  [0..6.2832]  "Aniso Rotation"
+material.halcyon.metallic  Float  0  [0..1]  "Metalness"
+material.halcyon.reflect_level  Float  0  [0..1]  "Reflection"
+material.halcyon.soften  Float  0  [0..1]  "Soften"
+material.halcyon.two_sided  Bool  True  "Two Sided"
+material.halcyon.shadeless  Bool  False  "Shadeless"
+material.halcyon.cast_shadow  Bool  True  "Cast Shadows"
+material.halcyon.receive_shadow  Bool  True  "Receive Shadows"
+material.halcyon.glow_gel  FloatVector  (0, 0, 0)  [0..1]  "Glow Gel"
+material.halcyon.volume_role  Enum  'NONE'  {NONE|DC_INCLUDE|DC_EXCLUDE|DS_SHADOW}  "Volume Role"
+material.halcyon.polygon_id  Int  0  [0..63]  "Polygon ID"
+material.halcyon.shadow_alpha  Int  16  [1..30]  "DS Shadow Alpha"
+material.halcyon.paint_mode  Enum  'CEL'  {CEL|BACKGROUND}  "Paint Mode"
+material.halcyon.ink_mode  Enum  'INHERIT'  {INHERIT|ON|OFF}  "Ink"
+material.halcyon.ink_use_color  Bool  False  "Own Ink Colour"
+material.halcyon.ink_color  FloatVector  (0, 0, 0)  [0..1]  "Ink Colour"
+material.halcyon.ink_width  Int  0  [0..8]  "Ink Width"
+material.halcyon.ink_vc  Enum  'OFF'  {OFF|ARCSYS}  "Line Control"
+material.halcyon.wire  Bool  False  "Wireframe"
+material.halcyon.wire_size  Float  1  [0.1..16]  "Wire Size"
+material.halcyon.halo  Bool  False  "Halo"
+material.halcyon.halo_size  Float  0.5  [0..100]  "Halo Size"
+material.halcyon.halo_hardness  Int  50  [0..127]  "Hardness"
+material.halcyon.halo_add  Float  0  [0..1]  "Add"
+material.halcyon.halo_alpha  Float  1  [0..1]  "Alpha"
+material.halcyon.halo_color  FloatVector  (0.8, 0.8, 0.8)  [0..1]  "Halo Colour"
+material.halcyon.halo_seed  Int  0  [0..255]  "Seed"
+material.halcyon.halo_rings  Bool  False  "Rings"
+material.halcyon.halo_ring_count  Int  4  [1..24]  "Ring Count"
+material.halcyon.halo_ring_color  FloatVector  (1, 1, 1)  [0..1]  "Ring Colour"
+material.halcyon.halo_lines  Bool  False  "Lines"
+material.halcyon.halo_line_count  Int  12  [1..250]  "Line Count"
+material.halcyon.halo_line_color  FloatVector  (1, 1, 1)  [0..1]  "Line Colour"
+material.halcyon.halo_star  Bool  False  "Star"
+material.halcyon.halo_star_tips  Int  4  [3..50]  "Star Tips"
+material.halcyon.halo_shape  Enum  'DISC'  {DISC|RING|HEX|DIAMOND|TRIANGLE|PENTAGON|OCTAGON|CROSS|SQUARE|STAR|HEART|IMAGE}  "Shape"
+material.halcyon.halo_image  Pointer  -> Image  "Halo Image"
+material.halcyon.halo_noise  Float  0  [0..1]  "Noise"
+material.halcyon.halo_noise_scale  Float  4  [0.2..32]  "Noise Scale"
+material.halcyon.halo_bolts  Int  0  [0..24]  "Bolts"
+material.halcyon.halo_bolt_width  Float  1  [0.05..8]  "Bolt Width"
+material.halcyon.halo_bolt_color  FloatVector  (1, 1, 1)  [0..1]  "Bolt Colour"
+material.halcyon.halo_rays  Int  0  [0..64]  "Rays"
+material.halcyon.halo_ray_sharp  Float  8  [0.5..64]  "Ray Sharpness"
+material.halcyon.halo_ray_color  FloatVector  (1, 1, 1)  [0..1]  "Ray Colour"
+material.halcyon.halo_rings_even  Bool  False  "Even Rings"
+material.halcyon.halo_gradient_type  Enum  'RADIAL'  {RADIAL|ANGULAR|HORIZONTAL|VERTICAL|DIAGONAL}  "Gradient Type"
+material.halcyon.halo_gradient_noise  Float  0  [0..1]  "Gradient Noise"
+material.halcyon.halo_aspect  Float  1  [0.05..20]  "Aspect"
+material.halcyon.halo_rotation  Float  0  [-6.2832..6.2832]  "Rotation"
+material.halcyon.halo_line_width  Float  1  [0.05..8]  "Line Width"
+material.halcyon.halo_ring_width  Float  1  [0.05..8]  "Ring Width"
+material.halcyon.halo_gradient  Bool  False  "Gradient"
+material.halcyon.halo_color2  FloatVector  (0, 0, 0)  [0..1]  "Edge Colour"
+material.halcyon.halo_rand_hue  Float  0  [0..1]  "Random Hue"
+material.halcyon.halo_rand_sat  Float  0  [0..1]  "Random Saturation"
+material.halcyon.halo_rand_val  Float  0  [0..1]  "Random Value"
+material.halcyon.halo_hue_shift  Float  0  [-1..1]  "Hue Shift"
+material.halcyon.halo_sat_shift  Float  1  [0..2]  "Saturation Shift"
+material.halcyon.halo_val_shift  Float  1  [0..4]  "Value Shift"
+material.halcyon.halo_pulse  Float  0  [0..1]  "Pulse"
+material.halcyon.halo_flicker  Float  0  [0..1]  "Flicker"
+material.halcyon.halo_spin  Float  0  [-16..16]  "Spin"
+material.halcyon.halo_anim_speed  Float  1  [0..8]  "Anim Speed"
+material.halcyon.halo_pulse_speed  Float  1  [0..20]  "Pulse Speed"
+material.halcyon.halo_flicker_speed  Float  1  [0..20]  "Flicker Speed"
+material.halcyon.halo_noise_speed  Float  1  [0..20]  "Noise Speed"
+material.halcyon.halo_bolt_speed  Float  1  [0..20]  "Bolt Speed"
+material.halcyon.halo_grad_noise_speed  Float  1  [0..20]  "Gradient Noise Speed"
+material.halcyon.halo_xalpha  Bool  False  "Extreme Alpha"
+material.halcyon.halo_soft  Bool  False  "Soft"
+material.halcyon.halo_shaded  Bool  False  "Shaded"
+material.halcyon.halo_puno  Bool  False  "Vertex Normal"
+light.halcyon.decay  Enum  'DEFAULT'  {DEFAULT|NONE|INVERSE|INVERSE_SQUARE|CUSTOM|BI_LINEAR|BI_SQUARE|BI_SLIDERS|GL_3TERM|POV_FADE_LINEAR|POV_FADE_SQUARE|GX_GENTLE|GX_MEDIUM|GX_STEEP|NOMINAL_INVERSE|NOMINAL_INV_SQUARE}  "Falloff"
+light.halcyon.decay_start  Float  0  [0..'']  "Falloff Start"
+light.halcyon.decay_end  Float  25  [0..'']  "Falloff End"
+light.halcyon.decay_ld1  Float  0  [0..100]  "Linear Slider"
+light.halcyon.decay_ld2  Float  0  [0..100]  "Quad Slider"
+light.halcyon.bi_sphere  Bool  False  "Sphere"
+light.halcyon.gx_ref_brite  Float  0.5  [0.05..0.95]  "Ref Brightness (GX)"
+light.halcyon.spot_law  Enum  'BLENDER'  {BLENDER|GL11|POV|GX_FLAT|GX_COS|GX_COS2|GX_SHARP|GX_RING1|GX_RING2}  "Cone Law"
+light.halcyon.spot_exponent  Float  0  [0..128]  "Cone Exponent"
+light.halcyon.screen_spot  Bool  False  "Screen Spotlight (Model 3)"
+light.halcyon.shadow  Enum  'MAP'  {NONE|MAP|RAY|PLANAR}  "Shadows"
+light.halcyon.shadow_map_size  Int  0  [0..4096]  "Map Size"
+light.halcyon.shadow_bias  Float  0  [0..10]  "Bias"
+light.halcyon.shadow_map_depth  Enum  'INHERIT'  {INHERIT|CLASSIC|MIDPOINT}  "Map Depth"
+light.halcyon.shadow_softness  Float  1  [0..32]  "Softness"
+light.halcyon.shadow_samples  Int  0  [0..64]  "Samples"
+light.halcyon.shadow_density  Float  1  [0..1]  "Density"
+light.halcyon.shadow_color  FloatVector  (0, 0, 0)  [0..1]  "Shadow Colour"
+light.halcyon.negative  Bool  False  "Negative"
+light.halcyon.only_shadow  Bool  False  "Only Shadow"
+light.halcyon.hemi  Bool  False  "Hemisphere (BI Hemi)"
+light.halcyon.diffuse_only  Bool  False  "Diffuse Only"
+light.halcyon.specular_only  Bool  False  "Specular Only"
+light.halcyon.ambient_only  Bool  False  "Ambient Only"
+light.halcyon.hotspot  Float  0  [0..3.1416]  "Hotspot"
+light.halcyon.area_power  Enum  'WATTS'  {WATTS|BI}  "Power Units"
+light.halcyon.area_gamma  Float  1  [0.01..2]  "Gamma"
+light.halcyon.volumetric  Float  0  [0..1e+06]  "Volumetric"
+light.halcyon.volumetric_occlusion  Bool  False  "Beam Occlusion"
+light.halcyon.flare  Float  0  [0..4]  "Lens Flare"
+light.halcyon.flare_scale  Float  1  [0.05..4]  "Flare Scale"
+light.halcyon.flare_streaks  Int  6  [0..16]  "Streaks"
+light.halcyon.flare_rings  Int  1  [0..4]  "Rings"
+light.halcyon.flare_ghosts  Int  6  [0..12]  "Ghosts"
+light.halcyon.caustics  Float  0  [0..4]  "Caustics"
+light.halcyon.caustics_scale  Float  4  [0.05..64]  "Caustic Scale"
+light.halcyon.caustics_speed  Float  1  [0..8]  "Caustic Speed"
+light.halcyon.exclude_collection  Pointer  -> Collection  "Light Linking"
+light.halcyon.exclude_mode  Enum  'EXCLUDE'  {EXCLUDE|ONLY}  "Linking"
+light.halcyon.cookie  Pointer  -> Image  "Projected Texture"
+light.halcyon.cookie_strength  Float  1  [0..1]  "Projection Strength"
+light.halcyon.cookie_scale  Float  10  [0.01..'']  "Projection Scale"
+light.halcyon.cookie_extend  Enum  'AUTO'  {AUTO|REPEAT|EXTEND|CLIP}  "Extension"
+light.halcyon.cookie_filter  Enum  'BILINEAR'  {BILINEAR|CLOSEST|CUBIC}  "Interpolation"
+light.halcyon.spot_square  Bool  False  "Square"
+light.halcyon.specular_color  FloatVector  (1, 1, 1)  [0..1]  "Specular Color"
+light.halcyon.hemi_ground  FloatVector  (0, 0, 0)  [0..1]  "Ground Color"
+light.halcyon.decay_near_start  Float  0  [0..'']  "Near Attenuation Start"
+light.halcyon.decay_near_end  Float  0  [0..'']  "Near Attenuation End"
+light.halcyon.shadow_clip_start  Float  0  [0..'']  "Shadow Clip Start"
+light.halcyon.shadow_clip_end  Float  0  [0..'']  "Shadow Clip End"
+light.halcyon.cookie_offset  FloatVector  (0, 0)  "Projection Offset"
+light.halcyon.cookie_tile  FloatVector  (1, 1)  [0.01..'']  "Projection Tiling"
+light.halcyon.cookie_rotation  Float  0  "Projection Angle"
+light.halcyon.light_style  Enum  'NORMAL'  {NORMAL|FLICKER_A|SLOW_STRONG_PULSE|CANDLE_A|FAST_STROBE|GENTLE_PULSE|FLICKER_B|CANDLE_B|CANDLE_C|SLOW_STROBE|FLUORESCENT_FLICKER|SLOW_PULSE_NO_BLACK}  "Light Style"
+light.halcyon.light_style_rate  Float  10  [0.1..60]  "Style Rate"
+world.halcyon.sky_preset  Enum  {dynamic}  "Sky Preset"
+world.halcyon.water_preset  Enum  {dynamic}  "Water Preset"
+world.halcyon.mode  Enum  'NODES'  {NODES|SOLID|GRADIENT|BANDS|STARFIELD|BRYCE|PHYSICAL|HDRI|PAINTED|CYLINDER|LW_GRADIENT|CUBEMAP}  "Sky"
+world.halcyon.sky_cylinder_repeats  Int  4  [1..16]  "Repeats"
+world.halcyon.sky_cylinder_mid  Float  0.78125  [0..1]  "Centre Row"
+world.halcyon.cube_source  Enum  'SINGLE'  {SINGLE|SIX}  "Source"
+world.halcyon.cube_layout  Enum  'AUTO'  {AUTO|HCROSS|VCROSS|HSTRIP|VSTRIP}  "Layout"
+world.halcyon.cube_convention  Enum  'OPENGL'  {OPENGL|QUAKE2}  "Convention"
+world.halcyon.cube_filter  Enum  'NEAREST'  {NEAREST|BILINEAR}  "Filter"
+world.halcyon.world_light  Bool  False  "World Light"
+world.halcyon.world_light_strength  Float  1  [0..1000]  "Strength"
+world.halcyon.world_light_shadow  Enum  'MAP'  {NONE|MAP|RAY}  "Shadow"
+world.halcyon.world_light_shafts  Float  0  [0..10]  "Light Shafts"
+world.halcyon.world_light_find  Enum  'DETECT'  {DETECT|MANUAL}  "Find"
+world.halcyon.world_light_elevation  Float  0.7  [-1.5708..1.5708]  "Elevation"
+world.halcyon.world_light_azimuth  Float  0.6  [-6.2832..6.2832]  "Azimuth"
+world.halcyon.world_light_color  FloatVector  (1, 1, 1)  [0..1]  "Colour"
+world.halcyon.cube_face_rot  IntVector  (0, 0, 0, 0, 0, 0)  [0..3]  "Face Turns"
+world.halcyon.cube_face_flip  BoolVector  (False, False, False, False, False, False)  "Face Mirror"
+world.halcyon.cube_image_px  Pointer  -> Image  "+X / rt"
+world.halcyon.cube_image_nx  Pointer  -> Image  "-X / lf"
+world.halcyon.cube_image_py  Pointer  -> Image  "+Y / up"
+world.halcyon.cube_image_ny  Pointer  -> Image  "-Y / dn"
+world.halcyon.cube_image_pz  Pointer  -> Image  "+Z / bk"
+world.halcyon.cube_image_nz  Pointer  -> Image  "-Z / ft"
+world.halcyon.lw_zenith  FloatVector  (0, 0.156863, 0.313725)  [0..1]  "Zenith Color"
+world.halcyon.lw_sky  FloatVector  (0.470588, 0.705882, 0.941176)  [0..1]  "Sky Color"
+world.halcyon.lw_ground  FloatVector  (0.196078, 0.156863, 0.117647)  [0..1]  "Ground Color"
+world.halcyon.lw_nadir  FloatVector  (0.392157, 0.313725, 0.235294)  [0..1]  "Nadir Color"
+world.halcyon.lw_sky_squeeze  Int  2  [1..20]  "Sky Squeeze"
+world.halcyon.lw_ground_squeeze  Int  2  [1..20]  "Ground Squeeze"
+world.halcyon.strength  Float  1  [0..64]  "Strength"
+world.halcyon.rotation  Float  0  [-6.2832..6.2832]  "Rotation"
+world.halcyon.ambient  FloatVector  (0, 0, 0)  [0..1]  "Ambient"
+world.halcyon.ambient_level  Float  1  [0..8]  "Ambient Level"
+world.halcyon.exposure  Float  0  [0..1]  "Exposure"
+world.halcyon.exposure_range  Float  1  [0.2..5]  "Range"
+world.halcyon.color  FloatVector  (0.05, 0.05, 0.06)  [0..1]  "Colour"
+world.halcyon.horizon  FloatVector  (0.55, 0.65, 0.8)  [0..1]  "Horizon"
+world.halcyon.zenith  FloatVector  (0.1, 0.25, 0.65)  [0..1]  "Zenith"
+world.halcyon.ground_color  FloatVector  (0.18, 0.15, 0.12)  [0..1]  "Ground"
+world.halcyon.show_ground  Bool  False  "Ground Plane"
+world.halcyon.horizon_height  Float  0  [-1..1]  "Horizon Height"
+world.halcyon.gradient_falloff  Float  1  [0.01..8]  "Falloff"
+world.halcyon.blend_mode  Enum  'LINEAR'  {LINEAR|SMOOTH|SHARP|EASE}  "Blend"
+world.halcyon.paint_look  Enum  'CUSTOM'  {CUSTOM|GOUACHE_DAY|WATERCOLOUR_DUSK|FLEISCHER_NIGHT|STORYBOARD}  "Look"
+world.halcyon.paint_angle  Float  90  [-360..360]  "Panel Direction"
+world.halcyon.paint_seed  Int  0  [0..9999]  "Seed"
+world.halcyon.paint_streaks  Float  0.35  [0..1]  "Streaks"
+world.halcyon.paint_streak_scale  Float  12  [0.5..80]  "Streak Scale"
+world.halcyon.paint_streak_angle  Float  0  [-90..90]  "Stroke Angle"
+world.halcyon.paint_dabs  Float  0  [0..1]  "Dabs"
+world.halcyon.paint_dab_scale  Float  10  [0.5..60]  "Dab Scale"
+world.halcyon.paint_clouds  Float  0.35  [0..1]  "Clouds"
+world.halcyon.paint_cloud_scale  Float  2.2  [0.2..12]  "Cloud Scale"
+world.halcyon.paint_cloud_softness  Float  0.3  [0..1]  "Cloud Softness"
+world.halcyon.paint_cloud_color  FloatVector  (0.97, 0.96, 0.93)  [0..1]  "Cloud Colour"
+world.halcyon.paint_cloud_shadow  FloatVector  (0.58, 0.6, 0.7)  [0..1]  "Cloud Shadow"
+world.halcyon.paint_cloud_height  Float  0.05  [-1..2]  "Cloud Height"
+world.halcyon.paint_paper  Float  0.3  [0..1]  "Board"
+world.halcyon.paint_paper_scale  Float  8  [0.5..60]  "Board Scale"
+world.halcyon.paint_wash  Float  0.25  [0..1]  "Granulation"
+world.halcyon.sky_mode  Enum  'CUSTOM'  {SOFT|CUSTOM}  "Sky Mode"
+world.halcyon.sun_glow_color  FloatVector  (1, 0.86, 0.62)  [0..1]  "Sun Glow Colour"
+world.halcyon.shadow_color  FloatVector  (0.3, 0.34, 0.45)  [0..1]  "Shadow Colour"
+world.halcyon.shadow_intensity  Float  1  [0..1]  "Shadow Intensity"
+world.halcyon.fog_base_height  Float  0  [-1..1]  "Fog Base Height"
+world.halcyon.haze_base_height  Float  0  [-1..1]  "Haze Base Height"
+world.halcyon.fog_blend_sky  Float  0  [0..1]  "Fog Blend With Sky"
+world.halcyon.fog_sun_tint  Float  0  [0..1]  "Fog Blend With Sun"
+world.halcyon.color_perspective  Float  0  [0..4]  "Colour Perspective"
+world.halcyon.volumetric_world  Float  0  [0..4]  "Volumetric World"
+world.halcyon.cloud_frequency  Float  1  [0.05..16]  "Frequency"
+world.halcyon.cloud_amplitude  Float  1  [0..4]  "Amplitude"
+world.halcyon.cloud_turbulence  Float  1  [0.05..2]  "Turbulence"
+world.halcyon.spherical_clouds  Bool  True  "Spherical Clouds"
+world.halcyon.link_clouds_to_view  Bool  True  "Link Clouds to View"
+world.halcyon.fixed_cloud_plane  Bool  True  "Fixed Cloud Plane"
+world.halcyon.stratus_frequency  Float  1  [0.05..16]  "Stratus Frequency"
+world.halcyon.stratus_amplitude  Float  1  [0..4]  "Stratus Amplitude"
+world.halcyon.moon_softness  Float  0.05  [0..1]  "Softness"
+world.halcyon.comets  Float  0  [0..4]  "Comet Intensity"
+world.halcyon.comet_count  Int  3  [1..32]  "Comets"
+world.halcyon.comet_speed  Float  0.05  [0..4]  "Comet Speed"
+world.halcyon.comet_length  Float  0.1  [0.005..1.5]  "Tail Length"
+world.halcyon.comet_width  Float  0.006  [0.0005..0.2]  "Tail Width"
+world.halcyon.comet_tail_sun  Float  0.6  [0..1]  "Tail Direction"
+world.halcyon.comet_color  FloatVector  (1, 0.96, 0.88)  [0..1]  "Comet Colour"
+world.halcyon.sun_elevation  Float  0.35  [-1.5708..1.5708]  "Sun Altitude"
+world.halcyon.sun_rotation  Float  0.6  [-6.2832..6.2832]  "Sun Azimuth"
+world.halcyon.sun_color  FloatVector  (1, 0.94, 0.82)  [0..1]  "Sun Colour"
+world.halcyon.sun_size  Float  0.03  [0..1.5]  "Sun Size"
+world.halcyon.sun_intensity  Float  1  [0..64]  "Sun Intensity"
+world.halcyon.sun_glow  Float  0.35  [0..1]  "Sun Glow"
+world.halcyon.sun_disc  Bool  True  "Sun Disc"
+world.halcyon.celestial  Enum  'SUN'  {SUN|MOON}  "Body"
+world.halcyon.moon_phase  Float  0.25  [0..1]  "Phase"
+world.halcyon.moon_color  FloatVector  (0.86, 0.88, 0.95)  [0..1]  "Moon Colour"
+world.halcyon.moon_size  Float  0.045  [0..1]  "Moon Size"
+world.halcyon.moon_earthshine  Float  0.06  [0..1]  "Earthshine"
+world.halcyon.sky_mid  FloatVector  (0.35, 0.5, 0.78)  [0..1]  "Mid Sky"
+world.halcyon.sky_mid_height  Float  0.35  [0.01..0.99]  "Mid Height"
+world.halcyon.use_sky_mid  Bool  True  "Three-Stop Gradient"
+world.halcyon.atmosphere_density  Float  0  [0..4]  "Atmosphere"
+world.halcyon.atmosphere_falloff  Float  1  [0.01..8]  "Atmosphere Falloff"
+world.halcyon.atmosphere_color  FloatVector  (0.7, 0.78, 0.9)  [0..1]  "Atmosphere Colour"
+world.halcyon.haze_blend_sky  Float  0.5  [0..1]  "Blend With Sky"
+world.halcyon.cloud_wind  Float  0  [0..64]  "Wind Speed"
+world.halcyon.cloud_wind_angle  Float  0  [-6.2832..6.2832]  "Wind Direction"
+world.halcyon.cloud_ambience  Float  0.35  [0..1]  "Ambience"
+world.halcyon.cloud_shadows  Float  0  [0..1]  "Cloud Shadows"
+world.halcyon.sun_corona  Float  1  [0..4]  "Corona"
+world.halcyon.haze_color  FloatVector  (0.82, 0.86, 0.92)  [0..1]  "Haze Colour"
+world.halcyon.haze_density  Float  0.45  [0..1]  "Haze"
+world.halcyon.haze_height  Float  0.22  [0.01..2]  "Haze Height"
+world.halcyon.haze_sun_tint  Float  0.5  [0..1]  "Sun Tint"
+world.halcyon.fog_color  FloatVector  (0.9, 0.9, 0.88)  [0..1]  "Fog Colour"
+world.halcyon.fog_density  Float  0  [0..1]  "Fog"
+world.halcyon.fog_height  Float  0.05  [0.005..1]  "Fog Height"
+world.halcyon.clouds  Bool  True  "Cumulus"
+world.halcyon.cloud_color  FloatVector  (1, 1, 1)  [0..1]  "Cloud Colour"
+world.halcyon.cloud_shadow  FloatVector  (0.42, 0.45, 0.55)  [0..1]  "Cloud Base"
+world.halcyon.cloud_cover  Float  0.5  [0..1]  "Cover"
+world.halcyon.cloud_density  Float  0.95  [0..1]  "Opacity"
+world.halcyon.cloud_height  Float  1  [0.05..20]  "Altitude"
+world.halcyon.cloud_scale  Float  1.4  [0.01..64]  "Frequency"
+world.halcyon.cloud_detail  Int  5  [1..10]  "Detail"
+world.halcyon.cloud_softness  Float  1  [0.01..8]  "Fuzziness"
+world.halcyon.cloud_thickness  Float  0.35  [0..2]  "Thickness"
+world.halcyon.cloud_rim  Float  0.4  [0..4]  "Sun Rim"
+world.halcyon.cloud_seed  Int  0  [0..9999]  "Seed"
+world.halcyon.stratus  Bool  False  "Stratus"
+world.halcyon.stratus_color  FloatVector  (0.95, 0.95, 0.98)  [0..1]  "Stratus Colour"
+world.halcyon.stratus_amount  Float  0.45  [0..1]  "Cover"
+world.halcyon.stratus_density  Float  0.6  [0..1]  "Opacity"
+world.halcyon.stratus_altitude  Float  3  [0.1..40]  "Altitude"
+world.halcyon.stratus_scale  Float  3  [0.01..64]  "Frequency"
+world.halcyon.stratus_detail  Int  4  [1..10]  "Detail"
+world.halcyon.stratus_sharpness  Float  1.4  [0.01..8]  "Fuzziness"
+world.halcyon.stratus_squash  Float  1  [0.05..8]  "Streak"
+world.halcyon.rainbow  Bool  False  "Rainbow"
+world.halcyon.rainbow_intensity  Float  0.35  [0..4]  "Intensity"
+world.halcyon.rainbow_radius  Float  42  [5..90]  "Radius"
+world.halcyon.rainbow_width  Float  3  [0.2..20]  "Width"
+world.halcyon.rainbow_secondary  Float  0.5  [0..2]  "Secondary Bow"
+world.halcyon.stars  Bool  False  "Stars"
+world.halcyon.star_density  Float  0.5  [0..1]  "Density"
+world.halcyon.star_brightness  Float  0.8  [0..4]  "Brightness"
+world.halcyon.star_size  Float  0.35  [0.01..1]  "Star Size"
+world.halcyon.star_twinkle  Float  0  [0..1]  "Twinkle"
+world.halcyon.old_stars  Bool  False  "Old Stars"
+world.halcyon.nebula  Float  0  [0..4]  "Nebula"
+world.halcyon.nebula_color  FloatVector  (0.35, 0.15, 0.55)  [0..1]  "Nebula Colour"
+world.halcyon.nebula_scale  Float  2  [0.05..32]  "Nebula Scale"
+world.halcyon.nebula_detail  Int  5  [1..10]  "Nebula Detail"
+world.halcyon.band_count  Int  8  [1..64]  "Bands"
+world.halcyon.band_softness  Float  0  [0..1]  "Softness"
+world.halcyon.turbidity  Float  2.5  [1..10]  "Turbidity"
+world.halcyon.ground_albedo  Float  0.3  [0..1]  "Ground Albedo"
+world.halcyon.ground_plane  Bool  False  "Infinite Ground"
+world.halcyon.ground_mode  Enum  'SOLID'  {SOLID|CHECKER|NOISE|TILES|DESERT|SNOW|LAVA|OCEAN|MATERIAL|MODE7}  "Surface"
+world.halcyon.ground_image  Pointer  -> Image  "Mode 7 Map"
+world.halcyon.mode7_texel_size  Float  1  [0.001..1000]  "Texel Size"
+world.halcyon.mode7_over  Enum  'WRAP'  {WRAP|TRANSPARENT|TILE0}  "Outside the Map"
+world.halcyon.ground_material  Pointer  -> Material  "Ground Material"
+world.halcyon.ground_grout  Float  0.04  [0..0.45]  "Grout Width"
+world.halcyon.ground_tile_shade  Float  0.25  [0..1]  "Tile Variance"
+world.halcyon.ground_grout_glow  Float  1  [0..8]  "Grout Glow"
+world.halcyon.ground_crack_width  Float  0.35  [0.02..2]  "Crack Width"
+world.halcyon.ground_glow  Float  1  [0..8]  "Lava Glow"
+world.halcyon.ground_pulse  Float  0.15  [0..1]  "Heat Pulse"
+world.halcyon.ground_color3  FloatVector  (1, 1, 1)  [0..1]  "Third Colour"
+world.halcyon.ground_sparkle  Float  1  [0..4]  "Sparkle"
+world.halcyon.ground_ridge  Float  0.6  [0..1]  "Ridge Strength"
+world.halcyon.ground_lighting  Float  1  [0..1]  "Scene Lighting"
+world.halcyon.ground_height  Float  0  [-10000..10000]  "Height"
+world.halcyon.ground_scale  Float  2  [0.001..10000]  "Scale"
+world.halcyon.ground_color2  FloatVector  (0.55, 0.52, 0.48)  [0..1]  "Second Colour"
+world.halcyon.ground_fade  Float  60  [0..100000]  "Distance Fade"
+world.halcyon.ocean_wind_angle  Float  0.6  [-6.2832..6.2832]  "Wind Direction"
+world.halcyon.ocean_spread  Float  0.6  [0..1]  "Spread"
+world.halcyon.ocean_wave_scale  Float  1  [0.02..500]  "Wave Size"
+world.halcyon.ocean_detail  Int  5  [1..10]  "Wave Detail"
+world.halcyon.ocean_sparkle  Float  1  [0..1]  "Horizon Shimmer"
+world.halcyon.ocean_horizon_smooth  Float  0  [0..1]  "Horizon Smoothing"
+world.halcyon.ocean_deep  FloatVector  (0.03, 0.09, 0.13)  [0..1]  "Deep Colour"
+world.halcyon.ocean_shallow  FloatVector  (0.06, 0.22, 0.26)  [0..1]  "Shallow Colour"
+world.halcyon.ocean_glitter  Float  1  [0..16]  "Sun Glitter"
+world.halcyon.ocean_glitter_size  Float  0.45  [0.01..4]  "Glitter Width"
+world.halcyon.ocean_foam  Float  0  [0..1]  "Foam"
+world.halcyon.ocean_foam_color  FloatVector  (0.92, 0.95, 0.96)  [0..1]  "Foam Colour"
+world.halcyon.ocean_transparency  Float  0.25  [0..1]  "Transparency"
+world.halcyon.ocean_choppiness  Float  0.35  [0..4]  "Choppiness"
+world.halcyon.ocean_speed  Float  1  [0..16]  "Wave Speed"
+world.halcyon.env_image  Pointer  -> Image  "Image"
+world.halcyon.env_mapping  Enum  'EQUIRECT'  {EQUIRECT|MIRRORBALL|SCREEN}  "Projection"
+world.halcyon.env_filter  Enum  'BILINEAR'  {BILINEAR|NEAREST}  "Filter"
+world.halcyon.env_tint  FloatVector  (1, 1, 1)  [0..1]  "Tint"
+world.halcyon.backdrop_depth_image  Pointer  -> Image  "Backdrop Depth"
+world.halcyon.backdrop_offset_x  Int  0  [-4096..4096]  "Offset X"
+world.halcyon.backdrop_offset_y  Int  0  [-4096..4096]  "Offset Y"
+world.halcyon.sky_blend  Bool  False  "Sky Gradient"
+world.halcyon.weather  Enum  'NONE'  {NONE|RAIN|SNOW|EMBERS|ASH}  "Weather"
+world.halcyon.weather_density  Float  1  [0..10]  "Density"
+world.halcyon.weather_size  Float  1  [0.05..8]  "Size"
+world.halcyon.weather_speed  Float  1  [0..10]  "Speed"
+world.halcyon.weather_angle  Float  0  [-6.2832..6.2832]  "Angle"
+world.halcyon.weather_drift  Float  0.2  [0..4]  "Drift"
+world.halcyon.weather_color  FloatVector  (0.85, 0.9, 1)  [0..1]  "Colour"
+world.halcyon.weather_opacity  Float  0.8  [0..1]  "Opacity"
+world.halcyon.weather_layers  Int  3  [1..4]  "Layers"
+world.halcyon.weather_streak  Float  1  [0..6]  "Streak"
+world.halcyon.weather_glow  Float  0  [0..1]  "Glow"
+world.halcyon.weather_flicker  Float  0  [0..1]  "Flicker"
+world.halcyon.weather_seed  Int  0  [0..10000]  "Seed"
+object.halcyon_terrain.is_terrain  Bool  False
+object.halcyon_terrain.heightmap  Pointer  -> Image  "Picture"
+object.halcyon_terrain.water_child  String  ''
+object.halcyon_terrain.kind  Enum  'MOUNTAIN'  {MOUNTAIN|HILLS|CANYON|DUNES|CRATER|VOLCANO|PLATEAU|PICTURE|ARCHIPELAGO|BADLANDS|VALLEY}  "Type"
+object.halcyon_terrain.direction  Float  0  [-6.2832..6.2832]  "Direction"
+object.halcyon_terrain.size  Float  24  [0.1..10000]  "Size"
+object.halcyon_terrain.divisions  Int  96  [2..1024]  "Divisions"
+object.halcyon_terrain.height  Float  6  [0..1000]  "Height"
+object.halcyon_terrain.feature_scale  Float  10  [0.1..1000]  "Feature Scale"
+object.halcyon_terrain.octaves  Int  6  [1..12]  "Detail"
+object.halcyon_terrain.roughness  Float  0.5  [0.05..0.95]  "Roughness"
+object.halcyon_terrain.ridge  Float  0.5  [0..1]  "Ridged"
+object.halcyon_terrain.island  Float  0.4  [0..1]  "Island Falloff"
+object.halcyon_terrain.terraces  Int  0  [0..64]  "Terraces"
+object.halcyon_terrain.sea_level  Float  0  [0..0.95]  "Sea Level"
+object.halcyon_terrain.seed  Int  0  [0..100000]  "Seed"
+object.halcyon_terrain.heightmap_channel  Enum  'LUMA'  {LUMA|R|G|B|A}  "Channel"
+object.halcyon_terrain.heightmap_sampling  Enum  'BILINEAR'  {BILINEAR|NEAREST}  "Sampling"
+object.halcyon_terrain.heightmap_tile  Bool  False  "Tile Picture"
+object.halcyon_terrain.heightmap_scale  Float  1  [-10..10]  "Picture Scale"
+object.halcyon_terrain.heightmap_offset  Float  0  [-10..10]  "Picture Offset"
+object.halcyon_terrain.detail_octaves  Int  0  [0..8]  "Detail Octaves"
+object.halcyon_terrain.detail_amount  Float  0  [0..1]  "Detail Amount"
+object.halcyon_terrain.symmetry  Enum  'NONE'  {NONE|X|Y|XY|RADIAL}  "Symmetry"
+object.halcyon_terrain.thermal_iterations  Int  0  [0..200]  "Thermal Passes"
+object.halcyon_terrain.thermal_talus  Float  0.02  [0..0.5]  "Talus"
+object.halcyon_terrain.thermal_rate  Float  0.5  [0..1]  "Slide Rate"
+object.halcyon_terrain.hydraulic_iterations  Int  0  [0..200]  "Hydraulic Passes"
+object.halcyon_terrain.hydraulic_rain  Float  0.01  [0..0.2]  "Rain"
+object.halcyon_terrain.hydraulic_solubility  Float  0.1  [0..1]  "Solubility"
+object.halcyon_terrain.hydraulic_evaporation  Float  0.5  [0..1]  "Evaporation"
+object.halcyon_terrain.hydraulic_capacity  Float  0.05  [0..1]  "Sediment Capacity"
+object.halcyon_terrain.smooth_passes  Int  0  [0..32]  "Smoothing"
+object.halcyon_terrain.spikes  Float  0  [0..1]  "Spikes"
+object.halcyon_terrain.spike_scale  Float  4  [0.5..64]  "Spike Scale"
+object.halcyon_terrain.island_shape  Enum  'RADIAL'  {RADIAL|SQUARE}  "Island Shape"
+object.halcyon_terrain.edge_mode  Enum  'FALLOFF'  {FALLOFF|ZERO|RAISE}  "Edges"
+object.halcyon_terrain.edge_height  Float  0  [0..2]  "Edge Height"
+object.halcyon_terrain.seamless  Bool  False  "Seamless"
+object.halcyon_terrain.water_plane  Bool  False  "Water Plane"
+object.halcyon_terrain.water_color  FloatVector  (0.1, 0.22, 0.3)  [0..1]  "Water Colour"
+object.halcyon_terrain.smooth  Bool  True  "Smooth Shading"
+object.halcyon_fur.is_fur  Bool  False
+object.halcyon_fur.source  Pointer  -> Object  "Source"
+object.halcyon_fur.shells  Int  16  [2..64]  "Shells"
+object.halcyon_fur.length  Float  0.25  [0.001..100]  "Length"
+object.halcyon_fur.curve  Float  1  [0.25..4]  "Packing"
+object.halcyon_fur.comb  FloatVector  (0, 0, -0.05)  "Comb"
+object.halcyon_fur.density  Float  48  [1..512]  "Tuft Density"
+object.halcyon_fur.root_color  FloatVector  (0.16, 0.1, 0.06)  [0..1]  "Root Colour"
+object.halcyon_fur.tip_color  FloatVector  (0.65, 0.48, 0.28)  [0..1]  "Tip Colour"
+# --- nodes: tree.nodes.new(<bl_idname>); ".x" lines are node properties
+node HALCYON_RampNode  "Color Ramp (Spaces)"
+node HALCYON_RampNode .space  Enum  'OKLAB'  {RGB|OKLAB|OKLCH|HSV}  "Space"
+node HALCYON_RampNode .stops  Int  2  [2..6]  "Stops"
+node HALCYON_RampNode .positions  FloatVector  (0, 1, 0.5, 0.5, 0.5, 0.5)  [0..1]  "Positions"
+node HALCYON_RampNode .easing  Enum  'LINEAR'  {LINEAR|SMOOTH|CONSTANT}  "Easing"
+node HALCYON_RampNode in "Fac"  NodeSocketFloat  0.5
+node HALCYON_RampNode in "Color 1"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_RampNode in "Color 2"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_RampNode in "Color 3"  NodeSocketColor  (0.5, 0.5, 0.5, 1)  (hidden)
+node HALCYON_RampNode in "Color 4"  NodeSocketColor  (0.5, 0.5, 0.5, 1)  (hidden)
+node HALCYON_RampNode in "Color 5"  NodeSocketColor  (0.5, 0.5, 0.5, 1)  (hidden)
+node HALCYON_RampNode in "Color 6"  NodeSocketColor  (0.5, 0.5, 0.5, 1)  (hidden)
+node HALCYON_RampNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_RampNode out "Alpha"  NodeSocketFloat  0
+node HALCYON_BlurNode  "Blur"
+node HALCYON_BlurNode .taps  Enum  'MEDIUM'  {FAST|MEDIUM|FINE}  "Quality"
+node HALCYON_BlurNode in "Color"  NodeSocketColor  (0.5, 0.5, 0.5, 1)
+node HALCYON_BlurNode in "Size"  NodeSocketFloat  0.05
+node HALCYON_BlurNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ShaderNode  "Halcyon Shader"
+node HALCYON_ShaderNode .model  Enum  'PHONG'  {LAMBERT|GOURAUD|FLAT|PHONG|BLINN_PHONG|BLINN|COOK_TORRANCE|OREN_NAYAR|MINNAERT|WARD|ANISOTROPIC|METAL|STRAUSS|MULTI_LAYER|TOON|TRANSLUCENT|CONSTANT|WIREFRAME|BI_COOKTORR|BI_PHONG|BI_BLINN|OREN_NAYAR_BLINN}  "Model"
+node HALCYON_ShaderNode .toon_steps  Int  2  [1..16]  "Toon Steps"
+node HALCYON_ShaderNode .fresnel_blend  Enum  'ADD'  {ADD|MIX|MULTIPLY|SCREEN}  "Fresnel Blend"
+node HALCYON_ShaderNode .rim_blend  Enum  'ADD'  {ADD|MIX|MULTIPLY|SCREEN}  "Rim Blend"
+node HALCYON_ShaderNode .matcap_mode  Enum  'MIX'  {MIX|ADD|MULTIPLY|SCREEN}  "Matcap Blend"
+node HALCYON_ShaderNode .faceted  Bool  False  "Faceted"
+node HALCYON_ShaderNode .wire_size  Float  1  [0.05..16]  "Wire Size"
+node HALCYON_ShaderNode in "Diffuse Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_ShaderNode in "Diffuse Level"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "Specular Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ShaderNode in "Specular Level"  NodeSocketFloat  0.5
+node HALCYON_ShaderNode in "Glossiness"  NodeSocketFloat  25
+node HALCYON_ShaderNode in "Roughness"  NodeSocketFloat  0.3  (hidden)
+node HALCYON_ShaderNode in "Metalness"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Anisotropy"  NodeSocketFloat  0  (hidden)
+node HALCYON_ShaderNode in "Anisotropic Rotation"  NodeSocketFloat  0  (hidden)
+node HALCYON_ShaderNode in "Soften"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Ambient"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "Self-Illumination"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ShaderNode in "Opacity"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "IOR"  NodeSocketFloat  1.45  (hidden)
+node HALCYON_ShaderNode in "Reflection"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Reflection Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ShaderNode in "Refraction Amount"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "Translucency"  NodeSocketFloat  0  (hidden)
+node HALCYON_ShaderNode in "Toon Size"  NodeSocketFloat  0.5  (hidden)
+node HALCYON_ShaderNode in "Toon Smooth"  NodeSocketFloat  0.05  (hidden)
+node HALCYON_ShaderNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ShaderNode in "Bump Strength"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "Bump Height"  NodeSocketFloat  0.5
+node HALCYON_ShaderNode in "Fresnel"  HALCYON_BlendValueSocket  0
+node HALCYON_ShaderNode in "Fresnel Power"  NodeSocketFloat  3
+node HALCYON_ShaderNode in "Fresnel Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ShaderNode in "Rim Light"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ShaderNode in "Rim Amount"  HALCYON_BlendValueSocket  0
+node HALCYON_ShaderNode in "Rim Power"  NodeSocketFloat  3
+node HALCYON_ShaderNode in "Matcap"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ShaderNode in "Matcap Blend"  HALCYON_BlendValueSocket  0
+node HALCYON_ShaderNode in "Edge Opacity"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "Backface Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ShaderNode in "Backface Mix"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Vertex Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ShaderNode in "Vertex Color Mix"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Sheen"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Sheen Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ShaderNode in "Sheen Roughness"  NodeSocketFloat  0.3
+node HALCYON_ShaderNode in "Fog Burn-Through"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Fog Bias"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Fog Bank"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Brilliance"  NodeSocketFloat  1
+node HALCYON_ShaderNode in "Crand"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Metallic (POV)"  NodeSocketFloat  0
+node HALCYON_ShaderNode in "Specular Color 2"  NodeSocketColor  (0.9, 0.9, 0.9, 1)  (hidden)
+node HALCYON_ShaderNode in "Specular Level 2"  NodeSocketFloat  0  (hidden)
+node HALCYON_ShaderNode in "Glossiness 2"  NodeSocketFloat  25  (hidden)
+node HALCYON_ShaderNode in "Anisotropy 2"  NodeSocketFloat  0  (hidden)
+node HALCYON_ShaderNode in "Anisotropic Rotation 2"  NodeSocketFloat  0  (hidden)
+node HALCYON_ShaderNode in "Translucent Color"  NodeSocketColor  (0, 0, 0, 1)  (hidden)
+node HALCYON_ShaderNode out "Surface"  NodeSocketShader
+node HALCYON_AnimeShaderNode  "Anime Shader"
+node HALCYON_AnimeShaderNode .style  Enum  'CUSTOM'  {CUSTOM|MOVIE_80S|TV_80S|OVA_80S|TV_90S|DIGITAL_00S|MODERN_20S}  "Style"
+node HALCYON_AnimeShaderNode .compat  Enum  'GENERIC'  {GENERIC|ARCSYS|DBFZ|KAKAROT|SPARKING|GENSHIN|ZZZ}  "Compatibility"
+node HALCYON_AnimeShaderNode .tones  Enum  'TWO'  {TWO|THREE}  "Tones"
+node HALCYON_AnimeShaderNode .use_vertex_ao  Bool  False  "Vertex Colour AO"
+node HALCYON_AnimeShaderNode .emission_alpha  Bool  False  "Alpha Is Emission"
+node HALCYON_AnimeShaderNode .rim_blend  Enum  'ADD'  {ADD|MIX|MULTIPLY|SCREEN}  "Rim Blend"
+node HALCYON_AnimeShaderNode .matcap_mode  Enum  'MIX'  {MIX|ADD|MULTIPLY|SCREEN}  "Matcap Blend"
+node HALCYON_AnimeShaderNode .airbrush_side  Enum  'LIT'  {LIT|SHADOW|BOTH}  "Airbrush Side"
+node HALCYON_AnimeShaderNode .light_source  Enum  'SCENE'  {SCENE|CAMERA|WORLD}  "Shading Light"
+node HALCYON_AnimeShaderNode .rim_mode  Enum  'FRESNEL'  {FRESNEL|SCREEN}  "Rim Mode"
+node HALCYON_AnimeShaderNode .rim_side  Enum  'LIT'  {LIT|SHADOW|BOTH}  "Rim Side"
+node HALCYON_AnimeShaderNode .smooth_shape  Enum  'SPHERE'  {SPHERE|CYLINDER|CAMERA}  "Smoothing Shape"
+node HALCYON_AnimeShaderNode .face_forward  Enum  'NEG_Y'  {POS_X|NEG_X|POS_Y|NEG_Y|POS_Z|NEG_Z}  "Face Forward"
+node HALCYON_AnimeShaderNode .face_up  Enum  'POS_Z'  {POS_X|NEG_X|POS_Y|NEG_Y|POS_Z|NEG_Z}  "Face Up"
+node HALCYON_AnimeShaderNode .hair_shine_shape  Enum  'SMOOTH'  {SMOOTH|ZIGZAG|SCALLOP|STEP}  "Hair Shine Shape"
+node HALCYON_AnimeShaderNode .line_source  Enum  'INK'  {INK|IRO|CUSTOM}  "Line Colour"
+node HALCYON_AnimeShaderNode in "Diffuse Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_AnimeShaderNode in "Line Art"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode in "Shadow 1 Color"  NodeSocketColor  (0.62, 0.44, 0.48, 1)
+node HALCYON_AnimeShaderNode in "Shadow 1 Threshold"  NodeSocketFloat  0.5
+node HALCYON_AnimeShaderNode in "Shadow 1 Softness"  NodeSocketFloat  0.04
+node HALCYON_AnimeShaderNode in "Shadow 2 Color"  NodeSocketColor  (0.38, 0.26, 0.38, 1)
+node HALCYON_AnimeShaderNode in "Shadow 2 Threshold"  NodeSocketFloat  0.22
+node HALCYON_AnimeShaderNode in "Shadow 2 Softness"  NodeSocketFloat  0.04
+node HALCYON_AnimeShaderNode in "Shadow Ramp"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_AnimeShaderNode in "Ramp Row"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Shadow Bias"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Game Texture"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode in "Detail Texture"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode in "Specular Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode in "Specular Level"  NodeSocketFloat  0.55
+node HALCYON_AnimeShaderNode in "Specular Size"  NodeSocketFloat  0.12
+node HALCYON_AnimeShaderNode in "Specular Sharpness"  NodeSocketFloat  0.05
+node HALCYON_AnimeShaderNode in "Rim Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode in "Rim Amount"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Rim Power"  NodeSocketFloat  2.5
+node HALCYON_AnimeShaderNode in "Matcap"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_AnimeShaderNode in "Matcap Blend"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Self-Illumination"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_AnimeShaderNode in "Emission Strength"  NodeSocketFloat  1
+node HALCYON_AnimeShaderNode in "Light Response"  NodeSocketFloat  1
+node HALCYON_AnimeShaderNode in "Ambient"  NodeSocketFloat  0.35
+node HALCYON_AnimeShaderNode in "Opacity"  NodeSocketFloat  1
+node HALCYON_AnimeShaderNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_AnimeShaderNode in "Bump Strength"  NodeSocketFloat  1
+node HALCYON_AnimeShaderNode in "Hair Shine"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Hair Shine Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode in "Hair Shine Height"  NodeSocketFloat  0.78
+node HALCYON_AnimeShaderNode in "Hair Shine Width"  NodeSocketFloat  0.06
+node HALCYON_AnimeShaderNode in "Hair Shine Wave"  NodeSocketFloat  0.03
+node HALCYON_AnimeShaderNode in "Hair Shine Waves"  NodeSocketFloat  6
+node HALCYON_AnimeShaderNode in "Hair Shine Softness"  NodeSocketFloat  0.01
+node HALCYON_AnimeShaderNode in "Hair Shine Second"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Airbrush"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Airbrush Color"  NodeSocketColor  (0.82, 0.62, 0.62, 1)
+node HALCYON_AnimeShaderNode in "Airbrush Width"  NodeSocketFloat  0.35
+node HALCYON_AnimeShaderNode in "Shadow Smoothing"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Line Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_AnimeShaderNode in "Line Darken"  NodeSocketFloat  0.55
+node HALCYON_AnimeShaderNode in "Light Azimuth"  NodeSocketFloat  35
+node HALCYON_AnimeShaderNode in "Light Elevation"  NodeSocketFloat  30
+node HALCYON_AnimeShaderNode in "Screen Shadow"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Screen Shadow Length"  NodeSocketFloat  24
+node HALCYON_AnimeShaderNode in "Rim Width"  NodeSocketFloat  4
+node HALCYON_AnimeShaderNode in "Face Shadow (SDF)"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_AnimeShaderNode in "Hair Shine Angle"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Hair Shine Follow"  NodeSocketFloat  0
+node HALCYON_AnimeShaderNode in "Hair Shine Second Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_AnimeShaderNode out "Surface"  NodeSocketShader
+node HALCYON_CartoonNode  "Cartoon Shader"
+node HALCYON_CartoonNode .era  Enum  'CUSTOM'  {CUSTOM|GOLDEN_40S|UPA_50S|XEROX_60S|SATURDAY_70S|FEATURE_90S|TV_90S|NOIR_40S|FLAT_10S|INK_N_PAINT}  "Era"
+node HALCYON_CartoonNode .shadow_mode  Enum  'TRANSPARENT'  {TRANSPARENT|PAINTED|NONE}  "Shadow"
+node HALCYON_CartoonNode .rim_blend  Enum  'ADD'  {ADD|MIX|MULTIPLY|SCREEN}  "Rim Blend"
+node HALCYON_CartoonNode .light_source  Enum  'SCENE'  {SCENE|CAMERA|WORLD}  "Shading Light"
+node HALCYON_CartoonNode .rim_mode  Enum  'FRESNEL'  {FRESNEL|SCREEN}  "Rim Mode"
+node HALCYON_CartoonNode .rim_side  Enum  'LIT'  {LIT|SHADOW|BOTH}  "Rim Side"
+node HALCYON_CartoonNode .smooth_shape  Enum  'SPHERE'  {SPHERE|CYLINDER|CAMERA}  "Smoothing Shape"
+node HALCYON_CartoonNode .airbrush_side  Enum  'LIT'  {LIT|SHADOW|BOTH}  "Airbrush Side"
+node HALCYON_CartoonNode .hair_shine_shape  Enum  'SMOOTH'  {SMOOTH|ZIGZAG|SCALLOP|STEP}  "Hair Shine Shape"
+node HALCYON_CartoonNode in "Paint Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_CartoonNode in "Shadow Color"  NodeSocketColor  (0.55, 0.45, 0.62, 1)
+node HALCYON_CartoonNode in "Shadow Amount"  NodeSocketFloat  1
+node HALCYON_CartoonNode in "Shadow Threshold"  NodeSocketFloat  0.5
+node HALCYON_CartoonNode in "Shadow Softness"  NodeSocketFloat  0.02
+node HALCYON_CartoonNode in "Shadow Smoothing"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Highlight Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_CartoonNode in "Highlight Size"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Highlight Softness"  NodeSocketFloat  0.02
+node HALCYON_CartoonNode in "Lamp Influence"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Rim Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_CartoonNode in "Rim Amount"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Rim Power"  NodeSocketFloat  2.5
+node HALCYON_CartoonNode in "Self-Illumination"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_CartoonNode in "Emission Strength"  NodeSocketFloat  1
+node HALCYON_CartoonNode in "Opacity"  NodeSocketFloat  1
+node HALCYON_CartoonNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_CartoonNode in "Light Azimuth"  NodeSocketFloat  35
+node HALCYON_CartoonNode in "Light Elevation"  NodeSocketFloat  30
+node HALCYON_CartoonNode in "Screen Shadow"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Screen Shadow Length"  NodeSocketFloat  24
+node HALCYON_CartoonNode in "Rim Width"  NodeSocketFloat  4
+node HALCYON_CartoonNode in "Airbrush"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Airbrush Color"  NodeSocketColor  (0.82, 0.62, 0.62, 1)
+node HALCYON_CartoonNode in "Airbrush Width"  NodeSocketFloat  0.35
+node HALCYON_CartoonNode in "Hair Shine"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Hair Shine Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_CartoonNode in "Hair Shine Height"  NodeSocketFloat  0.78
+node HALCYON_CartoonNode in "Hair Shine Width"  NodeSocketFloat  0.06
+node HALCYON_CartoonNode in "Hair Shine Wave"  NodeSocketFloat  0.03
+node HALCYON_CartoonNode in "Hair Shine Waves"  NodeSocketFloat  6
+node HALCYON_CartoonNode in "Hair Shine Softness"  NodeSocketFloat  0.01
+node HALCYON_CartoonNode in "Hair Shine Second"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Hair Shine Angle"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Hair Shine Follow"  NodeSocketFloat  0
+node HALCYON_CartoonNode in "Hair Shine Second Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_CartoonNode out "Surface"  NodeSocketShader
+node HALCYON_ConsoleShaderNode  "Console Emulation Shader"
+node HALCYON_ConsoleShaderNode .console  Enum  'PS1'  {GAMECUBE|MODEL2|MODEL3|DS|PS1|PS2|PSP|SATURN|N64|SYSTEM22|DREAMCAST|PC_FIXED|PCX|MEGADRIVE|SUPERFX|JAGUAR|THREEDO|RENDERWARE}  "Console"
+node HALCYON_ConsoleShaderNode .gc_type  Enum  'LIT'  {LIT|VERTEX}  "Shader Type"
+node HALCYON_ConsoleShaderNode .gc_diffuse_fn  Enum  'CLAMP'  {CLAMP|SIGN|NONE}  "Diffuse Function"
+node HALCYON_ConsoleShaderNode .gc_attn_fn  Enum  'SPEC'  {SPEC|SPOT|NONE}  "Attenuation Function"
+node HALCYON_ConsoleShaderNode .gc_material_src  Enum  'REG'  {REG|VTX}  "Material Source"
+node HALCYON_ConsoleShaderNode .m2_type  Enum  'LIT'  {LIT|FIXED}  "Shader Type"
+node HALCYON_ConsoleShaderNode .m2_specular  Enum  'P4'  {OFF|P1|P2|P4|P8}  "Specular Control"
+node HALCYON_ConsoleShaderNode .m3_type  Enum  'SMOOTH'  {SMOOTH|FIXED}  "Shader Type"
+node HALCYON_ConsoleShaderNode .m3_specular  Enum  'P16'  {OFF|P8|P16|P32|P64}  "Specular"
+node HALCYON_ConsoleShaderNode .m3_sun_clamp  Bool  True  "Sun Clamp"
+node HALCYON_ConsoleShaderNode .m3_alpha_steps  Bool  False  "Alpha Steps (32)"
+node HALCYON_ConsoleShaderNode .luma_gamma  Float  1  [0.1..4]  "Luma Ramp Gamma"
+node HALCYON_ConsoleShaderNode .ds_type  Enum  'MODULATE'  {MODULATE|DECAL|TOON|HIGHLIGHT}  "Polygon Mode"
+node HALCYON_ConsoleShaderNode .ds_table  Enum  'PIN'  {LINEAR|SOFT|PIN|CUSTOM}  "Shininess Table"
+node HALCYON_ConsoleShaderNode .ps1_type  Enum  'GOURAUD'  {GOURAUD|FLAT|RAW}  "Primitive"
+node HALCYON_ConsoleShaderNode .ps2_type  Enum  'MODULATE'  {MODULATE|DECAL|HIGHLIGHT|HIGHLIGHT2}  "Texture Function"
+node HALCYON_ConsoleShaderNode .psp_type  Enum  'MODULATE'  {MODULATE|DECAL|REPLACE|ADD|FLAT}  "Texture Function"
+node HALCYON_ConsoleShaderNode .sat_type  Enum  'GOURAUD'  {GOURAUD|REPLACE|HALF_LUM|MESH}  "Colour Calculation"
+node HALCYON_ConsoleShaderNode .n64_type  Enum  'MODULATE'  {MODULATE|DECAL|SHADE|BLENDRGBA|VERTEX}  "Combiner Preset"
+node HALCYON_ConsoleShaderNode .s22_type  Enum  'LIT'  {LIT|FIXED}  "Shader Type"
+node HALCYON_ConsoleShaderNode .dc_type  Enum  'PACKED'  {PACKED|INTENSITY|DECAL|FLAT}  "Vertex Format"
+node HALCYON_ConsoleShaderNode .pc_type  Enum  'GOURAUD_SEP'  {GOURAUD_SEP|GOURAUD|FLAT_GL|FLAT_D3D}  "Shading"
+node HALCYON_ConsoleShaderNode .pc_texture_op  Enum  'MODULATE'  {MODULATE|MODULATE2X|MODULATE4X|ADD|ADDSIGNED}  "Texture Op"
+node HALCYON_ConsoleShaderNode .pc_local_viewer  Bool  True  "Local Viewer"
+node HALCYON_ConsoleShaderNode .pc_color_vertex  Bool  False  "Colour Vertex"
+node HALCYON_ConsoleShaderNode .pcx_base  Enum  'MEAN'  {MEAN|FIRST}  "Base Colour"
+node HALCYON_ConsoleShaderNode .md_type  Enum  'AUTO'  {AUTO|NORMAL|SHADOW|HIGHLIGHT}  "S/H Mode"
+node HALCYON_ConsoleShaderNode .sfx_type  Enum  'DITHER'  {DITHER|SOLID}  "Fill"
+node HALCYON_ConsoleShaderNode .jag_type  Enum  'GOURAUD'  {GOURAUD|FLAT}  "Blitter Mode"
+node HALCYON_ConsoleShaderNode .tdo_type  Enum  'PIXC'  {PIXC}  "Cel Shading"
+node HALCYON_ConsoleShaderNode .rw_type  Enum  'PRELIT'  {DEFAULT|PRELIT|UNLIT}  "Geometry Flags"
+node HALCYON_ConsoleShaderNode .rw_platform  Enum  'PS2'  {PS2|GC|PC}  "Platform"
+node HALCYON_ConsoleShaderNode .rw_specular  Enum  'NONE'  {NONE|PLUGIN}  "Specular"
+node HALCYON_ConsoleShaderNode .rw_matfx  Enum  'NONE'  {NONE|ENVMAP|BUMPMAP|BUMPENVMAP|DUAL}  "Material Effect"
+node HALCYON_ConsoleShaderNode .rw_dual_blend  Enum  'MODULATE'  {MODULATE|ADD|ALPHA}  "Dual Blend"
+node HALCYON_ConsoleShaderNode .rate  Enum  'MACHINE'  {MACHINE|SCENE|VERTEX|FACE}  "Rate"
+node HALCYON_ConsoleShaderNode .light_limit  Bool  False  "Machine's Light Limit"
+node HALCYON_ConsoleShaderNode .toon_steps  Int  2  [1..16]  "Toon Steps"
+node HALCYON_ConsoleShaderNode in "Diffuse Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_ConsoleShaderNode in "Diffuse Level"  NodeSocketFloat  1
+node HALCYON_ConsoleShaderNode in "Specular Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ConsoleShaderNode in "Specular Level"  NodeSocketFloat  0.5
+node HALCYON_ConsoleShaderNode in "Glossiness"  NodeSocketFloat  25
+node HALCYON_ConsoleShaderNode in "Soften"  NodeSocketFloat  0  (hidden)
+node HALCYON_ConsoleShaderNode in "Ambient"  NodeSocketFloat  1
+node HALCYON_ConsoleShaderNode in "Self-Illumination"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ConsoleShaderNode in "Opacity"  NodeSocketFloat  1
+node HALCYON_ConsoleShaderNode in "Toon Size"  NodeSocketFloat  0.5  (hidden)
+node HALCYON_ConsoleShaderNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ConsoleShaderNode in "Bump Strength"  NodeSocketFloat  1
+node HALCYON_ConsoleShaderNode in "Bump Height"  NodeSocketFloat  0.5
+node HALCYON_ConsoleShaderNode in "Vertex Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ConsoleShaderNode in "Vertex Color Mix"  NodeSocketFloat  0
+node HALCYON_ConsoleShaderNode in "Reflection"  NodeSocketFloat  0
+node HALCYON_ConsoleShaderNode in "Reflection Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_ConsoleShaderNode in "Edge Opacity"  NodeSocketFloat  1
+node HALCYON_ConsoleShaderNode in "Fog Burn-Through"  NodeSocketFloat  0  (hidden)
+node HALCYON_ConsoleShaderNode in "Fog Bias"  NodeSocketFloat  0  (hidden)
+node HALCYON_ConsoleShaderNode in "Fog Bank"  NodeSocketFloat  0  (hidden)
+node HALCYON_ConsoleShaderNode in "Prelit Color"  NodeSocketColor  (1, 1, 1, 1)  (hidden)
+node HALCYON_ConsoleShaderNode in "Night Color"  NodeSocketColor  (0.2, 0.2, 0.3, 1)  (hidden)
+node HALCYON_ConsoleShaderNode in "Night Blend"  NodeSocketFloat  0  (hidden)
+node HALCYON_ConsoleShaderNode in "Env Map"  NodeSocketColor  (0, 0, 0, 1)  (hidden)
+node HALCYON_ConsoleShaderNode in "Env Map Coefficient"  NodeSocketFloat  0  (hidden)
+node HALCYON_ConsoleShaderNode in "Dual Texture"  NodeSocketColor  (1, 1, 1, 1)  (hidden)
+node HALCYON_ConsoleShaderNode out "Surface"  NodeSocketShader
+node HALCYON_VolumeNode  "Halcyon Volume"
+node HALCYON_VolumeNode .model  Enum  'HG'  {HG|UNIFORM|DUAL|RAYLEIGH|HAZE|MURKY|FOG|COMBUSTION}  "Model"
+node HALCYON_VolumeNode .shape  Enum  'MESH'  {MESH|BOX|SPHERE|CYLINDER}  "Shape"
+node HALCYON_VolumeNode .voxels  Int  0  [0..512]  "Voxels"
+node HALCYON_VolumeNode in "Density"  NodeSocketFloat  1
+node HALCYON_VolumeNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_VolumeNode in "Absorption"  NodeSocketFloat  0
+node HALCYON_VolumeNode in "Anisotropy"  NodeSocketFloat  0
+node HALCYON_VolumeNode in "Emission Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_VolumeNode in "Emission Strength"  NodeSocketFloat  0
+node HALCYON_VolumeNode in "Edge Threshold"  NodeSocketFloat  0
+node HALCYON_VolumeNode in "Edge Softness"  NodeSocketFloat  0.25
+node HALCYON_VolumeNode in "Bands"  NodeSocketFloat  0
+node HALCYON_VolumeNode in "Shadow Tint"  NodeSocketColor  (0.35, 0.3, 0.5, 1)
+node HALCYON_VolumeNode in "Tint Amount"  NodeSocketFloat  0
+node HALCYON_VolumeNode out "Volume"  NodeSocketShader
+node HALCYON_HaloNode  "Halo"
+node HALCYON_HaloNode .hardness  Int  50  [0..127]  "Hardness"
+node HALCYON_HaloNode .seed  Int  0  [0..255]  "Seed"
+node HALCYON_HaloNode .animate_seed  Bool  False  "Animate Seed"
+node HALCYON_HaloNode .rings  Bool  False  "Rings"
+node HALCYON_HaloNode .ring_count  Int  4  [1..24]  "Ring Count"
+node HALCYON_HaloNode .rings_even  Bool  False  "Even Rings"
+node HALCYON_HaloNode .ring_width  Float  1  [0.05..8]  "Ring Width"
+node HALCYON_HaloNode .lines  Bool  False  "Lines"
+node HALCYON_HaloNode .line_count  Int  12  [1..250]  "Line Count"
+node HALCYON_HaloNode .line_width  Float  1  [0.05..8]  "Line Width"
+node HALCYON_HaloNode .star  Bool  False  "Star"
+node HALCYON_HaloNode .star_tips  Int  4  [3..50]  "Star Tips"
+node HALCYON_HaloNode .shape  Enum  'DISC'  {DISC|RING|HEX|DIAMOND|TRIANGLE|PENTAGON|OCTAGON|CROSS|SQUARE|STAR|HEART|IMAGE}  "Shape"
+node HALCYON_HaloNode .image  Pointer  -> Image  "Halo Image"
+node HALCYON_HaloNode .noise  Float  0  [0..1]  "Noise"
+node HALCYON_HaloNode .noise_scale  Float  4  [0.2..32]  "Noise Scale"
+node HALCYON_HaloNode .bolts  Int  0  [0..24]  "Bolts"
+node HALCYON_HaloNode .bolt_width  Float  1  [0.05..8]  "Bolt Width"
+node HALCYON_HaloNode .bolt_own_color  Bool  False  "Bolt Own Colour"
+node HALCYON_HaloNode .rays  Int  0  [0..64]  "Rays"
+node HALCYON_HaloNode .ray_sharp  Float  8  [0.5..64]  "Ray Sharpness"
+node HALCYON_HaloNode .ray_own_color  Bool  False  "Ray Own Colour"
+node HALCYON_HaloNode .gradient  Bool  False  "Gradient"
+node HALCYON_HaloNode .gradient_type  Enum  'RADIAL'  {RADIAL|ANGULAR|HORIZONTAL|VERTICAL|DIAGONAL}  "Gradient Type"
+node HALCYON_HaloNode .gradient_noise  Float  0  [0..1]  "Gradient Noise"
+node HALCYON_HaloNode .aspect  Float  1  [0.05..20]  "Aspect"
+node HALCYON_HaloNode .rotation  Float  0  [-6.2832..6.2832]  "Rotation"
+node HALCYON_HaloNode .rand_hue  Float  0  [0..1]  "Random Hue"
+node HALCYON_HaloNode .rand_sat  Float  0  [0..1]  "Random Saturation"
+node HALCYON_HaloNode .rand_val  Float  0  [0..1]  "Random Value"
+node HALCYON_HaloNode .hue_shift  Float  0  [-1..1]  "Hue Shift"
+node HALCYON_HaloNode .sat_shift  Float  1  [0..2]  "Saturation Shift"
+node HALCYON_HaloNode .val_shift  Float  1  [0..4]  "Value Shift"
+node HALCYON_HaloNode .pulse  Float  0  [0..1]  "Pulse"
+node HALCYON_HaloNode .flicker  Float  0  [0..1]  "Flicker"
+node HALCYON_HaloNode .spin  Float  0  [-16..16]  "Spin"
+node HALCYON_HaloNode .anim_speed  Float  1  [0..8]  "Anim Speed"
+node HALCYON_HaloNode .pulse_speed  Float  1  [0..20]  "Pulse Speed"
+node HALCYON_HaloNode .flicker_speed  Float  1  [0..20]  "Flicker Speed"
+node HALCYON_HaloNode .noise_speed  Float  1  [0..20]  "Noise Speed"
+node HALCYON_HaloNode .bolt_speed  Float  1  [0..20]  "Bolt Speed"
+node HALCYON_HaloNode .grad_noise_speed  Float  1  [0..20]  "Gradient Noise Speed"
+node HALCYON_HaloNode .xalpha  Bool  False  "Extreme Alpha"
+node HALCYON_HaloNode .soft  Bool  False  "Soft"
+node HALCYON_HaloNode .shaded  Bool  False  "Shaded"
+node HALCYON_HaloNode .puno  Bool  False  "Vertex Normal"
+node HALCYON_HaloNode .falloff  Enum  'BI'  {BI|GAUSSIAN|LINEAR|QUADRATIC|HARD|RING_ONLY}  "Falloff"
+node HALCYON_HaloNode .ring_inner  Float  0.6  [0..0.99]  "Ring Inner"
+node HALCYON_HaloNode .blend  Enum  'ADD_SLIDER'  {ADD_SLIDER|ALPHA|ADDITIVE|SCREEN}  "Blend"
+node HALCYON_HaloNode .depth_mode  Enum  'ZBUFFER'  {ZBUFFER|OVER}  "Depth"
+node HALCYON_HaloNode .glow_own_color  Bool  False  "Glow Own Colour"
+node HALCYON_HaloNode .ui_page  Enum  'CORE'  {CORE|TRIM|ENERGY|COLOR|MOTION|ADVANCED}  "Page"
+node HALCYON_HaloNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_HaloNode in "Size"  NodeSocketFloat  0.5
+node HALCYON_HaloNode in "Alpha"  NodeSocketFloat  1
+node HALCYON_HaloNode in "Add"  NodeSocketFloat  0
+node HALCYON_HaloNode in "Edge Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_HaloNode in "Ramp"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_HaloNode in "Ring Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_HaloNode in "Line Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_HaloNode in "Ray Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_HaloNode in "Bolt Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_HaloNode in "Fade Near"  NodeSocketFloat  0
+node HALCYON_HaloNode in "Fade Far"  NodeSocketFloat  0
+node HALCYON_HaloNode in "Stretch"  NodeSocketFloat  1
+node HALCYON_HaloNode in "Stretch Angle"  NodeSocketFloat  0
+node HALCYON_HaloNode in "Glow Size"  NodeSocketFloat  0
+node HALCYON_HaloNode in "Glow Strength"  NodeSocketFloat  1
+node HALCYON_HaloNode in "Glow Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_HaloNode out "Halo"  NodeSocketShader
+node HALCYON_BIMaterialNode  "BI Material"
+node HALCYON_BIMaterialNode .diff_shader  Enum  'LAMBERT'  {LAMBERT|OREN_NAYAR|TOON|MINNAERT|FRESNEL}  "Diffuse"
+node HALCYON_BIMaterialNode .spec_shader  Enum  'COOKTORR'  {COOKTORR|PHONG|BLINN|TOON|WARDISO}  "Specular"
+node HALCYON_BIMaterialNode .shadeless  Bool  False  "Shadeless"
+node HALCYON_BIMaterialNode .use_cubic  Bool  False  "Cubic Interpolation"
+node HALCYON_BIMaterialNode .use_tangent_v  Bool  False  "Tangent Shading"
+node HALCYON_BIMaterialNode .use_transparency  Bool  False  "Transparency"
+node HALCYON_BIMaterialNode .transp_mode  Enum  'Z_TRANSPARENCY'  {Z_TRANSPARENCY|RAYTRACE}  "Type"
+node HALCYON_BIMaterialNode .use_mirror  Bool  False  "Mirror"
+node HALCYON_BIMaterialNode .use_ramp_dif  Bool  False  "Diffuse Ramp"
+node HALCYON_BIMaterialNode .ramp_dif_input  Enum  'SHADER'  {SHADER|ENERGY|NORMAL|RESULT}  "Input"
+node HALCYON_BIMaterialNode .ramp_dif_blend  Enum  'MIX'  {MIX|ADD|MULT|SUB|SCREEN|DIV|DIFF|DARK|LIGHT|OVERLAY|DODGE|BURN|HUE|SAT|VAL|COLOR|SOFT|LINEAR}  "Blend"
+node HALCYON_BIMaterialNode .ramp_dif_factor  Float  1  [0..1]  "Factor"
+node HALCYON_BIMaterialNode .ramp_dif_ipo  Enum  'LINEAR'  {LINEAR|EASE|B_SPLINE|CARDINAL|CONSTANT}  "Interpolation"
+node HALCYON_BIMaterialNode .dif_stops  Collection  of HalcyonBIRampStop
+node HALCYON_BIMaterialNode .dif_ramp_tex  String  ''
+node HALCYON_BIMaterialNode .use_ramp_spec  Bool  False  "Specular Ramp"
+node HALCYON_BIMaterialNode .ramp_spec_input  Enum  'SHADER'  {SHADER|ENERGY|NORMAL|RESULT}  "Input"
+node HALCYON_BIMaterialNode .ramp_spec_blend  Enum  'MIX'  {MIX|ADD|MULT|SUB|SCREEN|DIV|DIFF|DARK|LIGHT|OVERLAY|DODGE|BURN|HUE|SAT|VAL|COLOR|SOFT|LINEAR}  "Blend"
+node HALCYON_BIMaterialNode .ramp_spec_factor  Float  1  [0..1]  "Factor"
+node HALCYON_BIMaterialNode .ramp_spec_ipo  Enum  'LINEAR'  {LINEAR|EASE|B_SPLINE|CARDINAL|CONSTANT}  "Interpolation"
+node HALCYON_BIMaterialNode .spec_stops  Collection  of HalcyonBIRampStop
+node HALCYON_BIMaterialNode .spec_ramp_tex  String  ''
+node HALCYON_BIMaterialNode .use_mist  Bool  True  "Use Mist"
+node HALCYON_BIMaterialNode .vcol_paint  Bool  False  "Vertex Color Paint"
+node HALCYON_BIMaterialNode .vcol_light  Bool  False  "Vertex Color Light"
+node HALCYON_BIMaterialNode .light_group  String  ''  "Light Group"
+node HALCYON_BIMaterialNode .light_group_exclusive  Bool  False  "Exclusive"
+node HALCYON_BIMaterialNode .shadow_receive  Bool  True  "Receive"
+node HALCYON_BIMaterialNode .shadow_cast  Bool  True  "Cast"
+node HALCYON_BIMaterialNode .shadow_cast_only  Bool  False  "Cast Only"
+node HALCYON_BIMaterialNode .shadow_only  Bool  False  "Shadows Only"
+node HALCYON_BIMaterialNode .sbias  Float  0  [0..0.25]  "Shadow Bias"
+node HALCYON_BIMaterialNode .raybias  Bool  False  "Ray Bias"
+node HALCYON_BIMaterialNode .use_obcolor  Bool  False  "Object Color"
+node HALCYON_BIMaterialNode .sss_enable  Bool  False  "Subsurface Scattering"
+node HALCYON_BIMaterialNode .sss_scale  Float  0.1  [0.0001..1000]  "Scale"
+node HALCYON_BIMaterialNode .sss_radius  FloatVector  (1, 1, 1)  [0.0001..'']  "Radius"
+node HALCYON_BIMaterialNode .sss_color  FloatVector  (1, 1, 1)  [0..1]  "Scattering Color"
+node HALCYON_BIMaterialNode .sss_ior  Float  1.3  [0.1..2]  "IOR"
+node HALCYON_BIMaterialNode .sss_error  Float  0.05  [0.0001..10]  "Error"
+node HALCYON_BIMaterialNode .sss_colfac  Float  1  [0..1]  "Color Factor"
+node HALCYON_BIMaterialNode .sss_texfac  Float  0  [0..1]  "Texture Factor"
+node HALCYON_BIMaterialNode .sss_front  Float  1  [0..2]  "Front"
+node HALCYON_BIMaterialNode .sss_back  Float  1  [0..10]  "Back"
+node HALCYON_BIMaterialNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_BIMaterialNode in "Intensity"  NodeSocketFloat  0.8
+node HALCYON_BIMaterialNode in "Roughness"  NodeSocketFloat  0.5  (hidden)
+node HALCYON_BIMaterialNode in "Darkness"  NodeSocketFloat  1  (hidden)
+node HALCYON_BIMaterialNode in "Toon Size"  NodeSocketFloat  0.5  (hidden)
+node HALCYON_BIMaterialNode in "Toon Smooth"  NodeSocketFloat  0.1  (hidden)
+node HALCYON_BIMaterialNode in "Fresnel"  NodeSocketFloat  0.1  (hidden)
+node HALCYON_BIMaterialNode in "Fresnel Factor"  NodeSocketFloat  0.5  (hidden)
+node HALCYON_BIMaterialNode in "Specular Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_BIMaterialNode in "Specular Intensity"  NodeSocketFloat  0.5
+node HALCYON_BIMaterialNode in "Hardness"  NodeSocketFloat  50
+node HALCYON_BIMaterialNode in "Refr"  NodeSocketFloat  4  (hidden)
+node HALCYON_BIMaterialNode in "Slope"  NodeSocketFloat  0.1  (hidden)
+node HALCYON_BIMaterialNode in "Spec Toon Size"  NodeSocketFloat  0.5  (hidden)
+node HALCYON_BIMaterialNode in "Spec Toon Smooth"  NodeSocketFloat  0.1  (hidden)
+node HALCYON_BIMaterialNode in "Emit"  NodeSocketFloat  0
+node HALCYON_BIMaterialNode in "Ambient"  NodeSocketFloat  1
+node HALCYON_BIMaterialNode in "Translucency"  NodeSocketFloat  0
+node HALCYON_BIMaterialNode in "Alpha"  NodeSocketFloat  1  (hidden)
+node HALCYON_BIMaterialNode in "Transp Fresnel"  NodeSocketFloat  0  (hidden)
+node HALCYON_BIMaterialNode in "Transp Blend"  NodeSocketFloat  1.25  (hidden)
+node HALCYON_BIMaterialNode in "Transp Specular"  NodeSocketFloat  1  (hidden)
+node HALCYON_BIMaterialNode in "Ray IOR"  NodeSocketFloat  1.3  (hidden)
+node HALCYON_BIMaterialNode in "Filter"  NodeSocketFloat  0  (hidden)
+node HALCYON_BIMaterialNode in "Mirror"  NodeSocketFloat  0  (hidden)
+node HALCYON_BIMaterialNode in "Mirror Color"  NodeSocketColor  (1, 1, 1, 1)  (hidden)
+node HALCYON_BIMaterialNode in "Mirror Fresnel"  NodeSocketFloat  0  (hidden)
+node HALCYON_BIMaterialNode in "Mirror Blend"  NodeSocketFloat  1.25  (hidden)
+node HALCYON_BIMaterialNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_BIMaterialNode in "Bump Strength"  NodeSocketFloat  1
+node HALCYON_BIMaterialNode in "Bump Height"  NodeSocketFloat  0.5
+node HALCYON_BIMaterialNode out "Surface"  NodeSocketShader
+node HALCYON_BIInfluenceNode  "BI Influence"
+node HALCYON_BIInfluenceNode .blend  Enum  'MIX'  {MIX|MUL|ADD|SUB|DIV|DARK|DIFF|LIGHT|SCREEN|OVERLAY|SOFT|LINEAR}  "Blend"
+node HALCYON_BIInfluenceNode .tex_rgb  Bool  False  "Texture Yields RGB"
+node HALCYON_BIInfluenceNode .rgbtoint  Bool  False  "RGB to Intensity"
+node HALCYON_BIInfluenceNode .negative  Bool  False  "Negative"
+node HALCYON_BIInfluenceNode .alphamix  Bool  False  "Alpha Mix"
+node HALCYON_BIInfluenceNode .calc_alpha  Bool  False  "Calculate Alpha"
+node HALCYON_BIInfluenceNode .neg_alpha  Bool  False  "Negate Alpha"
+node HALCYON_BIInfluenceNode in "Base"  NodeSocketFloat  0.5
+node HALCYON_BIInfluenceNode in "Intensity"  NodeSocketFloat  0
+node HALCYON_BIInfluenceNode in "Factor"  NodeSocketFloat  1
+node HALCYON_BIInfluenceNode in "DVar"  NodeSocketFloat  1
+node HALCYON_BIInfluenceNode in "Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_BIInfluenceNode in "Alpha"  NodeSocketFloat  1
+node HALCYON_BIInfluenceNode out "Value"  NodeSocketFloat  0
+node HALCYON_BIRGBBlendNode  "BI Color Influence"
+node HALCYON_BIRGBBlendNode .blend  Enum  'MIX'  {MIX|MUL|ADD|SUB|DIV|DARK|DIFF|LIGHT|SCREEN|OVERLAY|HUE|SAT|VAL|COLOR|SOFT|LINEAR}  "Blend"
+node HALCYON_BIRGBBlendNode .tex_rgb  Bool  False  "Texture Yields RGB"
+node HALCYON_BIRGBBlendNode .rgbtoint  Bool  False  "RGB to Intensity"
+node HALCYON_BIRGBBlendNode .negative  Bool  False  "Negative"
+node HALCYON_BIRGBBlendNode .alphamix  Bool  False  "Alpha Mix"
+node HALCYON_BIRGBBlendNode .calc_alpha  Bool  False  "Calculate Alpha"
+node HALCYON_BIRGBBlendNode .neg_alpha  Bool  False  "Negate Alpha"
+node HALCYON_BIRGBBlendNode .map_alpha  Bool  False  "Slot Also Maps Alpha"
+node HALCYON_BIRGBBlendNode in "Base"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_BIRGBBlendNode in "Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_BIRGBBlendNode in "Intensity"  NodeSocketFloat  0
+node HALCYON_BIRGBBlendNode in "Alpha"  NodeSocketFloat  1
+node HALCYON_BIRGBBlendNode in "Factor"  NodeSocketFloat  1
+node HALCYON_BIRGBBlendNode in "Slot Color"  NodeSocketColor  (1, 0, 1, 1)
+node HALCYON_BIRGBBlendNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_CodeNode  "Coded Shader"
+node HALCYON_CodeNode .language  Enum  'GLSL'  {GLSL|HLSL}  "Language"
+node HALCYON_CodeNode .needs_rebuild  Bool  False
+node HALCYON_CodeNode .source  Pointer  -> Text  "Text"
+node HALCYON_CodeNode .source_text  String  ''  "Inline Source"
+node HALCYON_CodeNode .as_surface  Bool  False  "Output as Surface"
+node HALCYON_CodeNode .error  String  ''  "Error"
+node HALCYON_CodeNode .warn  String  ''  "Warning"
+node HALCYON_CodeNode in "Base Color"  NodeSocketVector  (0.85, 0.45, 0.2)
+node HALCYON_CodeNode in "Bands"  NodeSocketFloat  6
+node HALCYON_CodeNode in "Rim Power"  NodeSocketFloat  2.5
+node HALCYON_CodeNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_PosterizeNode  "Posterize"
+node HALCYON_PosterizeNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_PosterizeNode in "Levels"  NodeSocketFloat  8
+node HALCYON_PosterizeNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_DitherNode  "Ordered Dither"
+node HALCYON_DitherNode .pattern  Enum  'BAYER4'  {BAYER2|BAYER4|BAYER8|HALFTONE}  "Pattern"
+node HALCYON_DitherNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_DitherNode in "Levels"  NodeSocketFloat  4
+node HALCYON_DitherNode in "Strength"  NodeSocketFloat  1
+node HALCYON_DitherNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_DepthCueNode  "Depth Cue"
+node HALCYON_DepthCueNode .mode  Enum  'LINEAR'  {LINEAR|EXP|EXP2|TABLE16}  "Falloff"
+node HALCYON_DepthCueNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_DepthCueNode in "Fog Color"  NodeSocketColor  (0.5, 0.55, 0.65, 1)
+node HALCYON_DepthCueNode in "Start"  NodeSocketFloat  5
+node HALCYON_DepthCueNode in "End"  NodeSocketFloat  40
+node HALCYON_DepthCueNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ScreenInfoNode  "Screen Info"
+node HALCYON_ScreenInfoNode out "Screen UV"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ScreenInfoNode out "Pixel"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ScreenInfoNode out "Depth"  NodeSocketFloat  0
+node HALCYON_ScreenInfoNode out "Facing"  NodeSocketFloat  0
+node HALCYON_ScreenInfoNode out "Frame"  NodeSocketFloat  0
+node HALCYON_ScreenInfoNode out "Time"  NodeSocketFloat  0
+node HALCYON_PixelateNode  "Pixelate"
+node HALCYON_PixelateNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_PixelateNode in "Pixels X"  NodeSocketFloat  64
+node HALCYON_PixelateNode in "Pixels Y"  NodeSocketFloat  64
+node HALCYON_PixelateNode in "Pixels Z"  NodeSocketFloat  0
+node HALCYON_PixelateNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ScrollNode  "UV Scroll"
+node HALCYON_ScrollNode .animate  Bool  True  "Animate"
+node HALCYON_ScrollNode .fps  Int  0  [0..60]  "Steps Per Second"
+node HALCYON_ScrollNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ScrollNode in "Scroll X"  NodeSocketFloat  0.1
+node HALCYON_ScrollNode in "Scroll Y"  NodeSocketFloat  0
+node HALCYON_ScrollNode in "Spin"  NodeSocketFloat  0
+node HALCYON_ScrollNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ScanlinesNode  "Scanlines"
+node HALCYON_ScanlinesNode .animate  Bool  False  "Roll"
+node HALCYON_ScanlinesNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_ScanlinesNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ScanlinesNode in "Lines"  NodeSocketFloat  240
+node HALCYON_ScanlinesNode in "Darkness"  NodeSocketFloat  0.4
+node HALCYON_ScanlinesNode in "Thickness"  NodeSocketFloat  0.5
+node HALCYON_ScanlinesNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_PaletteNode  "Hardware Palette"
+node HALCYON_PaletteNode .palette  Enum  'EGA'  {EGA|C64|CGA|GAMEBOY|GRAY4|GRAY16|RGB332}  "Palette"
+node HALCYON_PaletteNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_PaletteNode in "Mix"  NodeSocketFloat  1
+node HALCYON_PaletteNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_PaletteNode out "Index"  NodeSocketFloat  0
+node HALCYON_ColorCycleNode  "Color Cycle"
+node HALCYON_ColorCycleNode .animate  Bool  True  "Animate"
+node HALCYON_ColorCycleNode in "Fac"  NodeSocketFloat  0
+node HALCYON_ColorCycleNode in "Speed"  NodeSocketFloat  0.5
+node HALCYON_ColorCycleNode in "Steps"  NodeSocketFloat  0
+node HALCYON_ColorCycleNode out "Fac"  NodeSocketFloat  0
+node HALCYON_FlipbookNode  "Flipbook"
+node HALCYON_FlipbookNode .animate  Bool  True  "Animate"
+node HALCYON_FlipbookNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_FlipbookNode in "Columns"  NodeSocketFloat  4
+node HALCYON_FlipbookNode in "Rows"  NodeSocketFloat  4
+node HALCYON_FlipbookNode in "Rate"  NodeSocketFloat  8
+node HALCYON_FlipbookNode in "Cell Offset"  NodeSocketFloat  0
+node HALCYON_FlipbookNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_UVWaveNode  "UV Wave"
+node HALCYON_UVWaveNode .animate  Bool  True  "Animate"
+node HALCYON_UVWaveNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_UVWaveNode in "Amplitude X"  NodeSocketFloat  0.02
+node HALCYON_UVWaveNode in "Amplitude Y"  NodeSocketFloat  0.02
+node HALCYON_UVWaveNode in "Frequency"  NodeSocketFloat  8
+node HALCYON_UVWaveNode in "Speed"  NodeSocketFloat  1
+node HALCYON_UVWaveNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_HalftoneNode  "Halftone"
+node HALCYON_HalftoneNode in "Color"  NodeSocketColor  (0.5, 0.5, 0.5, 1)
+node HALCYON_HalftoneNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_HalftoneNode in "Dots"  NodeSocketFloat  24
+node HALCYON_HalftoneNode in "Angle"  NodeSocketFloat  45
+node HALCYON_HalftoneNode in "Ink Color"  NodeSocketColor  (0.05, 0.05, 0.05, 1)
+node HALCYON_HalftoneNode in "Paper Color"  NodeSocketColor  (0.95, 0.93, 0.88, 1)
+node HALCYON_HalftoneNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_HalftoneNode out "Fac"  NodeSocketFloat  0
+node HALCYON_ThresholdNode  "Threshold"
+node HALCYON_ThresholdNode in "Fac"  NodeSocketFloat  0.5
+node HALCYON_ThresholdNode in "Level"  NodeSocketFloat  0.5
+node HALCYON_ThresholdNode in "Smooth"  NodeSocketFloat  0
+node HALCYON_ThresholdNode out "Fac"  NodeSocketFloat  0
+node HALCYON_QuantizeNode  "Quantize"
+node HALCYON_QuantizeNode in "Fac"  NodeSocketFloat  0.5
+node HALCYON_QuantizeNode in "Steps"  NodeSocketFloat  4
+node HALCYON_QuantizeNode out "Fac"  NodeSocketFloat  0
+node HALCYON_NormalMapNode  "Normal Map+"
+node HALCYON_NormalMapNode .space  Enum  'TANGENT'  {TANGENT|OBJECT|WORLD}  "Space"
+node HALCYON_NormalMapNode .map_type  Enum  'OPENGL'  {OPENGL|DIRECTX}  "Type"
+node HALCYON_NormalMapNode in "Color"  NodeSocketColor  (0.5, 0.5, 1, 1)
+node HALCYON_NormalMapNode in "Strength"  NodeSocketFloat  1
+node HALCYON_NormalMapNode out "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_NormalMixNode  "Normal Mix"
+node HALCYON_NormalMixNode .mode  Enum  'DETAIL'  {DETAIL|ADD|MIX}  "Mode"
+node HALCYON_NormalMixNode in "Base"  NodeSocketVector  (0, 0, 0)
+node HALCYON_NormalMixNode in "Detail"  NodeSocketVector  (0, 0, 0)
+node HALCYON_NormalMixNode in "Factor"  NodeSocketFloat  1
+node HALCYON_NormalMixNode out "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_AltitudeSlopeNode  "Altitude & Slope"
+node HALCYON_AltitudeSlopeNode in "Minimum"  NodeSocketFloat  0
+node HALCYON_AltitudeSlopeNode in "Maximum"  NodeSocketFloat  10
+node HALCYON_AltitudeSlopeNode in "Noise"  NodeSocketFloat  0
+node HALCYON_AltitudeSlopeNode in "Noise Scale"  NodeSocketFloat  4
+node HALCYON_AltitudeSlopeNode out "Altitude"  NodeSocketFloat  0
+node HALCYON_AltitudeSlopeNode out "Factor"  NodeSocketFloat  0
+node HALCYON_AltitudeSlopeNode out "Slope"  NodeSocketFloat  0
+node HALCYON_AltitudeSlopeNode out "Orientation"  NodeSocketFloat  0
+node HALCYON_FacingNode  "Facing"
+node HALCYON_FacingNode in "Power"  NodeSocketFloat  1
+node HALCYON_FacingNode in "IOR"  NodeSocketFloat  1.45
+node HALCYON_FacingNode out "Facing"  NodeSocketFloat  0
+node HALCYON_FacingNode out "Incidence"  NodeSocketFloat  0
+node HALCYON_FacingNode out "Fresnel"  NodeSocketFloat  0
+node HALCYON_IridescentNode  "Iridescent"
+node HALCYON_IridescentNode .mode  Enum  'SPECTRUM'  {SPECTRUM|THIN_FILM|PEARL|OIL}  "Type"
+node HALCYON_IridescentNode in "Shift"  NodeSocketFloat  0
+node HALCYON_IridescentNode in "Scale"  NodeSocketFloat  1
+node HALCYON_IridescentNode in "Saturation"  NodeSocketFloat  1
+node HALCYON_IridescentNode in "Tint"  NodeSocketColor  (0.72, 0.48, 0.85, 1)
+node HALCYON_IridescentNode in "Noise Scale"  NodeSocketFloat  6
+node HALCYON_IridescentNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_IridescentNode out "Factor"  NodeSocketFloat  0
+node HALCYON_SwitchNode  "Switch"
+node HALCYON_SwitchNode in "Switch"  NodeSocketFloat  0
+node HALCYON_SwitchNode in "A"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_SwitchNode in "B"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_SwitchNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_RandomPerObjectNode  "Random Per Object"
+node HALCYON_RandomPerObjectNode in "Seed"  NodeSocketFloat  0
+node HALCYON_RandomPerObjectNode out "Value"  NodeSocketFloat  0
+node HALCYON_RandomPerObjectNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_LevelsNode  "Levels"
+node HALCYON_LevelsNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_LevelsNode in "Black"  NodeSocketFloat  0
+node HALCYON_LevelsNode in "White"  NodeSocketFloat  1
+node HALCYON_LevelsNode in "Gamma"  NodeSocketFloat  1
+node HALCYON_LevelsNode in "Out Min"  NodeSocketFloat  0
+node HALCYON_LevelsNode in "Out Max"  NodeSocketFloat  1
+node HALCYON_LevelsNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_SmoothStepNode  "Smooth Step"
+node HALCYON_SmoothStepNode .interp  Enum  'SMOOTH'  {SMOOTH|SMOOTHER|LINEAR}  "Easing"
+node HALCYON_SmoothStepNode in "Value"  NodeSocketFloat  0.5
+node HALCYON_SmoothStepNode in "From Min"  NodeSocketFloat  0
+node HALCYON_SmoothStepNode in "From Max"  NodeSocketFloat  1
+node HALCYON_SmoothStepNode out "Value"  NodeSocketFloat  0
+node HALCYON_ChannelShuffleNode  "Channel Shuffle"
+node HALCYON_ChannelShuffleNode .out_r  Enum  'R'  {R|G|B|A|ZERO|ONE}  "R"
+node HALCYON_ChannelShuffleNode .out_g  Enum  'G'  {R|G|B|A|ZERO|ONE}  "G"
+node HALCYON_ChannelShuffleNode .out_b  Enum  'B'  {R|G|B|A|ZERO|ONE}  "B"
+node HALCYON_ChannelShuffleNode .out_a  Enum  'A'  {R|G|B|A|ZERO|ONE}  "A"
+node HALCYON_ChannelShuffleNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_ChannelShuffleNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_DistanceMaskNode  "Distance Mask"
+node HALCYON_DistanceMaskNode in "Start"  NodeSocketFloat  5
+node HALCYON_DistanceMaskNode in "End"  NodeSocketFloat  50
+node HALCYON_DistanceMaskNode out "Factor"  NodeSocketFloat  0
+node HALCYON_DistanceMaskNode out "Distance"  NodeSocketFloat  0
+node HALCYON_StepTimeNode  "Stepped Time"
+node HALCYON_StepTimeNode in "Step Frames"  NodeSocketFloat  2
+node HALCYON_StepTimeNode out "Frame"  NodeSocketFloat  0
+node HALCYON_StepTimeNode out "Phase"  NodeSocketFloat  0
+node HALCYON_WaveNode  "Waveform"
+node HALCYON_WaveNode .wave  Enum  'SINE'  {SINE|SQUARE|TRIANGLE|SAW}  "Wave"
+node HALCYON_WaveNode in "Value"  NodeSocketFloat  0
+node HALCYON_WaveNode in "Frequency"  NodeSocketFloat  1
+node HALCYON_WaveNode in "Phase"  NodeSocketFloat  0
+node HALCYON_WaveNode in "Minimum"  NodeSocketFloat  0
+node HALCYON_WaveNode in "Maximum"  NodeSocketFloat  1
+node HALCYON_WaveNode out "Value"  NodeSocketFloat  0
+node HALCYON_TriPlanarTextureNode  "Tri-Planar Texture"
+node HALCYON_TriPlanarTextureNode .image  Pointer  -> Image  "Image"
+node HALCYON_TriPlanarTextureNode .interpolation  Enum  'Linear'  {Linear|Closest}  "Interpolation"
+node HALCYON_TriPlanarTextureNode .extension  Enum  'REPEAT'  {REPEAT|EXTEND|CLIP|MIRROR}  "Extension"
+node HALCYON_TriPlanarTextureNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarTextureNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarTextureNode in "Scale"  NodeSocketFloat  1
+node HALCYON_TriPlanarTextureNode in "Blend"  NodeSocketFloat  0.5
+node HALCYON_TriPlanarTextureNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_TriPlanarTextureNode out "Alpha"  NodeSocketFloat  0
+node HALCYON_ObjectMapNode  "Object Projection"
+node HALCYON_ObjectMapNode .object  Pointer  -> Object  "Object"
+node HALCYON_ObjectMapNode .mode  Enum  'AUTO'  {AUTO|FRAME|PERSPECTIVE|ORTHO}  "Mode"
+node HALCYON_ObjectMapNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ObjectMapNode in "Ortho Size"  NodeSocketFloat  2
+node HALCYON_ObjectMapNode in "Angle"  NodeSocketFloat  45
+node HALCYON_ObjectMapNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ObjectMapNode out "Inside"  NodeSocketFloat  0
+node HALCYON_ObjectMapNode out "Depth"  NodeSocketFloat  0
+node HALCYON_LightMeterNode  "Light Meter"
+node HALCYON_LightMeterNode .shadows  Bool  False  "Shadows"
+node HALCYON_LightMeterNode in "Exposure"  NodeSocketFloat  1
+node HALCYON_LightMeterNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_LightMeterNode out "Fac"  NodeSocketFloat  0
+node HALCYON_TimerNode  "Timer"
+node HALCYON_TimerNode in "Loop Frames"  NodeSocketFloat  48
+node HALCYON_TimerNode out "Frame"  NodeSocketFloat  0
+node HALCYON_TimerNode out "Seconds"  NodeSocketFloat  0
+node HALCYON_TimerNode out "Loop"  NodeSocketFloat  0
+node HALCYON_OscillatorNode  "Oscillator"
+node HALCYON_OscillatorNode .wave  Enum  'SINE'  {SINE|SQUARE|TRIANGLE|SAW}  "Wave"
+node HALCYON_OscillatorNode in "Speed"  NodeSocketFloat  1
+node HALCYON_OscillatorNode in "Phase"  NodeSocketFloat  0
+node HALCYON_OscillatorNode in "Min"  NodeSocketFloat  0
+node HALCYON_OscillatorNode in "Max"  NodeSocketFloat  1
+node HALCYON_OscillatorNode out "Value"  NodeSocketFloat  0
+node HALCYON_CounterNode  "Counter"
+node HALCYON_CounterNode in "Frames Per Step"  NodeSocketFloat  4
+node HALCYON_CounterNode in "Modulo"  NodeSocketFloat  8
+node HALCYON_CounterNode in "Offset"  NodeSocketFloat  0
+node HALCYON_CounterNode out "Value"  NodeSocketFloat  0
+node HALCYON_PulseNode  "Pulse"
+node HALCYON_PulseNode in "Period"  NodeSocketFloat  24
+node HALCYON_PulseNode in "Width"  NodeSocketFloat  4
+node HALCYON_PulseNode in "Phase"  NodeSocketFloat  0
+node HALCYON_PulseNode out "Fac"  NodeSocketFloat  0
+node HALCYON_GateNode  "Gate"
+node HALCYON_GateNode .invert  Bool  False  "Invert"
+node HALCYON_GateNode in "Value"  NodeSocketFloat  0.5
+node HALCYON_GateNode in "Threshold"  NodeSocketFloat  0.5
+node HALCYON_GateNode in "Softness"  NodeSocketFloat  0
+node HALCYON_GateNode out "Fac"  NodeSocketFloat  0
+node HALCYON_SelectorNode  "Selector"
+node HALCYON_SelectorNode .wrap  Bool  True  "Wrap"
+node HALCYON_SelectorNode in "Index"  NodeSocketFloat  0
+node HALCYON_SelectorNode in "Color 1"  NodeSocketColor  (0.9, 0.2, 0.2, 1)
+node HALCYON_SelectorNode in "Color 2"  NodeSocketColor  (0.9, 0.8, 0.2, 1)
+node HALCYON_SelectorNode in "Color 3"  NodeSocketColor  (0.2, 0.8, 0.3, 1)
+node HALCYON_SelectorNode in "Color 4"  NodeSocketColor  (0.2, 0.4, 0.9, 1)
+node HALCYON_SelectorNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ColorKeyNode  "Color Key"
+node HALCYON_ColorKeyNode in "Color"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_ColorKeyNode in "Key"  NodeSocketColor  (0, 1, 0, 1)
+node HALCYON_ColorKeyNode in "Tolerance"  NodeSocketFloat  0.15
+node HALCYON_ColorKeyNode in "Softness"  NodeSocketFloat  0.1
+node HALCYON_ColorKeyNode out "Fac"  NodeSocketFloat  0
+node HALCYON_ColorKeyNode out "Matte"  NodeSocketFloat  0
+node HALCYON_MeasureNode  "Measure"
+node HALCYON_MeasureNode .mode  Enum  'ORIGIN'  {ORIGIN|POINT|CAMERA|AXIS_X|AXIS_Y|AXIS_Z}  "Measure"
+node HALCYON_MeasureNode in "Point"  NodeSocketVector  (0, 0, 0)
+node HALCYON_MeasureNode in "Scale"  NodeSocketFloat  1
+node HALCYON_MeasureNode out "Fac"  NodeSocketFloat  0
+node HALCYON_StepRampNode  "Step Ramp"
+node HALCYON_StepRampNode in "Fac"  NodeSocketFloat  0.5
+node HALCYON_StepRampNode in "Steps"  NodeSocketFloat  4
+node HALCYON_StepRampNode in "Color 1"  NodeSocketColor  (0.05, 0.05, 0.08, 1)
+node HALCYON_StepRampNode in "Color 2"  NodeSocketColor  (0.95, 0.92, 0.85, 1)
+node HALCYON_StepRampNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_StepRampNode out "Band"  NodeSocketFloat  0
+node HALCYON_WobbleNode  "Wobble"
+node HALCYON_WobbleNode .seed  Int  0  [0..9999]  "Seed"
+node HALCYON_WobbleNode in "Value"  NodeSocketFloat  0
+node HALCYON_WobbleNode in "Amount"  NodeSocketFloat  0.1
+node HALCYON_WobbleNode in "Speed"  NodeSocketFloat  1
+node HALCYON_WobbleNode out "Value"  NodeSocketFloat  0
+node HALCYON_FrameBlendNode  "Frame Blend"
+node HALCYON_FrameBlendNode in "A"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_FrameBlendNode in "B"  NodeSocketColor  (0.1, 0.1, 0.1, 1)
+node HALCYON_FrameBlendNode in "Start Frame"  NodeSocketFloat  1
+node HALCYON_FrameBlendNode in "End Frame"  NodeSocketFloat  24
+node HALCYON_FrameBlendNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_FrameBlendNode out "Fac"  NodeSocketFloat  0
+node HALCYON_BlackbodyNode  "Blackbody"
+node HALCYON_BlackbodyNode in "Kelvin"  NodeSocketFloat  3000
+node HALCYON_BlackbodyNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_CompareNode  "Compare"
+node HALCYON_CompareNode in "A"  NodeSocketFloat  0
+node HALCYON_CompareNode in "B"  NodeSocketFloat  0
+node HALCYON_CompareNode in "Epsilon"  NodeSocketFloat  0.0001
+node HALCYON_CompareNode out "Equal"  NodeSocketFloat  0
+node HALCYON_CompareNode out "Greater"  NodeSocketFloat  0
+node HALCYON_CompareNode out "Less"  NodeSocketFloat  0
+node HALCYON_OnFrameNode  "On Frame"
+node HALCYON_OnFrameNode in "Start Frame"  NodeSocketFloat  1
+node HALCYON_OnFrameNode in "End Frame"  NodeSocketFloat  24
+node HALCYON_OnFrameNode out "Fac"  NodeSocketFloat  0
+node HALCYON_TriPlanarMixNode  "Tri-Planar Mix"
+node HALCYON_TriPlanarMixNode in "Color X"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_TriPlanarMixNode in "Color Y"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_TriPlanarMixNode in "Color Z"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_TriPlanarMixNode in "Weight X"  NodeSocketFloat  0.333333
+node HALCYON_TriPlanarMixNode in "Weight Y"  NodeSocketFloat  0.333333
+node HALCYON_TriPlanarMixNode in "Weight Z"  NodeSocketFloat  0.333333
+node HALCYON_TriPlanarMixNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_TriPlanarMixNode out "Alpha"  NodeSocketFloat  0
+node HALCYON_ArrayVecNode  "Array"
+node HALCYON_ArrayVecNode .mode  Enum  'CIRCLE'  {LINE|GRID|CIRCLE|SQUARE|POLYGON|STAR}  "Arrange"
+node HALCYON_ArrayVecNode .count  Int  8  [1..64]  "Count"
+node HALCYON_ArrayVecNode .sides  Int  5  [2..24]  "Sides / Rows"
+node HALCYON_ArrayVecNode .orient  Bool  True  "Orient To Shape"
+node HALCYON_ArrayVecNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ArrayVecNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ArrayVecNode in "Size"  NodeSocketFloat  0.18
+node HALCYON_ArrayVecNode in "Spacing"  NodeSocketFloat  0.25
+node HALCYON_ArrayVecNode in "Radius"  NodeSocketFloat  0.35
+node HALCYON_ArrayVecNode in "Rotation"  NodeSocketFloat  0
+node HALCYON_ArrayVecNode in "Jitter"  NodeSocketFloat  0
+node HALCYON_ArrayVecNode in "Inner"  NodeSocketFloat  0.5
+node HALCYON_ArrayVecNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ArrayVecNode out "Index"  NodeSocketFloat  0
+node HALCYON_ArrayVecNode out "Random"  NodeSocketFloat  0
+node HALCYON_MirrorTileNode  "Mirror Tile"
+node HALCYON_MirrorTileNode .axis_x  Bool  True  "Mirror X"
+node HALCYON_MirrorTileNode .axis_y  Bool  True  "Mirror Y"
+node HALCYON_MirrorTileNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_MirrorTileNode in "Scale"  NodeSocketFloat  2
+node HALCYON_MirrorTileNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_KaleidoscopeNode  "Kaleidoscope"
+node HALCYON_KaleidoscopeNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_KaleidoscopeNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_KaleidoscopeNode in "Sectors"  NodeSocketFloat  6
+node HALCYON_KaleidoscopeNode in "Angle"  NodeSocketFloat  0
+node HALCYON_KaleidoscopeNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_PolarNode  "Polar Coordinates"
+node HALCYON_PolarNode .direction  Enum  'TO_POLAR'  {TO_POLAR|FROM_POLAR}  "Direction"
+node HALCYON_PolarNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_PolarNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_PolarNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_PolarNode out "Radius"  NodeSocketFloat  0
+node HALCYON_PolarNode out "Angle"  NodeSocketFloat  0
+node HALCYON_TwirlNode  "Twirl"
+node HALCYON_TwirlNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TwirlNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TwirlNode in "Angle"  NodeSocketFloat  3.14159
+node HALCYON_TwirlNode in "Radius"  NodeSocketFloat  0.5
+node HALCYON_TwirlNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_LensNode  "Lens Distort"
+node HALCYON_LensNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_LensNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_LensNode in "Amount"  NodeSocketFloat  0.2
+node HALCYON_LensNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RippleWarpNode  "Ripple Warp"
+node HALCYON_RippleWarpNode .animate  Bool  True  "Animate"
+node HALCYON_RippleWarpNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RippleWarpNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RippleWarpNode in "Amplitude"  NodeSocketFloat  0.02
+node HALCYON_RippleWarpNode in "Frequency"  NodeSocketFloat  10
+node HALCYON_RippleWarpNode in "Speed"  NodeSocketFloat  1
+node HALCYON_RippleWarpNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_WaveWarpNode  "Wave Warp"
+node HALCYON_WaveWarpNode .axis  Enum  'X'  {X|Y}  "Axis"
+node HALCYON_WaveWarpNode .animate  Bool  True  "Animate"
+node HALCYON_WaveWarpNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_WaveWarpNode in "Amplitude"  NodeSocketFloat  0.03
+node HALCYON_WaveWarpNode in "Wavelength"  NodeSocketFloat  0.25
+node HALCYON_WaveWarpNode in "Speed"  NodeSocketFloat  1
+node HALCYON_WaveWarpNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TileRandomNode  "Tile Random"
+node HALCYON_TileRandomNode .rotate  Bool  True  "Random Turn"
+node HALCYON_TileRandomNode .flip  Bool  True  "Random Flip"
+node HALCYON_TileRandomNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TileRandomNode in "Scale"  NodeSocketFloat  4
+node HALCYON_TileRandomNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TileRandomNode out "Tile ID"  NodeSocketFloat  0
+node HALCYON_VectorSnapNode  "Vector Snap"
+node HALCYON_VectorSnapNode .mode  Enum  'FLOOR'  {FLOOR|ROUND}  "Snap"
+node HALCYON_VectorSnapNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_VectorSnapNode in "Step"  NodeSocketFloat  0.1
+node HALCYON_VectorSnapNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ShearNode  "Shear"
+node HALCYON_ShearNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ShearNode in "X By Y"  NodeSocketFloat  0
+node HALCYON_ShearNode in "Y By X"  NodeSocketFloat  0
+node HALCYON_ShearNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_OrbitNode  "Orbit"
+node HALCYON_OrbitNode .animate  Bool  True  "Animate"
+node HALCYON_OrbitNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_OrbitNode in "Radius"  NodeSocketFloat  0.05
+node HALCYON_OrbitNode in "Speed"  NodeSocketFloat  1
+node HALCYON_OrbitNode in "Phase"  NodeSocketFloat  0
+node HALCYON_OrbitNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RegionNode  "Region"
+node HALCYON_RegionNode .outside  Enum  'CLIP'  {CLIP|WRAP|MIRROR|EXTEND}  "Outside"
+node HALCYON_RegionNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RegionNode in "Min"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RegionNode in "Max"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RegionNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_RegionNode out "Inside"  NodeSocketFloat  0
+node HALCYON_ProjectorNode  "Projector"
+node HALCYON_ProjectorNode .mode  Enum  'PLANAR'  {PLANAR|CYLINDER|SPHERE|BOX|CUBE|EQUIRECT|MIRROR_BALL|ANGULAR|CYLINDER_CAP|SCREEN|REFLECTION|NORMAL|TANGENT}  "Projection"
+node HALCYON_ProjectorNode .axis  Enum  'Z'  {X|Y|Z}  "Axis"
+node HALCYON_ProjectorNode .aspect  Bool  False  "Keep Aspect"
+node HALCYON_ProjectorNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ProjectorNode in "Scale"  NodeSocketFloat  1
+node HALCYON_ProjectorNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarNode  "Tri-Planar Coordinates"
+node HALCYON_TriPlanarNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarNode in "Scale"  NodeSocketFloat  1
+node HALCYON_TriPlanarNode in "Blend"  NodeSocketFloat  0.5
+node HALCYON_TriPlanarNode out "UV X"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarNode out "UV Y"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarNode out "UV Z"  NodeSocketVector  (0, 0, 0)
+node HALCYON_TriPlanarNode out "Weight X"  NodeSocketFloat  0
+node HALCYON_TriPlanarNode out "Weight Y"  NodeSocketFloat  0
+node HALCYON_TriPlanarNode out "Weight Z"  NodeSocketFloat  0
+node HALCYON_HexGridNode  "Hex Grid"
+node HALCYON_HexGridNode .orient  Enum  'POINTY'  {POINTY|FLAT}  "Orientation"
+node HALCYON_HexGridNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_HexGridNode in "Scale"  NodeSocketFloat  4
+node HALCYON_HexGridNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_HexGridNode out "Cell ID"  NodeSocketFloat  0
+node HALCYON_HexGridNode out "Edge"  NodeSocketFloat  0
+node HALCYON_SpinNode  "Spin"
+node HALCYON_SpinNode .animate  Bool  True  "Animate"
+node HALCYON_SpinNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_SpinNode in "Center"  NodeSocketVector  (0, 0, 0)
+node HALCYON_SpinNode in "Speed"  NodeSocketFloat  1
+node HALCYON_SpinNode in "Angle"  NodeSocketFloat  0
+node HALCYON_SpinNode out "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_CombinerStageNode  "Combiner Stage"
+node HALCYON_CombinerStageNode .hardware  Enum  'TEV'  {TEV|NV2A}  "Hardware"
+node HALCYON_CombinerStageNode .op  Enum  'ADD'  {ADD|SUB|COMP_R8_GT|COMP_R8_EQ|COMP_GR16_GT|COMP_GR16_EQ|COMP_BGR24_GT|COMP_BGR24_EQ|COMP_RGB8_GT|COMP_RGB8_EQ}  "Op"
+node HALCYON_CombinerStageNode .bias  Enum  'ZERO'  {ZERO|ADD_HALF|SUB_HALF}  "Bias"
+node HALCYON_CombinerStageNode .scale  Enum  'X1'  {X1|X2|X4|HALF}  "Scale"
+node HALCYON_CombinerStageNode .clamp  Bool  True  "Clamp"
+node HALCYON_CombinerStageNode .map_a  Enum  'UNSIGNED_IDENTITY'  {UNSIGNED_IDENTITY|UNSIGNED_INVERT|EXPAND_NORMAL|EXPAND_NEGATE|HALF_BIAS_NORMAL|HALF_BIAS_NEGATE|SIGNED_IDENTITY|SIGNED_NEGATE}  "Map A"
+node HALCYON_CombinerStageNode .map_b  Enum  'UNSIGNED_IDENTITY'  {UNSIGNED_IDENTITY|UNSIGNED_INVERT|EXPAND_NORMAL|EXPAND_NEGATE|HALF_BIAS_NORMAL|HALF_BIAS_NEGATE|SIGNED_IDENTITY|SIGNED_NEGATE}  "Map B"
+node HALCYON_CombinerStageNode .map_c  Enum  'UNSIGNED_IDENTITY'  {UNSIGNED_IDENTITY|UNSIGNED_INVERT|EXPAND_NORMAL|EXPAND_NEGATE|HALF_BIAS_NORMAL|HALF_BIAS_NEGATE|SIGNED_IDENTITY|SIGNED_NEGATE}  "Map C"
+node HALCYON_CombinerStageNode .map_d  Enum  'UNSIGNED_IDENTITY'  {UNSIGNED_IDENTITY|UNSIGNED_INVERT|EXPAND_NORMAL|EXPAND_NEGATE|HALF_BIAS_NORMAL|HALF_BIAS_NEGATE|SIGNED_IDENTITY|SIGNED_NEGATE}  "Map D"
+node HALCYON_CombinerStageNode .nv_scale  Enum  'X1'  {X1|X2|X4|HALF}  "NV Scale"
+node HALCYON_CombinerStageNode .nv_bias  Enum  'NONE'  {NONE|MINUS_HALF}  "NV Bias"
+node HALCYON_CombinerStageNode in "A"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_CombinerStageNode in "B"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_CombinerStageNode in "C"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_CombinerStageNode in "D"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_CombinerStageNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_SRBumpNode  "SR Bump (Dreamcast)"
+node HALCYON_SRBumpNode .blend  Enum  'MULTIPLY'  {MULTIPLY|ADD}  "Blend"
+node HALCYON_SRBumpNode in "Color"  NodeSocketColor  (0.5, 0.5, 1, 1)
+node HALCYON_SRBumpNode in "Light"  NodeSocketVector  (0, 0, 1)
+node HALCYON_SRBumpNode in "Strength"  NodeSocketFloat  0
+node HALCYON_SRBumpNode in "Base"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_SRBumpNode out "Intensity"  NodeSocketFloat  0
+node HALCYON_SRBumpNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_EmbossShiftNode  "Emboss Shift (DirectX 6)"
+node HALCYON_EmbossShiftNode in "Vector"  NodeSocketVector  (0, 0, 0)
+node HALCYON_EmbossShiftNode in "Light"  NodeSocketVector  (0.7071, 0.7071, 0)
+node HALCYON_EmbossShiftNode in "Offset"  NodeSocketFloat  1
+node HALCYON_EmbossShiftNode in "Texture Size"  NodeSocketFloat  256
+node HALCYON_EmbossShiftNode out "Shifted UV"  NodeSocketVector  (0, 0, 0)
+node HALCYON_EmbossBumpNode  "Emboss Bump (DirectX 6)"
+node HALCYON_EmbossBumpNode in "Height"  NodeSocketFloat  0.5
+node HALCYON_EmbossBumpNode in "Height Shifted"  NodeSocketFloat  0.5
+node HALCYON_EmbossBumpNode in "Base"  NodeSocketColor  (0.8, 0.8, 0.8, 1)
+node HALCYON_EmbossBumpNode out "Factor"  NodeSocketFloat  0
+node HALCYON_EmbossBumpNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+node HALCYON_ImagineRoughnessNode  "Roughness (Imagine)"
+node HALCYON_ImagineRoughnessNode .animate  Bool  False  "Shimmer"
+node HALCYON_ImagineRoughnessNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_ImagineRoughnessNode in "Roughness"  NodeSocketFloat  0
+node HALCYON_ImagineRoughnessNode out "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_EnvChromeNode  "Env Chrome (Alias / Maya)"
+node HALCYON_EnvChromeNode .light_width  Float  0.5  [0..1]  "Light Width"
+node HALCYON_EnvChromeNode .light_depth  Float  0.1  [0..1]  "Light Depth"
+node HALCYON_EnvChromeNode .light_width_gain  Float  1  [0..'']  "Light Width Gain"
+node HALCYON_EnvChromeNode .light_width_offset  Float  0  "Light Width Offset"
+node HALCYON_EnvChromeNode .light_depth_gain  Float  1  [0..'']  "Light Depth Gain"
+node HALCYON_EnvChromeNode .light_depth_offset  Float  0  "Light Depth Offset"
+node HALCYON_EnvChromeNode .grid_width  Float  0.1  [0..1]  "Grid Width"
+node HALCYON_EnvChromeNode .grid_depth  Float  0.1  [0..1]  "Grid Depth"
+node HALCYON_EnvChromeNode .grid_width_gain  Float  1  [0..'']  "Grid Width Gain"
+node HALCYON_EnvChromeNode .grid_width_offset  Float  0  "Grid Width Offset"
+node HALCYON_EnvChromeNode .grid_depth_gain  Float  1  [0..'']  "Grid Depth Gain"
+node HALCYON_EnvChromeNode .grid_depth_offset  Float  0  "Grid Depth Offset"
+node HALCYON_EnvChromeNode .floor_altitude  Float  -1  "Floor Altitude"
+node HALCYON_EnvChromeNode .real_floor  Bool  True  "Real Floor"
+node HALCYON_EnvChromeNode in "Normal"  NodeSocketVector  (0, 0, 0)
+node HALCYON_EnvChromeNode in "Sky Color"  NodeSocketColor  (0.55, 0.62, 0.78, 1)
+node HALCYON_EnvChromeNode in "Zenith Color"  NodeSocketColor  (0.15, 0.22, 0.48, 1)
+node HALCYON_EnvChromeNode in "Light Color"  NodeSocketColor  (1, 1, 1, 1)
+node HALCYON_EnvChromeNode in "Floor Color"  NodeSocketColor  (0.18, 0.18, 0.18, 1)
+node HALCYON_EnvChromeNode in "Horizon Color"  NodeSocketColor  (0.5, 0.5, 0.5, 1)
+node HALCYON_EnvChromeNode in "Grid Color"  NodeSocketColor  (0.04, 0.04, 0.04, 1)
+node HALCYON_EnvChromeNode out "Color"  NodeSocketColor  (0, 0, 0, 1)
+# --- operators: bpy.ops.<id>(<properties>)
+op halcyon.add_checker_plane  "Checker Ground Plane"  (size, divisions, color_a, color_b, glossy)
+op halcyon.add_checker_plane .size  Float  20  [0.01..10000]  "Size"
+op halcyon.add_checker_plane .divisions  Int  8  [1..256]  "Divisions"
+op halcyon.add_checker_plane .color_a  FloatVector  (0.9, 0.9, 0.9, 1)  [0..1]  "Colour A"
+op halcyon.add_checker_plane .color_b  FloatVector  (0.06, 0.06, 0.07, 1)  [0..1]  "Colour B"
+op halcyon.add_checker_plane .glossy  Bool  False  "Reflective"
+op halcyon.add_cornell_box  "Cornell Box"  (size, emissive, add_lamp)
+op halcyon.add_cornell_box .size  Float  4  [0.01..1000]  "Size"
+op halcyon.add_cornell_box .emissive  Bool  True  "Emissive Light Panel"
+op halcyon.add_cornell_box .add_lamp  Bool  True  "Add Area Lamp"
+op halcyon.add_fur_shells  "Fur Shells (from Active)"  (shells, length, curve, density, comb, root_color, tip_color)
+op halcyon.add_fur_shells .shells  Int  16  [2..64]  "Shells"
+op halcyon.add_fur_shells .length  Float  0.25  [0.001..100]  "Length"
+op halcyon.add_fur_shells .curve  Float  1  [0.25..4]  "Packing"
+op halcyon.add_fur_shells .density  Float  48  [1..512]  "Tuft Density"
+op halcyon.add_fur_shells .comb  FloatVector  (0, 0, -0.05)  "Comb"
+op halcyon.add_fur_shells .root_color  FloatVector  (0.16, 0.1, 0.06)  [0..1]  "Root Colour"
+op halcyon.add_fur_shells .tip_color  FloatVector  (0.65, 0.48, 0.28)  [0..1]  "Tip Colour"
+op halcyon.add_teapot  "Utah Teapot"  (steps, segments, size, smooth, material)
+op halcyon.add_teapot .steps  Int  8  [2..32]  "Steps"
+op halcyon.add_teapot .segments  Int  16  [4..64]  "Segments"
+op halcyon.add_teapot .size  Float  0.5  [0.001..100]  "Size"
+op halcyon.add_teapot .smooth  Bool  False  "Shade Smooth"
+op halcyon.add_teapot .material  Enum  'CHROME'  {CHROME|GOLD|PLASTIC|MARBLE|NONE}  "Material"
+op halcyon.add_teaset  "Newell Teaset"  (steps, segments, size, smooth)
+op halcyon.add_teaset .steps  Int  8  [2..32]  "Steps"
+op halcyon.add_teaset .segments  Int  16  [4..64]  "Segments"
+op halcyon.add_teaset .size  Float  0.35  [0.001..100]  "Size"
+op halcyon.add_teaset .smooth  Bool  False  "Shade Smooth"
+op halcyon.add_terrain  "Terrain"  (kind, direction, size, divisions, height, feature_scale, octaves, roughness, ridge, island, terraces, sea_level, seed, smooth, heightmap_name, heightmap_channel, heightmap_sampling, heightmap_tile, heightmap_scale, heightmap_offset, detail_octaves, detail_amount, symmetry, thermal_iterations, thermal_talus, thermal_rate, hydraulic_iterations, hydraulic_rain, hydraulic_solubility, hydraulic_evaporation, hydraulic_capacity, smooth_passes, spikes, spike_scale, island_shape, edge_mode, edge_height, seamless, water_plane, water_color)
+op halcyon.add_terrain .kind  Enum  'MOUNTAIN'  {MOUNTAIN|HILLS|CANYON|DUNES|CRATER|VOLCANO|PLATEAU|PICTURE|ARCHIPELAGO|BADLANDS|VALLEY}  "Type"
+op halcyon.add_terrain .direction  Float  0  [-6.2832..6.2832]  "Direction"
+op halcyon.add_terrain .size  Float  24  [0.1..10000]  "Size"
+op halcyon.add_terrain .divisions  Int  96  [2..1024]  "Divisions"
+op halcyon.add_terrain .height  Float  6  [0..1000]  "Height"
+op halcyon.add_terrain .feature_scale  Float  10  [0.1..1000]  "Feature Scale"
+op halcyon.add_terrain .octaves  Int  6  [1..12]  "Detail"
+op halcyon.add_terrain .roughness  Float  0.5  [0.05..0.95]  "Roughness"
+op halcyon.add_terrain .ridge  Float  0.5  [0..1]  "Ridged"
+op halcyon.add_terrain .island  Float  0.4  [0..1]  "Island Falloff"
+op halcyon.add_terrain .terraces  Int  0  [0..64]  "Terraces"
+op halcyon.add_terrain .sea_level  Float  0  [0..0.95]  "Sea Level"
+op halcyon.add_terrain .seed  Int  0  [0..100000]  "Seed"
+op halcyon.add_terrain .smooth  Bool  True  "Smooth Shading"
+op halcyon.add_terrain .heightmap_name  String  ''  "Picture"
+op halcyon.add_terrain .heightmap_channel  Enum  'LUMA'  {LUMA|R|G|B|A}  "Channel"
+op halcyon.add_terrain .heightmap_sampling  Enum  'BILINEAR'  {BILINEAR|NEAREST}  "Sampling"
+op halcyon.add_terrain .heightmap_tile  Bool  False  "Tile Picture"
+op halcyon.add_terrain .heightmap_scale  Float  1  [-10..10]  "Picture Scale"
+op halcyon.add_terrain .heightmap_offset  Float  0  [-10..10]  "Picture Offset"
+op halcyon.add_terrain .detail_octaves  Int  0  [0..8]  "Detail Octaves"
+op halcyon.add_terrain .detail_amount  Float  0  [0..1]  "Detail Amount"
+op halcyon.add_terrain .symmetry  Enum  'NONE'  {NONE|X|Y|XY|RADIAL}  "Symmetry"
+op halcyon.add_terrain .thermal_iterations  Int  0  [0..200]  "Thermal Passes"
+op halcyon.add_terrain .thermal_talus  Float  0.02  [0..0.5]  "Talus"
+op halcyon.add_terrain .thermal_rate  Float  0.5  [0..1]  "Slide Rate"
+op halcyon.add_terrain .hydraulic_iterations  Int  0  [0..200]  "Hydraulic Passes"
+op halcyon.add_terrain .hydraulic_rain  Float  0.01  [0..0.2]  "Rain"
+op halcyon.add_terrain .hydraulic_solubility  Float  0.1  [0..1]  "Solubility"
+op halcyon.add_terrain .hydraulic_evaporation  Float  0.5  [0..1]  "Evaporation"
+op halcyon.add_terrain .hydraulic_capacity  Float  0.05  [0..1]  "Sediment Capacity"
+op halcyon.add_terrain .smooth_passes  Int  0  [0..32]  "Smoothing"
+op halcyon.add_terrain .spikes  Float  0  [0..1]  "Spikes"
+op halcyon.add_terrain .spike_scale  Float  4  [0.5..64]  "Spike Scale"
+op halcyon.add_terrain .island_shape  Enum  'RADIAL'  {RADIAL|SQUARE}  "Island Shape"
+op halcyon.add_terrain .edge_mode  Enum  'FALLOFF'  {FALLOFF|ZERO|RAISE}  "Edges"
+op halcyon.add_terrain .edge_height  Float  0  [0..2]  "Edge Height"
+op halcyon.add_terrain .seamless  Bool  False  "Seamless"
+op halcyon.add_terrain .water_plane  Bool  False  "Water Plane"
+op halcyon.add_terrain .water_color  FloatVector  (0.1, 0.22, 0.3)  [0..1]  "Water Colour"
+op halcyon.adopt_shadow_settings  "Use Render Shadow Settings"  (scope)
+op halcyon.adopt_shadow_settings .scope  Enum  'SCENE'  {ACTIVE|SCENE}  "Scope"
+op halcyon.append_legacy  "Import Legacy .blend"  (filepath, filter_glob, only_selected, import_lights, include_hidden, import_cameras, import_world, scale)
+op halcyon.append_legacy .filepath  String
+op halcyon.append_legacy .filter_glob  String  '*.blend'
+op halcyon.append_legacy .only_selected  Bool  False  "Selected Objects Only"
+op halcyon.append_legacy .import_lights  Bool  True  "Lights"
+op halcyon.append_legacy .include_hidden  Bool  False  "Hidden Layers"
+op halcyon.append_legacy .import_cameras  Bool  True  "Cameras"
+op halcyon.append_legacy .import_world  Bool  False  "World as Halcyon Sky"
+op halcyon.append_legacy .scale  Float  1  [0.001..1000]  "Scale"
+op halcyon.apply_preset  "Apply Preset"  (preset, reset)
+op halcyon.apply_preset .preset  String
+op halcyon.apply_preset .reset  Bool  True  "Reset First"
+op halcyon.bake_lightmap  "Bake Lightmap"  (mode, size, margin)
+op halcyon.bake_lightmap .mode  Enum  'COMBINED'  {COMBINED|AO}  "Bake"
+op halcyon.bake_lightmap .size  Enum  '512'  {128|256|512|1024|2048}  "Size"
+op halcyon.bake_lightmap .margin  Int  4  [0..32]  "Margin"
+op halcyon.bi_ramp_gradient  "BI Ramp Gradient"  (node_name, ramp)
+op halcyon.bi_ramp_gradient .node_name  String
+op halcyon.bi_ramp_gradient .ramp  Enum  'DIF'  {DIF|SPEC}
+op halcyon.bi_ramp_stop  "BI Ramp Stop"  (node_name, ramp, action, index)
+op halcyon.bi_ramp_stop .node_name  String
+op halcyon.bi_ramp_stop .ramp  Enum  'DIF'  {DIF|SPEC}
+op halcyon.bi_ramp_stop .action  Enum  'ADD'  {ADD|REMOVE}
+op halcyon.bi_ramp_stop .index  Int  -1
+op halcyon.clear_palette_cache  "Rebuild Palette"  ()
+op halcyon.compile_shader  "Compile"  (node)
+op halcyon.compile_shader .node  String
+op halcyon.convert_materials  "Convert to Halcyon Shader"  (scope, model, keep_original, force)
+op halcyon.convert_materials .scope  Enum  'ACTIVE'  {ACTIVE|SELECTED|SCENE}  "Scope"
+op halcyon.convert_materials .model  String  'AUTO'  "Model"
+op halcyon.convert_materials .keep_original  Bool  True  "Keep Original Shader"
+op halcyon.convert_materials .force  Bool  False  "Reconvert"
+op halcyon.convert_to_bi  "Convert to Blender Internal"  (scope, keep_original, force)
+op halcyon.convert_to_bi .scope  Enum  'ACTIVE'  {ACTIVE|SELECTED|SCENE}  "Scope"
+op halcyon.convert_to_bi .keep_original  Bool  True  "Keep Original Shader"
+op halcyon.convert_to_bi .force  Bool  False  "Reconvert"
+op halcyon.convert_to_node  "Convert to Anime / Cartoon / Game"  (target, scope, style, compat, era, console, keep_original, force, from_preset)
+op halcyon.convert_to_node .target  Enum  'ANIME'  {ANIME|CARTOON|CONSOLE}  "Target"
+op halcyon.convert_to_node .scope  Enum  'ACTIVE'  {ACTIVE|SELECTED|SCENE}  "Scope"
+op halcyon.convert_to_node .style  String  'CUSTOM'  "Anime Style"
+op halcyon.convert_to_node .compat  String  'GENERIC'  "Anime Compatibility"
+op halcyon.convert_to_node .era  String  'CUSTOM'  "Cartoon Era"
+op halcyon.convert_to_node .console  String  'PS1'  "Console"
+op halcyon.convert_to_node .keep_original  Bool  True  "Keep Original Shader"
+op halcyon.convert_to_node .force  Bool  False  "Reconvert"
+op halcyon.convert_to_node .from_preset  Bool  False  "From Active Preset"
+op halcyon.cube_load_six  "Load Six Faces"  (filepath, filter_glob)
+op halcyon.cube_load_six .filepath  String
+op halcyon.cube_load_six .filter_glob  String  '*.tga;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.exr;*.hdr;*.pcx;*.dds'
+op halcyon.diagnostics  "Print Halcyon Diagnostics"  ()
+op halcyon.fix_appended_lamps  "Fix Appended Lamps (2.79)"  (filepath, filter_glob, only_selected, apply_pipeline)
+op halcyon.fix_appended_lamps .filepath  String
+op halcyon.fix_appended_lamps .filter_glob  String  '*.blend'
+op halcyon.fix_appended_lamps .only_selected  Bool  False  "Selected Lights Only"
+op halcyon.fix_appended_lamps .apply_pipeline  Bool  False  "Scene Pipeline Too"
+op halcyon.fix_view_transform  "Disable Blender's Color Management (Raw)"  ()
+op halcyon.fur_rebuild  "Rebuild From Source"  ()
+op halcyon.halo_node  "Add Halo Node"  ()
+op halcyon.halo_ramp  "Add Halo Colour Ramp"  (remove)
+op halcyon.halo_ramp .remove  Bool  False
+op halcyon.import_sparking  "Import Sparking! ZERO Materials"  (filepath, filter_glob, files, directory, fill_existing)
+op halcyon.import_sparking .filepath  String
+op halcyon.import_sparking .filter_glob  String  '*.json'
+op halcyon.import_sparking .files  Collection  of OperatorFileListElement
+op halcyon.import_sparking .directory  String
+op halcyon.import_sparking .fill_existing  Bool  True  "Fill Existing Materials"
+op halcyon.material_new  "New Halcyon Material"  ()
+op halcyon.material_template  "Add Pre-Made Material"  (template)
+op halcyon.material_template .template  Enum  {dynamic}  "Template"
+op halcyon.new_shader_text  "New Shader Text"  ()
+op halcyon.palette_table  "Make Palette Table"  (max_colors, sort, columns)
+op halcyon.palette_table .max_colors  Int  256  [1..4096]  "Max Colours"
+op halcyon.palette_table .sort  Enum  'LUMA'  {LUMA|HUE|FREQ}  "Sort"
+op halcyon.palette_table .columns  Int  0  [0..4096]  "Columns"
+op halcyon.selftest  "Run Self Test"  (include_scaling, heavy)
+op halcyon.selftest .include_scaling  Bool  True  "Thread Scaling"
+op halcyon.selftest .heavy  Bool  False  "Larger Frames"
+op halcyon.set_resolution  "Set Resolution"  (key)
+op halcyon.set_resolution .key  Enum  {dynamic}
+op halcyon.shadows_per_light  "Per-Light Shadow Methods"  ()
+op halcyon.sky_load  "Import Preset"  (filepath, filter_glob, select)
+op halcyon.sky_load .filepath  String
+op halcyon.sky_load .filter_glob  String  '*.halsky'
+op halcyon.sky_load .select  Bool  True  "Select After Importing"
+op halcyon.sky_preset  "Apply Preset"  (preset, reset)
+op halcyon.sky_preset .preset  String  ''  "Sky"
+op halcyon.sky_preset .reset  Bool  True  "Reset First"
+op halcyon.sky_save  "Save Sky"  (filepath, filter_glob, to_library, sky_name)
+op halcyon.sky_save .filepath  String
+op halcyon.sky_save .filter_glob  String  '*.halsky'
+op halcyon.sky_save .to_library  Bool  False  "Add to Library"
+op halcyon.sky_save .sky_name  String  'My Sky'  "Name"
+op halcyon.terrain_export_heightmap  "Export Heightmap"  (image_name, normalize)
+op halcyon.terrain_export_heightmap .image_name  String  ''  "Image"
+op halcyon.terrain_export_heightmap .normalize  Bool  False  "Normalize"
+op halcyon.terrain_rebuild  "Rebuild Terrain"  ()
+op halcyon.water_load  "Import Preset"  (filepath, filter_glob, select)
+op halcyon.water_load .filepath  String
+op halcyon.water_load .filter_glob  String  '*.halwater'
+op halcyon.water_load .select  Bool  True  "Select After Importing"
+op halcyon.water_preset  "Apply Preset"  (preset, reset)
+op halcyon.water_preset .preset  String  ''  "Water"
+op halcyon.water_preset .reset  Bool  True  "Reset First"
+op halcyon.water_save  "Save Water"  (filepath, filter_glob, to_library, water_name)
+op halcyon.water_save .filepath  String
+op halcyon.water_save .filter_glob  String  '*.halwater'
+op halcyon.water_save .to_library  Bool  False  "Add to Library"
+op halcyon.water_save .water_name  String  'My Water'  "Name"
+# --- render presets: scene.halcyon.preset = <key>, then bpy.ops.halcyon.apply_preset()
+preset DEFAULT  GENERAL  "Halcyon Default"
+preset BLENDER_INTERNAL  SOFTWARE  "Blender Internal 2.79 (2017)"
+preset INFINID_4  SOFTWARE  "Specular Infini-D 4 (1995)"
+preset RAY_DREAM_5  SOFTWARE  "Ray Dream Studio 5 (1996)"
+preset STRATA_PRO  SOFTWARE  "Strata StudioPro 1.75 (1995)"
+preset MAX_R2  SOFTWARE  "3D Studio MAX R2 (1997)"
+preset MAX_2012  SOFTWARE  "3ds Max 2012, Default Scanline (2011)"
+preset STUDIO_R4  SOFTWARE  "3D Studio R4, DOS (1994)"
+preset TRUESPACE_2  SOFTWARE  "trueSpace 2 (1995)"
+preset BLENDER_241  SOFTWARE  "Blender 2.41 (2006)"
+preset LIGHTWAVE_56  SOFTWARE  "LightWave 5.6 (1998)"
+preset IMAGINE_3  SOFTWARE  "Imagine 3.0, Amiga (1994)"
+preset POVRAY_31  SOFTWARE  "POV-Ray 3.1 (1998)"
+preset BRYCE_2  SOFTWARE  "Bryce 2 (1996)"
+preset BRYCE_STILL  SOFTWARE  "Bryce still (overnight render)"
+preset ELECTRIC_IMAGE  SOFTWARE  "ElectricImage 2.9 (1996)"
+preset SOFTIMAGE_3D  SOFTWARE  "Softimage|3D (1994)"
+preset ALIAS_POWER  SOFTWARE  "Alias PowerAnimator (1993)"
+preset WAVEFRONT  SOFTWARE  "Wavefront Advanced Visualizer (1988)"
+preset CINEMA4D_4  SOFTWARE  "CINEMA 4D v4 (1996)"
+preset REAL3D  SOFTWARE  "Real 3D 2, Amiga (1993)"
+preset VISTAPRO  SOFTWARE  "Vistapro (1991)"
+preset ANIMATION_MASTER  SOFTWARE  "Hash Animation:Master (1996)"
+preset POVRAY_2  SOFTWARE  "POV-Ray 2.2 (1993)"
+preset VUE_DESPRIT  SOFTWARE  "Vue d'Esprit 2 (1997)"
+preset ATARI_ST  PLATFORM  "Atari ST (1985)"
+preset SPECTRUM_512  PLATFORM  "Atari ST Spectrum 512 (1987)"
+preset GAME_BOY  CONSOLE  "Game Boy (1989)"
+preset VIRTUAL_BOY  CONSOLE  "Virtual Boy (1995)"
+preset GAME_GEAR  CONSOLE  "Game Gear (1990)"
+preset NDS  CONSOLE  "Nintendo DS (2004)"
+preset SNES  CONSOLE  "Super Nintendo (1990)"
+preset NEO_GEO  CONSOLE  "Neo Geo (1990)"
+preset SEGA_32X  CONSOLE  "Sega 32X (1994)"
+preset C64  PLATFORM  "Commodore 64 (1982)"
+preset ZX_SPECTRUM  PLATFORM  "ZX Spectrum (1982)"
+preset APPLE_IIGS  PLATFORM  "Apple IIGS (1986)"
+preset MSX2  PLATFORM  "MSX2 (1985)"
+preset MSX2_PLUS  PLATFORM  "MSX2+ Screen 12 (1988)"
+preset MSX1  PLATFORM  "MSX1 Screen 2 (1983)"
+preset NEXTSTEP  PLATFORM  "NeXTSTEP (1989)"
+preset SGI_INDY  PLATFORM  "SGI Indy (1993)"
+preset DOOM  PLATFORM  "Doom software (1993)"
+preset MAYA_4  SOFTWARE  "Alias|Wavefront Maya 4 (2001)"
+preset RENDERMAN  SOFTWARE  "RenderMan (1988)"
+preset TURBO_SILVER  SOFTWARE  "Turbo Silver (1987)"
+preset LIGHTSCAPE  SOFTWARE  "Lightscape (1994)"
+preset AUTOSHADE  SOFTWARE  "AutoShade (1987)"
+preset AMIGA_AGA  PLATFORM  "Amiga AGA 256 (1992)"
+preset CGA  PLATFORM  "CGA 4 colour (1981)"
+preset HERCULES  PLATFORM  "Hercules mono (1982)"
+preset MAC_1BIT  PLATFORM  "Macintosh 1-bit (1984)"
+preset PC98  PLATFORM  "NEC PC-98 (1982)"
+preset X68000  PLATFORM  "Sharp X68000 (1987)"
+preset WIN31  PLATFORM  "Windows 3.1, 16 colour (1992)"
+preset SVGA_HICOLOR  PLATFORM  "SVGA High Colour (1995)"
+preset DREAMCAST  CONSOLE  "Sega Dreamcast (1998)"
+preset PS2  CONSOLE  "PlayStation 2 (2000)"
+preset GAMECUBE  CONSOLE  "Nintendo GameCube (2001)"
+preset XBOX  CONSOLE  "Microsoft Xbox (2001)"
+preset THREEDO  CONSOLE  "3DO Interactive (1993)"
+preset JAGUAR  CONSOLE  "Atari Jaguar (1993)"
+preset GBA_MODE5  CONSOLE  "Game Boy Advance, Mode 5 (2001)"
+preset NAMCO_S21  ARCADE  "Namco System 21 (1988)"
+preset PSX_HIRES  CONSOLE  "PlayStation high-res (1994)"
+preset VHS  BROADCAST  "VHS tape (1976)"
+preset SVIDEO  BROADCAST  "S-Video (1987)"
+preset RF_MODULATOR  BROADCAST  "RF modulator, channel 3 (1977)"
+preset CD_ROM_FMV  WEB  "CD-ROM full-motion video (1992)"
+preset VIDEO_CD  BROADCAST  "Video CD, MPEG-1 (1993)"
+preset SMACKER_FMV  WEB  "Smacker game video (1994)"
+preset WEB_PNG8  WEB  "PNG-8 sprite (1996)"
+preset VGA_13H  PLATFORM  "VGA Mode 13h (1987)"
+preset MAC_8BIT  PLATFORM  "Macintosh 8-bit (1987)"
+preset WIN95  PLATFORM  "Windows 95, 8-bit (1995)"
+preset EGA  PLATFORM  "EGA 16 colour (1984)"
+preset ELITE_BBC  PLATFORM  "Elite (BBC Micro, 1984)"
+preset AMIGA_OCS  PLATFORM  "Amiga OCS 32 colour (1985)"
+preset AMIGA_EHB  PLATFORM  "Amiga Extra Half-Brite (1985)"
+preset QUAKE_SW  PLATFORM  "Quake software renderer (1996)"
+preset PSX  CONSOLE  "PlayStation (1994)"
+preset MODEL1  ARCADE  "Sega Model 1 (1992)"
+preset SATURN  CONSOLE  "Sega Saturn (1994)"
+preset SEGA_MODEL2  ARCADE  "Sega Model 2 (1993)"
+preset SEGA_MODEL3  ARCADE  "Sega Model 3 (1996)"
+preset N64  CONSOLE  "Nintendo 64 (1996)"
+preset VOODOO  CONSOLE  "3dfx Voodoo Graphics (1996)"
+preset VOODOO2  CONSOLE  "3dfx Voodoo2 (1998)"
+preset D3D_RETAIL_1997  CONSOLE  "Direct3D 5 retail (1997)"
+preset POWERVR_PCX2  CONSOLE  "PowerVR PCX2, Matrox m3D (1997)"
+preset MEGA_DRIVE  CONSOLE  "Sega Mega Drive / Genesis (1988)"
+preset PSP  CONSOLE  "Sony PSP (2004)"
+preset NAMCO_S22  ARCADE  "Namco System 22 (1993)"
+preset SUPERFX  CONSOLE  "Super FX / Star Fox (1993)"
+preset WII  CONSOLE  "Nintendo Wii, 480p 16:9 (2006)"
+preset NAOMI  ARCADE  "Sega Naomi (1998)"
+preset RENDERWARE_PS2  CONSOLE  "RenderWare on PlayStation 2 (2001)"
+preset RENDERWARE_GC  CONSOLE  "RenderWare on GameCube (2002)"
+preset RENDERWARE_XBOX  CONSOLE  "RenderWare on Xbox / Direct3D 8 (2002)"
+preset GTA_PS2  CONSOLE  "GTA-era PS2, RenderWare + Trails (2001-04)"
+preset TOASTER  BROADCAST  "Video Toaster / NTSC (1990)"
+preset SGI_BROADCAST  BROADCAST  "SGI broadcast CGI (1994)"
+preset PAL_TV  BROADCAST  "PAL broadcast (1967)"
+preset WEB_GIF  WEB  "Web-safe GIF, 216 colours (1996)"
+preset WEB_JPEG  WEB  "Early web JPEG (1995)"
+preset CEL_MONO_30S  CEL  "Cel: 1930s black-and-white"
+preset CEL_TECHNICOLOR_40S  CEL  "Cel: 1940s Technicolor feature"
+preset CEL_FLEISCHER_41  CEL  "Cel: 1941 Fleischer (Superman)"
+preset CEL_CINECOLOR_40S  CEL  "Cel: 1940s Cinecolor short"
+preset CEL_TWO_STRIP_30S  CEL  "Cel: early-30s two-strip Technicolor"
+preset CEL_TV_70S  CEL  "Cel: 1970s Saturday morning"
+preset CEL_OVA_80S  CEL  "Cel: 1980s OVA (LaserDisc)"
+preset CEL_VHS_80S  CEL  "Cel: 1980s TV anime (VHS)"
+preset CEL_SILENT_20S  CEL  "Cel: 1920s silent (worn nitrate)"
+preset CEL_ANIME_MOVIE_80S  CEL  "Cel: 1980s anime feature (35mm)"
+preset CEL_DIGITAL_00S  CEL  "Cel: 2000s digital ink and paint"
+preset CEL_ANIME_MODERN  CEL  "Cel: modern digital anime (1080p)"
+preset CEL_FLAT_10S  CEL  "Cartoon: modern flat TV (1080p)"
+preset COMIC_PRINT  CEL  "Comic print (Ben-Day dots)"
+preset TRON_1982  CEL  "Tron backlit mattes (1982)"
+preset ATARI_VECTOR  ARCADE  "Atari vector arcade (1979)"
+# --- skies: world.halcyon.sky_preset / presets.skies.apply_sky(world, key)
+sky BRYCE_DEFAULT  "Bryce Default"
+sky DAWN  "Dawn"
+sky SUNRISE  "Sunrise"
+sky MORNING_HAZE  "Morning Haze"
+sky HIGH_NOON  "High Noon"
+sky GOLDEN_HOUR  "Golden Hour"
+sky SUNSET  "Sunset"
+sky DUSK  "Dusk"
+sky MOONLIT  "Moonlit Night"
+sky STARFIELD_NIGHT  "Deep Night"
+sky CLEAR_BLUE  "Clear Blue"
+sky OVERCAST  "Overcast"
+sky STORM  "Storm Front"
+sky MACKEREL  "Mackerel Sky"
+sky FOG_BANK  "Fog Bank"
+sky RAINBOW  "After the Rain"
+sky CREPUSCULAR  "Sun Through Cloud"
+sky MARS  "Mars"
+sky ALIEN_GREEN  "Alien Sky"
+sky ICE_WORLD  "Ice World"
+sky VOLCANIC  "Ashfall"
+sky DEEP_SPACE  "Deep Space"
+sky DESERT_NOON  "Desert Noon"
+sky TROPICAL  "Tropical Afternoon"
+sky ROSE_TINTED  "Rose Tinted Glasses"
+sky AFTERLIFE_NIGHT  "Afterlife Night"
+sky SEE_IT_TO_BELIEVE_IT  "See It To Believe It"
+sky SYNTHETIC_WONDERWORLD  "Synthetic Wonderworld"
+sky LAND_OF_VAPOR  "In The Land of Vapor"
+sky VAPORTRAILS  "Vaportrails"
+sky AFTERLIFE_DAY  "Afterlife Day"
+sky ALIEN_PLANET  "Alien Planet"
+sky ABSTRACT_MOVIE  "Abstract Movie"
+sky OLD_PHOTOGRAPH  "Old Age Photograph"
+sky STONE_AGE_PHOTOGRAPH  "Stone Age Photograph"
+sky AMBER_LAMPS  "Amber Lamps"
+sky SAPPHIRE_IMAGINATION  "Sapphire Imagination"
+sky BEYOND_THE_RAINBOW  "Beyond The Rainbow"
+sky HALLOWEEN  "Halloween"
+sky CHRISTMAS  "Christmas"
+sky VALENTINES  "Valentines"
+sky EASTER  "Easter"
+sky CRYSTAL_STARS  "Crystal Stars"
+sky GOLDEN_01  "Golden Hour 01"
+sky GOLDEN_02  "Golden Hour 02"
+sky GOLDEN_03  "Golden Hour 03"
+sky GOLDEN_04  "Golden Hour 04"
+sky GOLDEN_05  "Golden Hour 05"
+sky GOLDEN_06  "Golden Hour 06"
+sky GOLDEN_07  "Golden Hour 07"
+sky GOLDEN_08  "Golden Hour 08"
+sky GOLDEN_09  "Golden Hour 09"
+sky GOLDEN_10  "Golden Hour 10"
+sky BLUEHOUR_01  "Blue Hour 01"
+sky BLUEHOUR_02  "Blue Hour 02"
+sky BLUEHOUR_03  "Blue Hour 03"
+sky BLUEHOUR_04  "Blue Hour 04"
+sky BLUEHOUR_05  "Blue Hour 05"
+sky BLUEHOUR_06  "Blue Hour 06"
+sky BLUEHOUR_07  "Blue Hour 07"
+sky BLUEHOUR_08  "Blue Hour 08"
+sky BLUEHOUR_09  "Blue Hour 09"
+sky BLUEHOUR_10  "Blue Hour 10"
+sky NOON_01  "High Noon 01"
+sky NOON_02  "High Noon 02"
+sky NOON_03  "High Noon 03"
+sky NOON_04  "High Noon 04"
+sky NOON_05  "High Noon 05"
+sky NOON_06  "High Noon 06"
+sky NOON_07  "High Noon 07"
+sky NOON_08  "High Noon 08"
+sky NOON_09  "High Noon 09"
+sky NOON_10  "High Noon 10"
+sky STORMFRONT_01  "Storm Front 01"
+sky STORMFRONT_02  "Storm Front 02"
+sky STORMFRONT_03  "Storm Front 03"
+sky STORMFRONT_04  "Storm Front 04"
+sky STORMFRONT_05  "Storm Front 05"
+sky STORMFRONT_06  "Storm Front 06"
+sky STORMFRONT_07  "Storm Front 07"
+sky STORMFRONT_08  "Storm Front 08"
+sky STORMFRONT_09  "Storm Front 09"
+sky STORMFRONT_10  "Storm Front 10"
+sky EMBER_01  "Ember Sky 01"
+sky EMBER_02  "Ember Sky 02"
+sky EMBER_03  "Ember Sky 03"
+sky EMBER_04  "Ember Sky 04"
+sky EMBER_05  "Ember Sky 05"
+sky EMBER_06  "Ember Sky 06"
+sky EMBER_07  "Ember Sky 07"
+sky EMBER_08  "Ember Sky 08"
+sky EMBER_09  "Ember Sky 09"
+sky EMBER_10  "Ember Sky 10"
+sky MIDNIGHT_01  "Midnight Clear 01"
+sky MIDNIGHT_02  "Midnight Clear 02"
+sky MIDNIGHT_03  "Midnight Clear 03"
+sky MIDNIGHT_04  "Midnight Clear 04"
+sky MIDNIGHT_05  "Midnight Clear 05"
+sky MIDNIGHT_06  "Midnight Clear 06"
+sky MIDNIGHT_07  "Midnight Clear 07"
+sky MIDNIGHT_08  "Midnight Clear 08"
+sky MIDNIGHT_09  "Midnight Clear 09"
+sky MIDNIGHT_10  "Midnight Clear 10"
+sky VAPORDREAM_01  "Vapor Dream 01"
+sky VAPORDREAM_02  "Vapor Dream 02"
+sky VAPORDREAM_03  "Vapor Dream 03"
+sky VAPORDREAM_04  "Vapor Dream 04"
+sky VAPORDREAM_05  "Vapor Dream 05"
+sky VAPORDREAM_06  "Vapor Dream 06"
+sky VAPORDREAM_07  "Vapor Dream 07"
+sky VAPORDREAM_08  "Vapor Dream 08"
+sky VAPORDREAM_09  "Vapor Dream 09"
+sky VAPORDREAM_10  "Vapor Dream 10"
+sky WINTEROVER_01  "Winter Overcast 01"
+sky WINTEROVER_02  "Winter Overcast 02"
+sky WINTEROVER_03  "Winter Overcast 03"
+sky WINTEROVER_04  "Winter Overcast 04"
+sky WINTEROVER_05  "Winter Overcast 05"
+sky WINTEROVER_06  "Winter Overcast 06"
+sky WINTEROVER_07  "Winter Overcast 07"
+sky WINTEROVER_08  "Winter Overcast 08"
+sky WINTEROVER_09  "Winter Overcast 09"
+sky WINTEROVER_10  "Winter Overcast 10"
+sky DESERTDUSK_01  "Desert Dusk 01"
+sky DESERTDUSK_02  "Desert Dusk 02"
+sky DESERTDUSK_03  "Desert Dusk 03"
+sky DESERTDUSK_04  "Desert Dusk 04"
+sky DESERTDUSK_05  "Desert Dusk 05"
+sky DESERTDUSK_06  "Desert Dusk 06"
+sky DESERTDUSK_07  "Desert Dusk 07"
+sky DESERTDUSK_08  "Desert Dusk 08"
+sky DESERTDUSK_09  "Desert Dusk 09"
+sky DESERTDUSK_10  "Desert Dusk 10"
+sky ALIENTWILIGHT_01  "Alien Twilight 01"
+sky ALIENTWILIGHT_02  "Alien Twilight 02"
+sky ALIENTWILIGHT_03  "Alien Twilight 03"
+sky ALIENTWILIGHT_04  "Alien Twilight 04"
+sky ALIENTWILIGHT_05  "Alien Twilight 05"
+sky ALIENTWILIGHT_06  "Alien Twilight 06"
+sky ALIENTWILIGHT_07  "Alien Twilight 07"
+sky ALIENTWILIGHT_08  "Alien Twilight 08"
+sky ALIENTWILIGHT_09  "Alien Twilight 09"
+sky ALIENTWILIGHT_10  "Alien Twilight 10"
+sky MONSOON_01  "Monsoon 01"
+sky MONSOON_02  "Monsoon 02"
+sky MONSOON_03  "Monsoon 03"
+sky MONSOON_04  "Monsoon 04"
+sky MONSOON_05  "Monsoon 05"
+sky MONSOON_06  "Monsoon 06"
+sky MONSOON_07  "Monsoon 07"
+sky MONSOON_08  "Monsoon 08"
+sky MONSOON_09  "Monsoon 09"
+sky MONSOON_10  "Monsoon 10"
+sky CANDY_01  "Candy Sky 01"
+sky CANDY_02  "Candy Sky 02"
+sky CANDY_03  "Candy Sky 03"
+sky CANDY_04  "Candy Sky 04"
+sky CANDY_05  "Candy Sky 05"
+sky CANDY_06  "Candy Sky 06"
+sky CANDY_07  "Candy Sky 07"
+sky CANDY_08  "Candy Sky 08"
+sky CANDY_09  "Candy Sky 09"
+sky CANDY_10  "Candy Sky 10"
+sky NEBULANIGHT_01  "Nebula Night 01"
+sky NEBULANIGHT_02  "Nebula Night 02"
+sky NEBULANIGHT_03  "Nebula Night 03"
+sky NEBULANIGHT_04  "Nebula Night 04"
+sky NEBULANIGHT_05  "Nebula Night 05"
+sky NEBULANIGHT_06  "Nebula Night 06"
+sky NEBULANIGHT_07  "Nebula Night 07"
+sky NEBULANIGHT_08  "Nebula Night 08"
+sky NEBULANIGHT_09  "Nebula Night 09"
+sky NEBULANIGHT_10  "Nebula Night 10"
+sky FOGBANK_01  "Fog Bank 01"
+sky FOGBANK_02  "Fog Bank 02"
+sky FOGBANK_03  "Fog Bank 03"
+sky FOGBANK_04  "Fog Bank 04"
+sky FOGBANK_05  "Fog Bank 05"
+sky FOGBANK_06  "Fog Bank 06"
+sky FOGBANK_07  "Fog Bank 07"
+sky FOGBANK_08  "Fog Bank 08"
+sky FOGBANK_09  "Fog Bank 09"
+sky FOGBANK_10  "Fog Bank 10"
+sky THUNDERHEAD_01  "Thunderhead 01"
+sky THUNDERHEAD_02  "Thunderhead 02"
+sky THUNDERHEAD_03  "Thunderhead 03"
+sky THUNDERHEAD_04  "Thunderhead 04"
+sky THUNDERHEAD_05  "Thunderhead 05"
+sky THUNDERHEAD_06  "Thunderhead 06"
+sky THUNDERHEAD_07  "Thunderhead 07"
+sky THUNDERHEAD_08  "Thunderhead 08"
+sky THUNDERHEAD_09  "Thunderhead 09"
+sky THUNDERHEAD_10  "Thunderhead 10"
+sky MOONRISE_01  "Moonrise 01"
+sky MOONRISE_02  "Moonrise 02"
+sky MOONRISE_03  "Moonrise 03"
+sky MOONRISE_04  "Moonrise 04"
+sky MOONRISE_05  "Moonrise 05"
+sky MOONRISE_06  "Moonrise 06"
+sky MOONRISE_07  "Moonrise 07"
+sky MOONRISE_08  "Moonrise 08"
+sky MOONRISE_09  "Moonrise 09"
+sky MOONRISE_10  "Moonrise 10"
+sky CINEGRADE_01  "Cinema Grade 01"
+sky CINEGRADE_02  "Cinema Grade 02"
+sky CINEGRADE_03  "Cinema Grade 03"
+sky CINEGRADE_04  "Cinema Grade 04"
+sky CINEGRADE_05  "Cinema Grade 05"
+sky CINEGRADE_06  "Cinema Grade 06"
+sky CINEGRADE_07  "Cinema Grade 07"
+sky CINEGRADE_08  "Cinema Grade 08"
+sky CINEGRADE_09  "Cinema Grade 09"
+sky CINEGRADE_10  "Cinema Grade 10"
+sky ARCTICNIGHT_01  "Arctic Night 01"
+sky ARCTICNIGHT_02  "Arctic Night 02"
+sky ARCTICNIGHT_03  "Arctic Night 03"
+sky ARCTICNIGHT_04  "Arctic Night 04"
+sky ARCTICNIGHT_05  "Arctic Night 05"
+sky ARCTICNIGHT_06  "Arctic Night 06"
+sky ARCTICNIGHT_07  "Arctic Night 07"
+sky ARCTICNIGHT_08  "Arctic Night 08"
+sky ARCTICNIGHT_09  "Arctic Night 09"
+sky ARCTICNIGHT_10  "Arctic Night 10"
+sky SEADAWN_01  "Sea Dawn 01"
+sky SEADAWN_02  "Sea Dawn 02"
+sky SEADAWN_03  "Sea Dawn 03"
+sky SEADAWN_04  "Sea Dawn 04"
+sky SEADAWN_05  "Sea Dawn 05"
+sky SEADAWN_06  "Sea Dawn 06"
+sky SEADAWN_07  "Sea Dawn 07"
+sky SEADAWN_08  "Sea Dawn 08"
+sky SEADAWN_09  "Sea Dawn 09"
+sky SEADAWN_10  "Sea Dawn 10"
+sky TOXIC_01  "Toxic Sky 01"
+sky TOXIC_02  "Toxic Sky 02"
+sky TOXIC_03  "Toxic Sky 03"
+sky TOXIC_04  "Toxic Sky 04"
+sky TOXIC_05  "Toxic Sky 05"
+sky TOXIC_06  "Toxic Sky 06"
+sky TOXIC_07  "Toxic Sky 07"
+sky TOXIC_08  "Toxic Sky 08"
+sky TOXIC_09  "Toxic Sky 09"
+sky TOXIC_10  "Toxic Sky 10"
+sky HAZEVALLEY_01  "Haze Valley 01"
+sky HAZEVALLEY_02  "Haze Valley 02"
+sky HAZEVALLEY_03  "Haze Valley 03"
+sky HAZEVALLEY_04  "Haze Valley 04"
+sky HAZEVALLEY_05  "Haze Valley 05"
+sky HAZEVALLEY_06  "Haze Valley 06"
+sky HAZEVALLEY_07  "Haze Valley 07"
+sky HAZEVALLEY_08  "Haze Valley 08"
+sky HAZEVALLEY_09  "Haze Valley 09"
+sky HAZEVALLEY_10  "Haze Valley 10"
+sky COMETWATCH_01  "Comet Watch 01"
+sky COMETWATCH_02  "Comet Watch 02"
+sky COMETWATCH_03  "Comet Watch 03"
+sky COMETWATCH_04  "Comet Watch 04"
+sky COMETWATCH_05  "Comet Watch 05"
+sky COMETWATCH_06  "Comet Watch 06"
+sky COMETWATCH_07  "Comet Watch 07"
+sky COMETWATCH_08  "Comet Watch 08"
+sky COMETWATCH_09  "Comet Watch 09"
+sky COMETWATCH_10  "Comet Watch 10"
+sky CIRRUSDAY_01  "Cirrus Day 01"
+sky CIRRUSDAY_02  "Cirrus Day 02"
+sky CIRRUSDAY_03  "Cirrus Day 03"
+sky CIRRUSDAY_04  "Cirrus Day 04"
+sky CIRRUSDAY_05  "Cirrus Day 05"
+sky CIRRUSDAY_06  "Cirrus Day 06"
+sky CIRRUSDAY_07  "Cirrus Day 07"
+sky CIRRUSDAY_08  "Cirrus Day 08"
+sky CIRRUSDAY_09  "Cirrus Day 09"
+sky CIRRUSDAY_10  "Cirrus Day 10"
+sky AFTERRAIN_01  "After the Rain 01"
+sky AFTERRAIN_02  "After the Rain 02"
+sky AFTERRAIN_03  "After the Rain 03"
+sky AFTERRAIN_04  "After the Rain 04"
+sky AFTERRAIN_05  "After the Rain 05"
+sky AFTERRAIN_06  "After the Rain 06"
+sky AFTERRAIN_07  "After the Rain 07"
+sky AFTERRAIN_08  "After the Rain 08"
+sky AFTERRAIN_09  "After the Rain 09"
+sky AFTERRAIN_10  "After the Rain 10"
+sky NOIR_01  "Noir Sky 01"
+sky NOIR_02  "Noir Sky 02"
+sky NOIR_03  "Noir Sky 03"
+sky NOIR_04  "Noir Sky 04"
+sky NOIR_05  "Noir Sky 05"
+sky NOIR_06  "Noir Sky 06"
+sky NOIR_07  "Noir Sky 07"
+sky NOIR_08  "Noir Sky 08"
+sky NOIR_09  "Noir Sky 09"
+sky NOIR_10  "Noir Sky 10"
+sky SPRINGFRONT_01  "Spring Front 01"
+sky SPRINGFRONT_02  "Spring Front 02"
+sky SPRINGFRONT_03  "Spring Front 03"
+sky SPRINGFRONT_04  "Spring Front 04"
+sky SPRINGFRONT_05  "Spring Front 05"
+sky SPRINGFRONT_06  "Spring Front 06"
+sky SPRINGFRONT_07  "Spring Front 07"
+sky SPRINGFRONT_08  "Spring Front 08"
+sky SPRINGFRONT_09  "Spring Front 09"
+sky SPRINGFRONT_10  "Spring Front 10"
+# --- waters: presets.waters.apply_water(world, key)
+water BRYCE_WATER  "Bryce Water"
+water CARIBBEAN_RESORT  "Caribbean Resort"
+water TROPICAL_SHALLOWS  "Tropical Shallows"
+water CALM_LAGOON  "Calm Lagoon"
+water MEDITERRANEAN  "Mediterranean"
+water OPEN_OCEAN  "Open Ocean"
+water ROLLING_SWELL  "Rolling Swell"
+water CHOPPY_BAY  "Choppy Bay"
+water DEEP_ATLANTIC  "Deep Atlantic"
+water STORM_SWELL  "Storm Swell"
+water ARCTIC_SEA  "Arctic Sea"
+water MILLPOND  "Millpond"
+water MOUNTAIN_LAKE  "Mountain Lake"
+water SWIMMING_POOL  "Swimming Pool"
+water BLACK_LAGOON  "Black Lagoon"
+water GLACIAL_MELT  "Glacial Melt"
+water MOONLIT_WATER  "Moonlit Water"
+water SUNSET_OCEAN  "Sunset Ocean"
+water LIQUID_MERCURY  "Liquid Mercury"
+water ALIEN_SEA  "Alien Sea"
+water DEEP_BLUE  "Deep Blue"
+water MERCURY_SURFACE  "Mercury Surface"
+water DULL_MIRROR  "Dull Mirror"
+water NIGHTTIME_LAKE  "Nighttime Lake"
+water OASIS  "Oasis"
+water NEW_AGE_WHALE_PICTURE  "New Age Whale Picture"
+water PLACIDO_DOMINGO  "Placido Domingo"
+water MR_BUBBLE  "Mr. Bubble"
+water STILL_AND_DEEP  "Still and Deep"
+water XANADES_LAKE  "Xanades Lake"
+water SWIRLING_WATER  "Swirling Water"
+water ROSE_WATER  "Rose Water"
+water WAVES_OF_REFLECTION  "Waves of Reflection"
+water SHINY_AND_STILL  "Shiny and Still"
+water BRIGHT_BUBBLE  "Bright Bubble"
+water FOAMY_SEAWATER  "Foamy Seawater"
+water ICEBERG  "Iceberg"
+water POLLUTION_WATERFALL  "Pollution Waterfall"
+water GLOWING_WATER  "Glowing Water"
+water THAT_THING_FROM_ABYSS  "That Thing From Abyss"
+water NARCISSUS_POOL  "Narcissus Pool"
+water BACKYARD_POOL  "Backyard Pool"
+water SANTRAGINUS_V  "Santraginus V"
+water BRYCE_COLA  "Bryce Cola"
+water DEEP_SEA  "Deep Sea"
+water ATLANTIC  "Atlantic"
+water NICE_WATER  "Nice Water"
+water TURBULENCE  "Turbulence"
+# --- material templates: bpy.ops.halcyon.material_template(template=<key>)
+template CEL_SKIN  CEL  "Cel Skin"
+template CEL_CLOTH  CEL  "Cel Cloth"
+template CEL_METAL  CEL  "Cel Metal"
+template CEL_ARCSYS  CEL  "Cel ArcSys Starter"
+template CEL_GENSHIN  CEL  "Cel HoYo Starter"
+template CEL_SPARKING  CEL  "Cel Sparking! ZERO Skin"
+template CEL_80S_HAIR  CEL  "Cel 80s Hair"
+template CEL_80S_SKIN  CEL  "Cel 80s Skin"
+template CEL_CAMERA_KEY  CEL  "Cel Camera Key"
+template CEL_ANIME_FACE  CEL  "Cel Anime Face"
+template CEL_SDF_FACE  CEL  "Cel SDF Face"
+template CARTOON_GOLDEN  CARTOON  "Cartoon Golden Age"
+template CARTOON_UPA  CARTOON  "Cartoon UPA Modern"
+template CARTOON_XEROX  CARTOON  "Cartoon Xerox Era"
+template CARTOON_SATURDAY  CARTOON  "Cartoon Saturday Morning"
+template CARTOON_FEATURE_90S  CARTOON  "Cartoon 90s Feature"
+template CARTOON_TV_90S  CARTOON  "Cartoon 90s TV"
+template CARTOON_NOIR_40S  CARTOON  "Cartoon Wartime Noir"
+template CARTOON_FLAT_10S  CARTOON  "Cartoon Modern Flat"
+template CARTOON_INK_N_PAINT  CARTOON  "Ink 'n Paint (3ds Max)"
+template ANIME_OVA_80S  CEL  "Anime 80s OVA"
+template CARTOON_ROUNDED_FEATURE  CARTOON  "Cartoon Rounded Feature"
+template VOL_FOG_BANK  VOLUME  "Fog Bank (Container)"
+template VOL_GOD_RAYS  VOLUME  "God Ray Chamber (Container)"
+template VOL_CEL_FOG  VOLUME  "Cel Fog (Container)"
+template VOL_EMBER_GLOW  VOLUME  "Ember Glow (Container)"
+template VOL_FIRE  VOLUME  "Fire, Combustion (Container)"
+template VOL_MURK  VOLUME  "Murky Air (Container)"
+template VOL_VOXEL_CLOUD  VOLUME  "Voxel Cloud (Container)"
+template CHROME  METAL  "Chrome"
+template GOLD  METAL  "Gold"
+template GLASS  GLASS  "Glass"
+template PLASTIC  SURFACES  "Shiny Plastic"
+template RUBBER  SURFACES  "Rubber"
+template TOON  EFFECTS  "Cel Shaded"
+template VELVET  SURFACES  "Velvet"
+template HOLOGRAM  EFFECTS  "Hologram"
+template WIREFRAME  EFFECTS  "Wireframe"
+template PORCELAIN  MINERAL  "Porcelain"
+template CANDY  SURFACES  "Candy Apple"
+template CLAY  MINERAL  "Terracotta Clay"
+template SILK  SURFACES  "Silk"
+template GHOST  EFFECTS  "Ghost"
+template CAR_PAINT  SURFACES  "Car Paint"
+template NEON  EFFECTS  "Neon Sign"
+template BRUSHED  METAL  "Brushed Metal"
+template MARBLE  MINERAL  "Polished Marble"
+template WOOD  WOOD  "Varnished Wood"
+template TERRAIN  TERRAIN  "Terrain"
+template WATER  WATER  "Water"
+template LAVA  LIQUID  "Lava"
+template TILE_FLOOR  MINERAL  "Tiled Floor"
+template BRICK_WALL  MINERAL  "Brick Wall"
+template HAMMERED  METAL  "Hammered Copper"
+template LEOPARD  SURFACES  "Leopard Print"
+template CLOTH  SURFACES  "Woven Cloth"
+template DEAD_CHANNEL  EFFECTS  "Dead Channel"
+template MEDIA_HATCHED  MEDIA  "Hatched Ink Drawing"
+template MEDIA_PENCIL  MEDIA  "Pencil Sketch"
+template MEDIA_CHARCOAL  MEDIA  "Charcoal Study"
+template MEDIA_STIPPLE  MEDIA  "Stippled Ink"
+template MEDIA_WASH  MEDIA  "Ink Wash"
+template MEDIA_GOUACHE  MEDIA  "Gouache Background"
+template MEDIA_FORM_HATCHED  MEDIA  "Form Hatching"
+template MEDIA_INDICATED  MEDIA  "Indicated Hatching"
+template MEDIA_COUNTED_STIPPLE  MEDIA  "Counted Stipple"
+template MEDIA_SMUDGED_PENCIL  MEDIA  "Smudged Pencil"
+template MEDIA_PAPER  MEDIA  "Drawing Paper"
+template B95_POLISHED_GOLD  METAL  "Polished Gold"
+template B95_BRUSHED_GOLD  METAL  "Brushed Gold"
+template B95_POLISHED_SILVER  METAL  "Polished Silver"
+template B95_BRUSHED_SILVER  METAL  "Brushed Silver"
+template B95_BUMPY_GOLD  METAL  "Bumpy Gold"
+template B95_PITTED_GOLD  METAL  "Pitted Gold"
+template B95_MIRROR  METAL  "Mirror"
+template B95_METALLIC_CHROME  METAL  "Metallic Chrome"
+template B95_NICE_COPPER  METAL  "Nice Copper"
+template B95_RUSTIC_IRON  METAL  "Rustic Iron"
+template B95_LIGHT_WOOD  WOOD  "Light Wood"
+template B95_BLEACHED_WOOD  WOOD  "Bleached Wood"
+template B95_WALNUT_WOOD  WOOD  "Walnut Wood"
+template B95_POLISHED_WALNUT  WOOD  "Polished Walnut"
+template B95_WARPED_WOOD  WOOD  "Warped Wood"
+template B95_LIGHT_GLASS  GLASS  "Light Glass"
+template B95_STANDARD_GLASS  GLASS  "Standard Glass"
+template B95_HEAVY_GLASS  GLASS  "Heavy Glass"
+template B95_CRYSTAL  GLASS  "Crystal"
+template B95_DIAMOND  GLASS  "Diamond"
+template B95_SMOKED_GLASS  GLASS  "Smoked Glass"
+template B95_ROSE_GLASS  GLASS  "Rose Glass"
+template B95_GREEN_GLASS  GLASS  "Green Glass"
+template B95_AQUA_GLASS  GLASS  "Aqua Glass"
+template B95_SANDSTONE  MINERAL  "Sandstone"
+template B95_PITTED_GRANITE  MINERAL  "Pitted Granite"
+template B95_WET_ROCK  MINERAL  "Wet Rock"
+template B95_MARBLE_RED_AND_WHITE  MINERAL  "Marble, Red and White"
+template B95_MARBLE_BLACK_ON_WHITE  MINERAL  "Marble, Black on White"
+template B95_MARBLE_BLUE_AND_WHITE  MINERAL  "Marble, Blue and White"
+template B95_RIVERBED  MINERAL  "Riverbed"
+template B95_KRYPTONITE  MINERAL  "Kryptonite"
+template B95_CARIBBEAN_RESORT  WATER  "Caribbean Resort"
+template B95_DEEP_BLUE  WATER  "Deep Blue"
+template B95_MERCURY_SURFACE  LIQUID  "Mercury Surface"
+template B95_BRYCE_COLA  LIQUID  "Bryce Cola"
+template B95_GLOWING_WATER  LIQUID  "Glowing Water"
+template B95_SUMMER_CLOUDS  CLOUD  "Summer Clouds"
+template B95_WISPY_AFTERNOON  CLOUD  "Wispy Afternoon"
+template B95_SMOKE_STACK  CLOUD  "Smoke Stack"
+template B95_NIGHT_CLOUDS  CLOUD  "Night Clouds"
+template B95_ARIZONA  TERRAIN  "Arizona"
+template B95_GRASSY_PEAKS  TERRAIN  "Grassy Peaks"
+template B95_FIRST_SNOW  TERRAIN  "First Snow"
+template B95_GRAND_CANYON  TERRAIN  "Grand Canyon"
+template B95_VOLCANO_HEART  TERRAIN  "Volcano Heart"
+# --- headless dataclasses: halcyon.core.scene / halcyon.core.settings
+core Light.type  'POINT'
+core Light.name  'Light'
+core Light.position  (0, 0, 0)
+core Light.direction  (0, 0, -1)
+core Light.color  (1, 1, 1)
+core Light.energy  1000
+core Light.radius  0
+core Light.spot_size  1.2
+core Light.spot_blend  0.15
+core Light.hotspot  0
+core Light.spot_law  'BLENDER'
+core Light.spot_exponent  0
+core Light.screen_spot  False
+core Light.area_size  (1, 1)
+core Light.area_shape  'SQUARE'
+core Light.area_x  (1, 0, 0)
+core Light.area_y  (0, 1, 0)
+core Light.area_gamma  1
+core Light.decay  'DEFAULT'
+core Light.decay_start  0
+core Light.decay_end  25
+core Light.decay_ld1  0
+core Light.decay_ld2  0
+core Light.bi_sphere  False
+core Light.gx_ref_brite  0.5
+core Light.shadow  'MAP'
+core Light.shadow_map_size  0
+core Light.shadow_bias  0
+core Light.shadow_map_depth  'INHERIT'
+core Light.shadow_softness  1
+core Light.shadow_samples  0
+core Light.shadow_color  (0, 0, 0)
+core Light.shadow_density  1
+core Light.negative  False
+core Light.only_shadow  False
+core Light.diffuse_only  False
+core Light.specular_only  False
+core Light.affect_diffuse  True
+core Light.affect_specular  True
+core Light.volumetric  0
+core Light.shaft_strength  None
+core Light.volumetric_occlusion  False
+core Light.flare  0
+core Light.flare_scale  1
+core Light.flare_streaks  6
+core Light.flare_rings  1
+core Light.flare_ghosts  6
+core Light.caustics  0
+core Light.caustics_scale  4
+core Light.caustics_speed  1
+core Light.exclude_objects  ()
+core Light.exclude_mode  'EXCLUDE'
+core Light.ambient_only  False
+core Light.cookie  None
+core Light.cookie_strength  1
+core Light.cookie_scale  10
+core Light.cookie_extend  'AUTO'
+core Light.cookie_filter  'BILINEAR'
+core Light.spot_square  False
+core Light.specular_color  (1, 1, 1)
+core Light.hemi_ground  (0, 0, 0)
+core Light.decay_near_start  0
+core Light.decay_near_end  0
+core Light.shadow_clip_start  0
+core Light.shadow_clip_end  0
+core Light.cookie_offset  (0, 0)
+core Light.cookie_tile  (1, 1)
+core Light.cookie_rotation  0
+core Light.light_style  'NORMAL'
+core Light.light_style_rate  10
+core Light.spot_scale  (1, 1)
+core Light.frame_x  None
+core Light.frame_y  None
+core Light.shadow_map  None
+core Light.style_gain  1
+core Material.name  'Material'
+core Material.index  0
+core Material.graph  None
+core Material.model  'PHONG'
+core Material.use_override  False
+core Material.diffuse  (0.8, 0.8, 0.8)
+core Material.diffuse_level  1
+core Material.specular  (1, 1, 1)
+core Material.specular_level  0.5
+core Material.glossiness  25
+core Material.ambient_level  1
+core Material.emission  (0, 0, 0)
+core Material.emission_level  0
+core Material.opacity  1
+core Material.ior  1.45
+core Material.roughness  0.3
+core Material.anisotropy  0
+core Material.aniso_rotation  0
+core Material.metallic  0
+core Material.reflect_level  0
+core Material.reflect_map  None
+core Material.two_sided  True
+core Material.shadeless  False
+core Material.receive_shadow  True
+core Material.cast_shadow  True
+core Material.glow_gel  (0, 0, 0)
+core Material.volume_role  'NONE'
+core Material.polygon_id  0
+core Material.shadow_alpha  16
+core Material.strand  False
+core Material.alpha_mode  'BLEND'
+core Material.alpha_clip  0.5
+core Material.blend_mode  'INHERIT'
+core Material.z_offset  0
+core Material.z_invert  False
+core Material.thin_wall_offset  0.5
+core Material.fog_length  1
+core Material.ink_mode  'INHERIT'
+core Material.ink_use_color  False
+core Material.ink_color  (0, 0, 0)
+core Material.ink_width  0
+core Material.ink_vc  'OFF'
+core Material.paint_mode  'CEL'
+core Material.wire  False
+core Material.wire_size  1
+core Material.face_texture  False
+core Material.halo  None
+core Material.programs  <factory>
+core Material.unsupported  <factory>
+core World.mode  'NODES'
+core World.strength  1
+core World.rotation  0
+core World.color  (0.05, 0.05, 0.06)
+core World.ambient  (0, 0, 0)
+core World.ambient_level  1
+core World.exposure  0
+core World.exposure_range  1
+core World.graph  None
+core World.env_image  None
+core World.env_mapping  'EQUIRECT'
+core World.horizon  (0.55, 0.65, 0.8)
+core World.zenith  (0.1, 0.25, 0.65)
+core World.ground_color  (0.18, 0.15, 0.12)
+core World.show_ground  False
+core World.horizon_height  0
+core World.gradient_falloff  1
+core World.blend_mode  'LINEAR'
+core World.backdrop_depth  None
+core World.backdrop_offset  (0, 0)
+core World.sky_cylinder_repeats  4
+core World.sky_cylinder_mid  0.78125
+core World.lw_zenith  (0, 0.156863, 0.313725)
+core World.lw_sky  (0.470588, 0.705882, 0.941176)
+core World.lw_ground  (0.196078, 0.156863, 0.117647)
+core World.lw_nadir  (0.392157, 0.313725, 0.235294)
+core World.lw_sky_squeeze  2
+core World.lw_ground_squeeze  2
+core World.cube_source  'SINGLE'
+core World.cube_layout  'AUTO'
+core World.cube_convention  'OPENGL'
+core World.cube_filter  'NEAREST'
+core World.cube_face_rot  (0, 0, 0, 0, 0, 0)
+core World.cube_face_flip  (False, False, False, False, False, False)
+core World.cube_image_px  None
+core World.cube_image_nx  None
+core World.cube_image_py  None
+core World.cube_image_ny  None
+core World.cube_image_pz  None
+core World.cube_image_nz  None
+core World.world_light  False
+core World.world_light_strength  1
+core World.world_light_shadow  'MAP'
+core World.world_light_shafts  0
+core World.world_light_find  'DETECT'
+core World.world_light_elevation  0.7
+core World.world_light_azimuth  0.6
+core World.world_light_color  (1, 1, 1)
+core World.sky_mode  'CUSTOM'
+core World.sun_glow_color  (1, 0.86, 0.62)
+core World.shadow_color  (0.3, 0.34, 0.45)
+core World.shadow_intensity  1
+core World.fog_base_height  0
+core World.haze_base_height  0
+core World.fog_blend_sky  0
+core World.fog_sun_tint  0
+core World.color_perspective  0
+core World.volumetric_world  0
+core World.cloud_frequency  1
+core World.cloud_amplitude  1
+core World.cloud_turbulence  1
+core World.spherical_clouds  True
+core World.link_clouds_to_view  True
+core World.fixed_cloud_plane  True
+core World.stratus_frequency  1
+core World.stratus_amplitude  1
+core World.moon_softness  0.05
+core World.comets  0
+core World.comet_count  3
+core World.comet_speed  0.05
+core World.comet_length  0.1
+core World.comet_width  0.006
+core World.comet_tail_sun  0.6
+core World.comet_color  (1, 0.96, 0.88)
+core World.sun_elevation  0.35
+core World.sun_rotation  0.6
+core World.sun_color  (1, 0.94, 0.82)
+core World.sun_size  0.03
+core World.sun_intensity  1
+core World.sun_glow  0.35
+core World.sun_disc  True
+core World.sun_corona  1
+core World.celestial  'SUN'
+core World.moon_phase  0.25
+core World.moon_color  (0.86, 0.88, 0.95)
+core World.moon_size  0.045
+core World.moon_earthshine  0.06
+core World.sky_mid  (0.35, 0.5, 0.78)
+core World.sky_mid_height  0.35
+core World.use_sky_mid  True
+core World.atmosphere_density  0
+core World.atmosphere_falloff  1
+core World.atmosphere_color  (0.7, 0.78, 0.9)
+core World.haze_blend_sky  0.5
+core World.cloud_wind  0
+core World.cloud_wind_angle  0
+core World.cloud_ambience  0.35
+core World.cloud_shadows  0
+core World.haze_color  (0.82, 0.86, 0.92)
+core World.haze_density  0.45
+core World.haze_height  0.22
+core World.haze_sun_tint  0.5
+core World.fog_color  (0.9, 0.9, 0.88)
+core World.fog_density  0
+core World.fog_height  0.05
+core World.clouds  True
+core World.cloud_color  (1, 1, 1)
+core World.cloud_shadow  (0.42, 0.45, 0.55)
+core World.cloud_cover  0.5
+core World.cloud_density  0.95
+core World.cloud_height  1
+core World.cloud_scale  1.4
+core World.cloud_detail  5
+core World.cloud_softness  1
+core World.cloud_thickness  0.35
+core World.cloud_rim  0.4
+core World.cloud_seed  0
+core World.stratus  False
+core World.stratus_color  (0.95, 0.95, 0.98)
+core World.stratus_amount  0.45
+core World.stratus_density  0.6
+core World.stratus_altitude  3
+core World.stratus_scale  3
+core World.stratus_detail  4
+core World.stratus_sharpness  1.4
+core World.stratus_squash  1
+core World.rainbow  False
+core World.rainbow_intensity  0.35
+core World.rainbow_radius  42
+core World.rainbow_width  3
+core World.rainbow_secondary  0.5
+core World.stars  False
+core World.star_density  0.5
+core World.star_brightness  0.8
+core World.star_size  0.35
+core World.star_twinkle  0
+core World.old_stars  False
+core World.nebula  0
+core World.nebula_color  (0.35, 0.15, 0.55)
+core World.nebula_scale  2
+core World.nebula_detail  5
+core World.band_count  8
+core World.band_softness  0
+core World.paint_look  'CUSTOM'
+core World.paint_angle  90
+core World.paint_seed  0
+core World.paint_streaks  0.35
+core World.paint_streak_scale  12
+core World.paint_streak_angle  0
+core World.paint_dabs  0
+core World.paint_dab_scale  10
+core World.paint_clouds  0.35
+core World.paint_cloud_scale  2.2
+core World.paint_cloud_softness  0.3
+core World.paint_cloud_color  (0.97, 0.96, 0.93)
+core World.paint_cloud_shadow  (0.58, 0.6, 0.7)
+core World.paint_cloud_height  0.05
+core World.paint_paper  0.3
+core World.paint_paper_scale  8
+core World.paint_wash  0.25
+core World.turbidity  2.5
+core World.ground_albedo  0.3
+core World.ground_plane  False
+core World.ground_mode  'SOLID'
+core World.ground_height  0
+core World.ground_scale  2
+core World.ground_color2  (0.55, 0.52, 0.48)
+core World.ground_fade  60
+core World.ground_grout  0.04
+core World.ground_tile_shade  0.25
+core World.ground_grout_glow  1
+core World.ground_crack_width  0.35
+core World.ground_glow  1
+core World.ground_pulse  0.15
+core World.ground_color3  (1, 1, 1)
+core World.ground_sparkle  1
+core World.ground_ridge  0.6
+core World.ground_lighting  1
+core World.ground_graph  None
+core World.ground_programs  None
+core World.programs  None
+core World.ground_image  None
+core World.mode7_texel_size  1
+core World.mode7_over  'WRAP'
+core World.ocean_choppiness  0.35
+core World.ocean_speed  1
+core World.ocean_wind_angle  0.6
+core World.ocean_spread  0.6
+core World.ocean_wave_scale  1
+core World.ocean_detail  5
+core World.ocean_sparkle  1
+core World.ocean_horizon_smooth  0
+core World.ocean_deep  (0.03, 0.09, 0.13)
+core World.ocean_shallow  (0.06, 0.22, 0.26)
+core World.ocean_glitter  1
+core World.ocean_glitter_size  0.45
+core World.ocean_foam  0
+core World.ocean_foam_color  (0.92, 0.95, 0.96)
+core World.ocean_transparency  0.25
+core World.env_filter  'BILINEAR'
+core World.env_tint  (1, 1, 1)
+core World.sky_blend  False
+core World.mist  False
+core World.mist_start  5
+core World.mist_depth  25
+core World.mist_color  (0.5, 0.55, 0.6)
+core World.mist_falloff  'LINEAR'
+core World.mist_intensity  1
+core World.weather  'NONE'
+core World.weather_density  1
+core World.weather_size  1
+core World.weather_speed  1
+core World.weather_angle  0
+core World.weather_drift  0.2
+core World.weather_color  (0.85, 0.9, 1)
+core World.weather_opacity  0.8
+core World.weather_layers  3
+core World.weather_streak  1
+core World.weather_glow  0
+core World.weather_flicker  0
+core World.weather_seed  0
+core Camera.matrix_world  None
+core Camera.projection  None
+core Camera.type  'PERSP'
+core Camera.lens  50
+core Camera.sensor  36
+core Camera.clip_start  0.1
+core Camera.clip_end  1000
+core Camera.ortho_scale  6
+core Camera.shift_x  0
+core Camera.shift_y  0
+core Camera.dof  False
+core Camera.focus_distance  5
+core Camera.fstop  2.8
+core Scene.mesh  None
+core Scene.materials  <factory>
+core Scene.objects  <factory>
+core Scene.lights  <factory>
+core Scene.camera  None
+core Scene.world  <factory>
+core Scene.settings  None
+core Scene.frame  1
+core Scene.fps  24
+core Scene.time  0
+core Scene.unit_scale  1
+core Scene.halos  None
+core Scene.shadow_volumes  <factory>
+core ObjectInfo.name  ''
+core ObjectInfo.location  (0, 0, 0)
+core ObjectInfo.matrix_world  None
+core ObjectInfo.color  (1, 1, 1, 1)
+core ObjectInfo.index  0
+core ObjectInfo.random  0
+core ObjectInfo.visible_camera  True
+core ObjectInfo.visible_shadow  True
+core ObjectInfo.smoothresh  0
+core ObjectInfo.cast_shadow  True
+core ObjectInfo.receive_shadow  True
+core ObjectInfo.holdout  False
+core ObjectInfo.smoke_grid  None
+core ObjectInfo.gen_bounds  None
+core ObjectInfo.instancer  ''
+core ObjectInfo.link_name  ''
+core ImageBuffer.name  ''
+core ImageBuffer.pixels  None
+core ImageBuffer.colorspace  'sRGB'
+core ImageBuffer.mips  None
+core MeshData.verts  None
+core MeshData.normals  None
+core MeshData.uvs  None
+core MeshData.uvs2  None
+core MeshData.uv_names  None
+core MeshData.colors  None
+core MeshData.color_name  None
+core MeshData.tris  None
+core MeshData.mat_index  None
+core MeshData.obj_index  None
+core MeshData.face_normals  None
+core MeshData.smooth  None
+core MeshData.ink_tri_mask  None
+core RenderSettings.max_transparent_layers  16
+core RenderSettings.fast_background  True
+core RenderSettings.cache_shadows  True
+core RenderSettings.spot_cones  False
+core RenderSettings.spot_cone_density  1
+core RenderSettings.spot_cone_samples  12
+core RenderSettings.spot_cone_falloff  2
+core RenderSettings.spot_cone_reach  64
+core RenderSettings.beam_lamp_shafts  False
+core RenderSettings.volume_steps  48
+core RenderSettings.volume_shadows  True
+core RenderSettings.render_device  'CPU'
+core RenderSettings.gpu_post  True
+core RenderSettings.gpu_shading  True
+core RenderSettings.gpu_raster  True
+core RenderSettings.gpu_hold_context  False
+core RenderSettings.layer_gpu_min_frac  0.02
+core RenderSettings.gpu_scissor  True
+core RenderSettings.viewport_gpu  True
+core RenderSettings.use_processes  False
+core RenderSettings.process_count  0
+core RenderSettings.displacement_scale  1
+core RenderSettings.lens_distortion  0
+core RenderSettings.chromatic_aberration  0
+core RenderSettings.lens_vignette_edges  True
+core RenderSettings.shaft_threshold  0.85
+core RenderSettings.shaft_length  0.6
+core RenderSettings.shaft_decay  0.92
+core RenderSettings.shaft_samples  24
+core RenderSettings.dof  False
+core RenderSettings.dof_focus  8
+core RenderSettings.dof_amount  1
+core RenderSettings.dof_layers  5
+core RenderSettings.dof_max_radius  24
+core RenderSettings.dof_method  'POST'
+core RenderSettings.dof_lens_pattern  'HALTON_DISC'
+core RenderSettings.dof_lens_samples  23
+core RenderSettings.palette_lock  True
+core RenderSettings.film_transparent  False
+core RenderSettings.res_preset  'CUSTOM'
+core RenderSettings.resolution_x  320
+core RenderSettings.resolution_y  240
+core RenderSettings.pixel_aspect_x  1
+core RenderSettings.pixel_aspect_y  1
+core RenderSettings.use_border  False
+core RenderSettings.border_min_x  0
+core RenderSettings.border_min_y  0
+core RenderSettings.border_max_x  1
+core RenderSettings.border_max_y  1
+core RenderSettings.viewport_camera_frame  False
+core RenderSettings.aa_mode  'SUPERSAMPLE'
+core RenderSettings.aa_samples  1
+core RenderSettings.aa_filter  'BOX'
+core RenderSettings.aa_filter_width  1
+core RenderSettings.aa_sample_pattern  'GRID'
+core RenderSettings.aa_clamp_samples  False
+core RenderSettings.aa_gamma_blend  False
+core RenderSettings.aa_edge_threshold  0.1
+core RenderSettings.n64_coverage_aa  False
+core RenderSettings.n64_divot  True
+core RenderSettings.motion_blur  False
+core RenderSettings.motion_shutter  0.5
+core RenderSettings.motion_steps  5
+core RenderSettings.motion_blur_mode  'MEAN'
+core RenderSettings.motion_samples  10
+core RenderSettings.motion_dither  0
+core RenderSettings.motion_dither_tile  32
+core RenderSettings.stereo_mode  'NONE'
+core RenderSettings.stereo_eye_distance  0.065
+core RenderSettings.stereo_convergence  8
+core RenderSettings.stereo_parallax_layers  False
+core RenderSettings.stereo_parallax_max  16
+core RenderSettings.camera_yshear  False
+core RenderSettings.pano_parts  1
+core RenderSettings.backface_cull  False
+core RenderSettings.two_sided_lighting  True
+core RenderSettings.subpixel_precision  'FLOAT'
+core RenderSettings.pixel_center  'HALF'
+core RenderSettings.vertex_snap  False
+core RenderSettings.vertex_snap_grid  1
+core RenderSettings.vertex_quantize  'NONE'
+core RenderSettings.vertex_units  64
+core RenderSettings.depth_precision  24
+core RenderSettings.depth_encoding  'LINEAR'
+core RenderSettings.depth_sort  'ZBUFFER'
+core RenderSettings.painters_key  'CENTROID'
+core RenderSettings.ot_length  4096
+core RenderSettings.ot_far  40
+core RenderSettings.clip_near_epsilon  1e-05
+core RenderSettings.near_clip_mode  'CLIP'
+core RenderSettings.default_model  'PHONG'
+core RenderSettings.force_model  'NONE'
+core RenderSettings.shading_rate  'PIXEL'
+core RenderSettings.normal_source  'AUTO'
+core RenderSettings.shading_rate_area  0
+core RenderSettings.specular_in_gamma  True
+core RenderSettings.specular_viewer  'PIXEL'
+core RenderSettings.clamp_specular  True
+core RenderSettings.light_clamp  0
+core RenderSettings.crand_per_frame  False
+core RenderSettings.ambient_occlusion  False
+core RenderSettings.sss  True
+core RenderSettings.auto_fix_appended_lamps  True
+core RenderSettings.ao_distance  1
+core RenderSettings.ao_samples  8
+core RenderSettings.ao_intensity  1
+core RenderSettings.radiosity  False
+core RenderSettings.radiosity_samples  8
+core RenderSettings.radiosity_distance  3
+core RenderSettings.radiosity_intensity  1
+core RenderSettings.radiosity_spacing  2
+core RenderSettings.global_ambient  (0.05, 0.05, 0.06)
+core RenderSettings.global_ambient_level  1
+core RenderSettings.light_falloff_default  'INVERSE_SQUARE'
+core RenderSettings.max_lights  8
+core RenderSettings.light_limit_mode  'BRIGHTEST'
+core RenderSettings.shadows  True
+core RenderSettings.shadow_default  'MAP'
+core RenderSettings.shadow_map_size  512
+core RenderSettings.shadow_bias  0.02
+core RenderSettings.shadow_map_depth  'CLASSIC'
+core RenderSettings.shadow_softness  1
+core RenderSettings.shadow_samples  4
+core RenderSettings.planar_plane_z  0
+core RenderSettings.modvol_scale  128
+core RenderSettings.raytrace  False
+core RenderSettings.ray_depth  2
+core RenderSettings.ray_reflection  True
+core RenderSettings.ray_refraction  True
+core RenderSettings.ray_shadows  True
+core RenderSettings.ray_bias  0.001
+core RenderSettings.reflection_blur  0
+core RenderSettings.reflection_blur_samples  1
+core RenderSettings.env_reflection  True
+core RenderSettings.tex_filter  'NEAREST'
+core RenderSettings.tex_mipmap  False
+core RenderSettings.tex_mip_bias  0
+core RenderSettings.tex_aniso  1
+core RenderSettings.tex_max_size  0
+core RenderSettings.tex_quantize  0
+core RenderSettings.tex_perspective  True
+core RenderSettings.tex_affine_subdiv  0
+core RenderSettings.tex_wrap_default  'REPEAT'
+core RenderSettings.tex_format  'NONE'
+core RenderSettings.tex_tmem_format  'OFF'
+core RenderSettings.tex_compress  'NONE'
+core RenderSettings.tex_frac_bits  'FLOAT'
+core RenderSettings.tex_clamp_mode  'EDGE'
+core RenderSettings.tex_colorkey  False
+core RenderSettings.tex_colorkey_range  0
+core RenderSettings.tex_mip_select  'FILTER'
+core RenderSettings.tex_lod_source  'DERIVATIVE'
+core RenderSettings.tex_lod_k  0
+core RenderSettings.tex_lod_l  0
+core RenderSettings.tex_lod_sharpen  False
+core RenderSettings.generated_space  'OBJECT'
+core RenderSettings.transparency  'SORTED'
+core RenderSettings.stipple_pattern  'BAYER4'
+core RenderSettings.alpha_bits  8
+core RenderSettings.alpha_threshold  0
+core RenderSettings.blend_equation  'ALPHA'
+core RenderSettings.translucent_order  'DEPTH'
+core RenderSettings.translucent_depth_write  False
+core RenderSettings.framebuffer  'NONE'
+core RenderSettings.fb_dither  True
+core RenderSettings.fb_dither_subtract  True
+core RenderSettings.fog  False
+core RenderSettings.fog_mode  'LINEAR'
+core RenderSettings.fog_table  'NONE'
+core RenderSettings.fog_depth  'W'
+core RenderSettings.fog_color  (0.5, 0.55, 0.65)
+core RenderSettings.fog_start  5
+core RenderSettings.fog_end  40
+core RenderSettings.fog_density  0.05
+core RenderSettings.fog_vertex  False
+core RenderSettings.fog_dither  False
+core RenderSettings.fog_face  False
+core RenderSettings.fog_range_adjust  False
+core RenderSettings.fog_ambient  1
+core RenderSettings.fog_bank1_start  0
+core RenderSettings.fog_bank1_end  0
+core RenderSettings.fog_color_source  'FIXED'
+core RenderSettings.fog_ground_offset  0
+core RenderSettings.fog_ground_alt  1
+core RenderSettings.fog_turbulence  0
+core RenderSettings.fog_turb_depth  0.5
+core RenderSettings.fog_bands  0
+core RenderSettings.fog_spot  0
+core RenderSettings.fog_height  False
+core RenderSettings.fog_height_top  2
+core RenderSettings.fog_height_falloff  0.5
+core RenderSettings.glow  False
+core RenderSettings.glow_threshold  0.85
+core RenderSettings.glow_radius  12
+core RenderSettings.glow_intensity  0.6
+core RenderSettings.glow_quality  'GAUSS'
+core RenderSettings.star_filter  False
+core RenderSettings.star_points  4
+core RenderSettings.star_length  30
+core RenderSettings.star_rotation  0
+core RenderSettings.star_intensity  0.5
+core RenderSettings.lens_flare  False
+core RenderSettings.flare_intensity  0.5
+core RenderSettings.flare_ghosts  5
+core RenderSettings.flare_streak  0.4
+core RenderSettings.color_depth  '24'
+core RenderSettings.palette_mode  'ADAPTIVE'
+core RenderSettings.palette_size  256
+core RenderSettings.palette_method  'MEDIAN_CUT'
+core RenderSettings.palette_colors  ()
+core RenderSettings.palette_bits  'NONE'
+core RenderSettings.attribute_cells  'NONE'
+core RenderSettings.scanline_palette  'NONE'
+core RenderSettings.dither  'NONE'
+core RenderSettings.dither_strength  1
+core RenderSettings.dither_serpentine  True
+core RenderSettings.exposure  1
+core RenderSettings.gamma  1
+core RenderSettings.contrast  0
+core RenderSettings.saturation  1
+core RenderSettings.brightness  0
+core RenderSettings.color_management  'NONE'
+core RenderSettings.input_gamma_naive  True
+core RenderSettings.super_black  False
+core RenderSettings.super_black_threshold  15
+core RenderSettings.video_color_check  'NONE'
+core RenderSettings.video_system  'NTSC'
+core RenderSettings.video_ire_limit  'IRE_120'
+core RenderSettings.crt  False
+core RenderSettings.crt_scanlines  0
+core RenderSettings.crt_mask  'NONE'
+core RenderSettings.crt_mask_strength  0.4
+core RenderSettings.crt_bloom  0
+core RenderSettings.crt_curvature  0
+core RenderSettings.crt_vignette  0
+core RenderSettings.composite  False
+core RenderSettings.composite_bleed  0.5
+core RenderSettings.composite_ringing  0.3
+core RenderSettings.composite_dot_crawl  0
+core RenderSettings.interlace  'NONE'
+core RenderSettings.jpeg_artifacts  False
+core RenderSettings.jpeg_quality  60
+core RenderSettings.jpeg_passes  1
+core RenderSettings.block_size  8
+core RenderSettings.vi_dither_filter  False
+core RenderSettings.vi_gamma  'NONE'
+core RenderSettings.copy_filter  'NONE'
+core RenderSettings.crtc_blend  'NONE'
+core RenderSettings.crtc_alpha  128
+core RenderSettings.crtc_bg_color  (0, 0, 0)
+core RenderSettings.video_filter  'NONE'
+core RenderSettings.video_filter_threshold  64
+core RenderSettings.chroma_format  'NONE'
+core RenderSettings.chroma_upsample  'HOLD'
+core RenderSettings.signal  'RGB'
+core RenderSettings.rf_bandwidth  3.2
+core RenderSettings.rf_beat  0
+core RenderSettings.rf_snow  0
+core RenderSettings.rf_ghost  0
+core RenderSettings.rf_ghost_delay  1
+core RenderSettings.pal_decoder  'NONE'
+core RenderSettings.pal_phase_error  0
+core RenderSettings.pal_crawl  0
+core RenderSettings.tape  'NONE'
+core RenderSettings.tape_generations  1
+core RenderSettings.tape_noise  0.02
+core RenderSettings.tape_head_switch  True
+core RenderSettings.tape_dropouts  0
+core RenderSettings.mpeg1  False
+core RenderSettings.mpeg1_qscale  8
+core RenderSettings.mpeg1_gop  15
+core RenderSettings.smacker  False
+core RenderSettings.smacker_quality  0.5
+core RenderSettings.matte_glow  False
+core RenderSettings.matte_glow_radius  8
+core RenderSettings.matte_glow_passes  3
+core RenderSettings.matte_glow_exposure  1
+core RenderSettings.output_scale  'NONE'
+core RenderSettings.pixel_grid  False
+core RenderSettings.threads  1
+core RenderSettings.preview_scale  4
+core RenderSettings.orbit_scale  0
+core RenderSettings.progressive  True
+core RenderSettings.material_override  'NONE'
+core RenderSettings.override_color  (0.7, 0.7, 0.7)
+core RenderSettings.seed  0
+core RenderSettings.render_wire  False
+core RenderSettings.wire_mode  'ALL'
+core RenderSettings.wire_angle  25
+core RenderSettings.wire_color  (0, 0, 0)
+core RenderSettings.wire_width  1
+core RenderSettings.wire_dot_distance  0
+core RenderSettings.beam_machine  'AVG'
+core RenderSettings.beam_sigma  0.7
+core RenderSettings.outline  False
+core RenderSettings.outline_color  (0, 0, 0)
+core RenderSettings.outline_width  1
+core RenderSettings.outline_opacity  1
+core RenderSettings.outline_objects  True
+core RenderSettings.outline_materials  False
+core RenderSettings.outline_depth  True
+core RenderSettings.outline_depth_threshold  0.02
+core RenderSettings.outline_normals  True
+core RenderSettings.outline_normal_angle  60
+core RenderSettings.outline_over_sky  True
+core RenderSettings.outline_marked  False
+core RenderSettings.ink_style  'CLEAN'
+core RenderSettings.ink_reference_height  0
+core RenderSettings.ink_taper  0
+core RenderSettings.ink_interior_scale  1
+core RenderSettings.ink_weight_noise  0
+core RenderSettings.ink_weight_scale  24
+core RenderSettings.ink_shadow_side  0
+core RenderSettings.ink_boil  0
+core RenderSettings.ink_boil_fps  12
+core RenderSettings.ink_boil_scale  18
+core RenderSettings.ink_pencil_strokes  3
+core RenderSettings.ink_pencil_spread  1.5
+core RenderSettings.ink_grain  0
+core RenderSettings.ink_color_mode  'FIXED'
+core RenderSettings.ink_fill_darken  0.45
+core RenderSettings.ink_color2  (0.35, 0.1, 0.45)
+core RenderSettings.ink_gradient  'DEPTH'
+core RenderSettings.ink_end_taper  0
+core RenderSettings.ink_end_length  12
+core RenderSettings.ink_roughness  0
+core RenderSettings.ink_roughness_scale  6
+core RenderSettings.ink_drift  0
+core RenderSettings.ink_gaps  0
+core RenderSettings.ink_texture  'SOLID'
+core RenderSettings.ink_texture_amount  0.6
+core RenderSettings.outline_form  False
+core RenderSettings.outline_form_threshold  0.3
+core RenderSettings.outline_shadow  False
+core RenderSettings.outline_shadow_level  0.1
+core RenderSettings.outline_tone  False
+core RenderSettings.outline_tone_threshold  0.15
+core RenderSettings.ink_isophote  0
+core RenderSettings.ink_isophote_range  24
+core RenderSettings.ink_smooth  0
+core RenderSettings.ink_pressure  0
+core RenderSettings.ink_overshoot  0
+core RenderSettings.ink_anchor  'SCREEN'
+core RenderSettings.film_grade  'NONE'
+core RenderSettings.film_grade_amount  1
+core RenderSettings.film_softness  0
+core RenderSettings.film_weave  0
+core RenderSettings.film_dust  0
+core RenderSettings.film_grain  0
+core RenderSettings.film_flicker  0
+core RenderSettings.film_hold  1
+core RenderSettings.film_halftone  0
+core RenderSettings.film_halftone_pitch  6
+core RenderSettings.film_misregister  0
+core RenderSettings.film_bleed  0
+core RenderSettings.film_process  'NONE'
+core RenderSettings.film_process_amount  1
+core RenderSettings.film_exposure  0
+core RenderSettings.film_gamma  1.3
+core RenderSettings.film_density  2.4
+core RenderSettings.film_filters  0.3
+core RenderSettings.film_dye_purity  0.5
+core RenderSettings.film_key  0
+core RenderSettings.film_halation  0
+core RenderSettings.film_halation_radius  12
+core RenderSettings.film_register  0
+core RenderSettings.film_grain_size  1
+core RenderSettings.film_grain_clump  0
+core RenderSettings.film_grain_chroma  0.5
+core RenderSettings.film_dust_size  1.5
+core RenderSettings.film_dust_negative  0.25
+core RenderSettings.film_dust_cel  0
+core RenderSettings.film_hairs  0
+core RenderSettings.film_hair_length  90
+core RenderSettings.film_hair_width  1.5
+core RenderSettings.film_hair_hold  12
+core RenderSettings.film_scratches  0
+core RenderSettings.film_scratch_width  1.2
+core RenderSettings.film_scratch_hold  48
+core RenderSettings.film_scratch_side  'EMULSION'
+core RenderSettings.film_reel  0
+core RenderSettings.bg_paint  0
+core RenderSettings.bg_stroke_size  22
+core RenderSettings.bg_stroke_length  3
+core RenderSettings.bg_direction  'GRADIENT'
+core RenderSettings.bg_angle  20
+core RenderSettings.bg_spread  0.5
+core RenderSettings.bg_bristles  0.6
+core RenderSettings.bg_variation  0.25
+core RenderSettings.bg_smooth  2
+core RenderSettings.bg_paper  0
+core RenderSettings.setback  0
+core RenderSettings.setback_start  10
+core RenderSettings.setback_range  20
+core RenderSettings.setback_sky  True
+core RenderSettings.show_stats  False
+core RenderSettings.watermark  ''
+core RenderSettings.pass_depth  False
+core RenderSettings.pass_normal  False
+core RenderSettings.pass_position  False
+core RenderSettings.pass_uv  False
+core RenderSettings.pass_object_index  False
+core RenderSettings.pass_material_index  False
+core RenderSettings.pass_mist  False
+core RenderSettings.pass_environment  False
+core RenderSettings.pass_beauty  False
+core RenderSettings.pass_diffuse  False
+core RenderSettings.pass_specular  False
+core RenderSettings.pass_ambient  False
+core RenderSettings.pass_emission  False
+core RenderSettings.pass_shadow  False
+core RenderSettings.pass_ao  False
+core RenderSettings.pass_color  False
+core RenderSettings.pass_lights  False
+core RenderSettings.debug_pass  'BEAUTY'
