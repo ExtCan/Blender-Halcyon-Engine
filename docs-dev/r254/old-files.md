@@ -759,7 +759,13 @@ doors and edits the sort does not follow.
 - The branch CONTAINS claude-cloud 2eeb421 (panels, lights-core and
   area-contour): it was fast-forwarded to it and the repair merged on
   top without a conflict (`ui.py` auto-merged), so merging it into
-  claude-cloud at 2eeb421 is a fast-forward. On that merge:
+  claude-cloud at 2eeb421 is a fast-forward. claude-cloud moved to
+  a98a6de while this round ran (the shader-size package:
+  `gpu/material.py`, `gpu/softmap.py`, `tests/glsl_strict.py`,
+  `tests/run_all.py`, two test modules, its write-up): none of this
+  package's ten files, and `git merge-tree` of the two heads writes a
+  tree without a conflict. That merge was NOT made here and nothing
+  below was run on it. On the 2eeb421 merge:
   test_r254_old_files, test_r254_integration, test_r254_native,
   test_r254_spot_beam, test_r254_flags, test_r254_panels and
   test_r254_lights_core are green, and the real-Blender pass above ran
