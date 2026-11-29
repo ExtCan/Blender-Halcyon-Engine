@@ -37,6 +37,17 @@ call and the type of every expression:
              `gtypes.matrix_and_scalar`.) (Not modelled: the type table
              has one sampler type, so `texture()` of a sampler2DShadow is
              a vec4 here as it is when the shader runs.)
+  compares   a comparison is one bool, in GLSL always: `==` and `!=` of
+             two vectors ask every component for it and the rest are as
+             they were (`gtypes.vector_compare`). In HLSL a comparison
+             with a vector in it is a bool PER COMPONENT, a `boolN`, and
+             so are `!`, `&&`, `||` and `^^` of one and a ternary a vector
+             chooses between two scalars -- typed here as the interpreter
+             types them, so that `(a < b).y` resolves and a width
+             computed from one is judged. Where the run reads the value
+             before it believes the type (a side typed one number that
+             may hold a vector, the width says) the type is marked loose,
+             as the matrix product above is.
   members    a field or a swizzle is taken from a struct, a vector or a
              scalar -- never from a matrix or an array, which is indexed
              first (`m[0].xyz`). The swizzle check used to step around
@@ -69,8 +80,9 @@ them says what to write.
 
 from .builtins import BUILTINS
 from .codegen import FRAG_OUTS, VARYINGS
-from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType,
-                     matrix_and_scalar, promote, swizzle_indices)
+from .gtypes import (BOOL, BY_NAME, EACH, FLOAT, INT, UINT, VOID, GType,
+                     matrix_and_scalar, promote, swizzle_indices,
+                     vector_compare, vector_pair)
 from .interp import field_type, param_default, param_type, struct_type
 from .lexer import ShaderError
 
@@ -152,6 +164,7 @@ class NameCheck:
         self.it = interp
         self.structs = interp.structs
         self.funcs = interp.funcs
+        self.hlsl = interp.hlsl
 
     # ------------------------------------------------------------- entry
     def check(self):
@@ -298,12 +311,21 @@ class NameCheck:
             # field, swizzle or element write answers is its own affair
             return (tt, tw) if node[2][0] == 'var' else UNKNOWN
         if k == 'cond':
-            self.expr(node[1], scope)
+            ct, cw = self.expr(node[1], scope)
             (at, aw), (bt, bw) = (self.expr(node[2], scope),
                                   self.expr(node[3], scope))
             if at is None or bt is None:
                 return UNKNOWN
-            return self._promote(at, bt, max(aw, bw), _line(node, 4))
+            t, w = self._promote(at, bt, max(aw, bw), _line(node, 4))
+            if self.hlsl and t is not None and ct is not None \
+                    and ct.is_vector and t.n == 1:
+                # HLSL: a vector chooses between two scalars component by
+                # component, and the answer is a vector of its width
+                # (Interpreter.vector_cond)
+                each = self._each(vector_pair(ct, t), (ct, cw), (t, w), t.base)
+                if each is not None:
+                    return each
+            return t, w
         if k in ('post', 'pre'):
             return self.expr(node[2], scope)
         if k == 'un':
@@ -311,6 +333,8 @@ class NameCheck:
             if t is None:
                 return UNKNOWN
             if node[1] == '!':
+                if self.hlsl and t.is_vector and not t.array:
+                    return _loose(GType('bool', t.n), t), w
                 return BOOL, w
             if node[1] == '~':
                 return (t if t.base == 'uint' else INT), w
@@ -333,12 +357,20 @@ class NameCheck:
         the two widths its promote would refuse."""
         (at, aw), (bt, bw) = a, b
         if op in ('&&', 'and', '||', 'or', '^^'):
+            if self.hlsl and at is not None and bt is not None:
+                # HLSL: a bool per component with a vector on either side
+                # (Interpreter.both_each); one bool for any other pair
+                return self._each(vector_pair(at, bt), a, b) or (BOOL, 1)
             return BOOL, 1
         if at is None or bt is None:
             return (BOOL, 1) if op in _COMPARES else UNKNOWN
         if op in _COMPARES:
             # compared through the same promote as the arithmetic
             self._promote(at, bt, 1, line)
+            if vector_compare(op, at, bt, self.hlsl) is EACH:
+                # HLSL's bool per component. (GLSL's `==` of two vectors
+                # is one bool, as every comparison was typed.)
+                return self._each(vector_pair(at, bt), a, b)
             return BOOL, 1
         if op == '*' and (at.is_matrix or bt.is_matrix):
             if at.is_matrix and bt.is_matrix:
@@ -366,6 +398,26 @@ class NameCheck:
                 return _mark(t), w
             return _loose(t, at, bt), w
         return self._promote(at, bt, max(aw, bw), line)
+
+    @staticmethod
+    def _each(k, a, b, base='bool'):
+        """(type, width) of what HLSL answers per component for the pair
+        `a`, `b` -- `k` of `base`, where `k` is their `vector_pair` -- or
+        None when they are no such pair (`k` is 0).
+
+        The run asks the VALUES as well (`rt.is_vec`): a side that may be
+        wider than its type -- `pow(2.0, v)`, typed one float -- is
+        compared as the vector it holds when that fits and as its first
+        component when it does not, so the answer is this type or one
+        bool. That one is marked loose and nothing computed from it is
+        judged."""
+        if not k:
+            return None
+        (at, aw), (bt, bw) = a, b
+        t = GType(base, k)
+        if aw > at.n or bw > bt.n:
+            return _mark(t), max(k, aw, bw)
+        return _loose(t, at, bt), k
 
     @staticmethod
     def _promote(at, bt, width, line=0):

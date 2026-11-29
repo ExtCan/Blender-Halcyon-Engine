@@ -22,11 +22,15 @@ import numpy as np
 
 from . import builtins as rt
 from .builtins import BUILTINS
-from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType,
-                     matrix_and_scalar, promote, same_matrix, swizzle_indices)
+from .gtypes import (BOOL, BY_NAME, EACH, FLOAT, INT, UINT, VOID, GType,
+                     matrix_and_scalar, promote, same_matrix, swizzle_indices,
+                     vector_compare, vector_pair)
 from .lexer import ShaderError
 
 MAX_LOOP = 4096
+
+_COMPARE = {'==': np.equal, '!=': np.not_equal, '<': np.less,
+            '>': np.greater, '<=': np.less_equal, '>=': np.greater_equal}
 
 
 def param_type(p):
@@ -433,11 +437,13 @@ class Interpreter:
         if k == 'assign':
             return self.assign(node, mask, scope, flags, n)
         if k == 'cond':
-            c, _ct = self.expr(node[1], mask, scope, flags, n)
+            c, ct = self.expr(node[1], mask, scope, flags, n)
             cb = rt.to_bool(c)
             a, at = self.expr(node[2], mask, scope, flags, n)
             b, bt = self.expr(node[3], mask, scope, flags, n)
             t = promote(at, bt)
+            if self.hlsl and ct.is_vector and not ct.array:
+                cb, t = self.vector_cond(cb, ct, a, at, b, bt, t, n)
             return rt.sel(cb, self.coerce(a, at, t, n),
                           self.coerce(b, bt, t, n)), t
         if k == 'seq':
@@ -498,6 +504,9 @@ class Interpreter:
             if op == '+':
                 return v, t
             if op == '!':
+                if self.hlsl and t.is_vector and not t.array:
+                    # HLSL: not of every component, a bool each
+                    return ~rt.to_bool(v), GType('bool', t.n)
                 return ~rt.to_bool(v), BOOL
             if op == '~':
                 if t.base == 'uint':
@@ -519,18 +528,78 @@ class Interpreter:
             return cur + rt.mat_scalar(delta)
         return self.coerce(cur + self.coerce(delta, FLOAT, t, n), t, t, n)
 
+    def both_each(self, a, at, b, bt, n, x, y):
+        """Both sides of HLSL's `&&`, `||` or `^^` with a vector among them,
+        and the type of the answer: a bool per component, a scalar side
+        against every one (`boolN`).
+
+        HLSL's comparisons answer a bool per component now (`binary`), so
+        `a < b && c < d` of four vectors arrives here as two of them. Typed
+        one bool, as this operator typed everything, that value could be
+        stored in a `bool` whole: (lanes, n) in a (lanes,) slot.
+
+        Two vectors of DIFFERENT widths are one bool each, the first
+        component: what two comparisons were before they answered per
+        component, and all this front-end has for two widths (HLSL cuts
+        the wider with a warning; `float4 * float3` is refused here).
+        `x`, `y` and one bool come back for anything else -- a matrix, a
+        struct, an array, a value that is not the vector its type says --
+        which is the pair as it always ran."""
+        k = vector_pair(at, bt)
+        if k:
+            wide = GType('bool', k)
+            # (to_bool as well: a `bool3 e;` that was assigned is held as
+            # float32 zeros and ones, and coerce leaves a bool3 as it is)
+            xs = rt.to_bool(self.coerce(a, at, wide, n))
+            ys = rt.to_bool(self.coerce(b, bt, wide, n))
+            if rt.is_vec(xs, k) and rt.is_vec(ys, k):
+                return xs, ys, wide
+        elif at.is_vector and bt.is_vector and not (at.array or bt.array) \
+                and rt.is_vec(x, at.n) and rt.is_vec(y, bt.n):
+            # no pair, and both vectors: the two widths differ
+            return rt.sw(x, [0]), rt.sw(y, [0]), BOOL
+        return x, y, BOOL
+
+    def vector_cond(self, cb, ct, a, at, b, bt, t, n):
+        """HLSL's `c ? a : b` with a vector for the condition: (the
+        condition, the type of the answer) to choose with. `t` is the type
+        of the two sides together.
+
+        Two sides of the condition's own width are chosen component by
+        component, as they always were (`rt.sel`). Two SCALARS are every
+        component of a vector of that width -- `v < w ? 1.0 : 0.0` is a
+        float3 -- where they were (lanes,) under (lanes, n): an error at
+        most lane counts. Any other sides (another width, a matrix, a
+        struct, an array, a value that is not the vector its type says)
+        HLSL does not choose per component, and the condition is its first
+        component for them: the one bool HLSL makes of a vector, and what
+        a comparison -- the usual vector condition -- held before it
+        answered a bool per component (`binary`)."""
+        k = vector_pair(ct, t)
+        if k and t.n == k:
+            return cb, t
+        if k:
+            wide = GType(t.base, k)
+            if rt.is_vec(cb, k) and rt.is_vec(self.coerce(a, at, wide, n), k) \
+                    and rt.is_vec(self.coerce(b, bt, wide, n), k):
+                return cb, wide
+        return (rt.sw(cb, [0]) if rt.is_vec(cb, ct.n) else cb), t
+
     def binary(self, node, mask, scope, flags, n):
         op = node[1]
         a, at = self.expr(node[2], mask, scope, flags, n)
         b, bt = self.expr(node[3], mask, scope, flags, n)
-        if op in ('&&', 'and'):
-            return rt.to_bool(a) & rt.to_bool(b), BOOL
-        if op in ('||', 'or'):
-            return rt.to_bool(a) | rt.to_bool(b), BOOL
-        if op == '^^':
+        if op in ('&&', 'and', '||', 'or', '^^'):
+            x, y, t = rt.to_bool(a), rt.to_bool(b), BOOL
+            if self.hlsl and (at.n > 1 or bt.n > 1):
+                x, y, t = self.both_each(a, at, b, bt, n, x, y)
+            if op in ('&&', 'and'):
+                return x & y, t
+            if op in ('||', 'or'):
+                return x | y, t
             # the one operator the parser knew and this did not (it fell
             # through to 'unsupported operator' when a lane reached it)
-            return rt.to_bool(a) ^ rt.to_bool(b), BOOL
+            return x ^ y, t
         if op in ('==', '!=', '<', '>', '<=', '>='):
             if at.rows and op in ('==', '!=') and same_matrix(at, bt) \
                     and np.ndim(a) == 3 and np.ndim(b) == 3:
@@ -546,11 +615,24 @@ class Interpreter:
             x = self.coerce(a, at, t, n)
             y = self.coerce(b, bt, t, n)
             if t.n > 1:
+                # a vector compared: each dialect by its own language
+                # (`gtypes.vector_compare`). Both sides went on to the last
+                # two lines cut to component [0] -- `vec3(1.0, 2.0, 3.0) ==
+                # vec3(1.0, 5.0, 6.0)` was true and `!=` false, where GLSL
+                # asks every component for ONE bool and HLSL answers a bool
+                # for each. Held to the values as well as the types, as the
+                # matrix rules above and below are: what is not (lanes, n)
+                # on both sides goes on as it did, and so does what the
+                # dialect has no answer for (GLSL's `<` of two vectors).
+                how = vector_compare(op, at, bt, self.hlsl)
+                if how is not None and rt.is_vec(x, t.n) \
+                        and rt.is_vec(y, t.n):
+                    if how is EACH:
+                        return _COMPARE[op](x, y), GType('bool', t.n)
+                    same = rt.vec_equal(x, y)
+                    return (same if op == '==' else ~same), BOOL
                 x, y = rt.sw(x, [0]), rt.sw(y, [0])
-            r = {'==': np.equal, '!=': np.not_equal, '<': np.less,
-                 '>': np.greater, '<=': np.less_equal,
-                 '>=': np.greater_equal}[op](x, y)
-            return np.reshape(r, (-1,)), BOOL
+            return np.reshape(_COMPARE[op](x, y), (-1,)), BOOL
         # a matrix with a scalar under * / + or -: the operator on every
         # component, and the matrix's type (GLSL 4.60, 5.9). Held to the
         # values as well as the types -- the matrix the one array it is, the
@@ -720,6 +802,16 @@ class Interpreter:
                 # one element per lane: the lanes that index element j are
                 # the ones it is written for
                 items = list(base)
+                et = bt.elem()
+                if self.hlsl and vtype.is_vector and not vtype.array \
+                        and (et.is_scalar or et.is_vector) \
+                        and et.n < vtype.n and rt.is_vec(value, vtype.n):
+                    # HLSL: a vector written to a narrower element is its
+                    # first components, as every destination that converts
+                    # takes it (`coerce`). An element converts nothing, and
+                    # a comparison of two vectors is a vector there now:
+                    # `bool f[2]; f[0] = a != b;` has to stay one bool
+                    value = rt.sw(value, list(range(et.n)))
                 for j, hit in self.indexed(target[2], i, len(items), bt,
                                            mask):
                     items[j] = rt.sel(hit, value, items[j])

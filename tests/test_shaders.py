@@ -2554,6 +2554,468 @@ def test_two_matrices_compare_whole():
         check(f'matrix ==: {what}', not bad, '; '.join(bad))
 
 
+#: (GLSL type, components, the vector as written -- its first component
+#: differs by lane -- and the statement that changes component {c} of `w`)
+_VECTOR_KINDS = [
+    ('vec2', 2, 'vec2(x, 1.0)', 'w[{c}] += 0.5;'),
+    ('vec3', 3, 'vec3(x, 1.0, 2.0)', 'w[{c}] += 0.5;'),
+    ('vec4', 4, 'vec4(x, 1.0, 2.0, 3.0)', 'w[{c}] += 0.5;'),
+    ('ivec3', 3, 'ivec3(int(x), 1, 2)', 'w[{c}] += 1;'),
+    ('uvec2', 2, 'uvec2(uint(x), 7u)', 'w[{c}] += 1u;'),
+    ('bvec3', 3, 'bvec3(x > 2.5, true, false)', 'w[{c}] = !w[{c}];'),
+]
+
+#: the same kinds as the HLSL dialect spells them
+_HLSL_NAMES = {'vec2': 'float2', 'vec3': 'float3', 'vec4': 'float4',
+               'ivec3': 'int3', 'uvec2': 'uint2', 'bvec3': 'bool3'}
+
+
+def _odd_lanes(n):
+    """(position, the lanes whose x is odd): x counts 1, 2, 3 .. n."""
+    p = np.zeros((n, 3), np.float32)
+    p[:, 0] = np.arange(n) + 1.0
+    return p, (np.arange(n) + 1) % 2 == 1
+
+
+def test_two_vectors_compare_whole():
+    """`Color = vec4(vec3(1.0, 2.0, 3.0) == vec3(1.0, 5.0, 6.0) ? 1.0 :
+    0.0);` compiled and answered 1.0 at every lane count, and `!=` of the
+    same two answered false: a comparison with a vector in it cut both
+    sides to component [0], so two vectors were equal when their FIRST
+    components were. GLSL asks every component for the one bool (`==`: all
+    equal; `!=`: any different), and a driver -- which compiles the same
+    text when the shader is inlined in the deferred pass -- answers so."""
+    pair = 'vec3(1.0, 2.0, 3.0) {op} vec3(1.0, 5.0, 6.0)'
+    reported = [
+        ('== of two vectors whose first components agree',
+         _body('    Color = vec4(' + pair.format(op='==')
+               + ' ? 1.0 : 0.0);\n'), [0, 0, 0, 0]),
+        ('!= of the same two',
+         _body('    Color = vec4(' + pair.format(op='!=')
+               + ' ? 1.0 : 0.0);\n'), [1, 1, 1, 1]),
+    ]
+    for what, src, want in reported:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'vector ==: {what} (the reported shader, at 1, 3, 4 and 7 '
+              'lanes)', not bad, '; '.join(bad))
+
+    # one component of the copy differs, on the odd lanes alone, for each
+    # component in turn: `==` is all of them, `!=` any of them, per lane --
+    # in a ternary, stored in a bool and in an if
+    for kind, size, make, change in _VECTOR_KINDS:
+        bad, ran = [], 0
+        for c in range(size):
+            src = ('in vec3 vPosition;\nout vec4 Color;\nout bool Same;\n'
+                   'void main() {\n    float x = vPosition.x;\n'
+                   f'    {kind} v = {make};\n    {kind} w = v;\n'
+                   '    if (mod(x, 2.0) > 0.5) { ' + change.format(c=c)
+                   + ' }\n    Same = v == w;\n'
+                   '    Color = vec4(v == w ? 1.0 : 0.0, v != w ? 1.0 : 0.0,'
+                   ' 0.0, Same ? 1.0 : 0.0);\n'
+                   '    if (w == v) { Color.z = 1.0; }\n}\n')
+            for n in (1, 3, 4, 7):
+                p, odd = _odd_lanes(n)
+                ran += 1
+                try:
+                    outs, _, _ = run(src, inputs={'position': p}, n=n)
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'[{c}] at {n} lanes: {exc!r}')
+                    continue
+                same, col = ~odd, outs['Color']
+                if outs['Same'].dtype != bool \
+                        or not np.array_equal(outs['Same'], same) \
+                        or not np.array_equal(col[:, 0], same) \
+                        or not np.array_equal(col[:, 1], ~same) \
+                        or not np.array_equal(col[:, 2], same) \
+                        or not np.array_equal(col[:, 3], same):
+                    bad.append(f'[{c}] at {n} lanes: {col[:, :2]}')
+        check(f'vector ==: a {kind} copy that differs in one component on '
+              f'the odd lanes, each of the {size} in turn, at 1, 3, 4 and 7 '
+              f'lanes ({ran} runs): equal where all {size} are, in a '
+              'ternary, a bool and an if', not bad, '; '.join(bad[:4]))
+
+    ab = ('    vec3 a = vec3(1.0, 2.0, 3.0);\n'
+          '    vec3 b = vec3(1.0, 5.0, 3.0);\n')
+    fine = [
+        ('an ivec3 against a vec3 (converted, then every component)',
+         _body('    Color = vec4(vec3(1.0, 2.0, 3.0) == ivec3(1, 2, 3), '
+               'ivec3(1, 2, 4) == vec3(1.0, 2.0, 3.0), '
+               'vec3(1.0, 2.0, 3.0) != ivec3(1, 2, 3), '
+               'ivec3(1, 5, 3) != vec3(1.0, 2.0, 3.0));\n'), [1, 0, 0, 1]),
+        ('two swizzles; the result of a builtin; equal() is as it was',
+         _body(ab + '    bvec3 e = equal(a, b);\n'
+               '    Color = vec4(a.xz == b.xz, a.xy == b.xy, '
+               'max(a, b) == b, e == bvec3(true, false, true));\n'),
+         [1, 0, 1, 1]),
+        ('a comparison compared, combined and negated',
+         _body(ab + '    Color = vec4((a == b) == (a.xy == b.xy), '
+               '(a != b) == (a.xz != b.xz), a.xz == b.xz && a != b, '
+               '!(a == b));\n'), [1, 0, 1, 1]),
+        ('returned by a function; passed to a bool parameter',
+         _body(ab + '    Color = vec4(same(a, a), same(a, b), '
+               'pick(a == b), pick(a != b));\n',
+               'bool same(vec3 p, vec3 q) { return p == q; }\n'
+               'float pick(bool c) { return c ? 1.0 : 0.0; }\n'),
+         [1, 0, 0, 1]),
+        ('the condition of a loop (it runs until the vectors are equal)',
+         _body(ab + '    int turns = 0;\n'
+               '    while (a != b && turns < 9) { a.y += 1.0; turns++; }\n'
+               '    Color = vec4(float(turns), a);\n'), [3, 1, 5, 3]),
+    ]
+    for what, src, want in fine:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'vector ==: {what}', not bad, '; '.join(bad))
+
+    # a vector handed in with one lane (a caller's uniform) against one
+    # that differs by lane: a bool for every lane
+    src = ('uniform vec3 U;\nin vec3 vPosition;\nout bool Same;\n'
+           'out vec4 Color;\nvoid main() {\n    Same = U == vPosition;\n'
+           '    Color = vec4(vPosition != U ? 1.0 : 0.0);\n}\n')
+    p = np.zeros((5, 3), np.float32)
+    p[:, 1] = np.arange(5) % 2
+    outs, _, _ = run(src, uniforms={'U': np.zeros((1, 3), np.float32)},
+                     inputs={'position': p}, n=5)
+    check('vector ==: one lane of vector against five; the comparison '
+          'answers a bool for every lane',
+          outs['Same'].shape == (5,) and outs['Same'].dtype == bool
+          and np.array_equal(outs['Same'], p[:, 1] == 0)
+          and np.array_equal(outs['Color'][:, 0], p[:, 1] != 0),
+          str(outs['Same']))
+
+    # what GLSL has no answer for is as it was: `<`, `>`, `<=` and `>=` of
+    # two vectors (lessThan() and the rest are the language's) and a vector
+    # against a scalar compile, and compare the first components
+    left = _body('    vec3 a = vec3(1.0, 9.0, 9.0);\n'
+                 '    vec3 b = vec3(2.0, 0.0, 0.0);\n'
+                 '    Color = vec4(a < b, a >= b, a == 1.0, 2.0 != b);\n')
+    bad = []
+    for n in (1, 3, 4, 7):
+        got, err = _first(left, n=n)
+        if got is None or not np.array_equal(got, [1, 0, 1, 0]):
+            bad.append(f'{n} lanes: {err if got is None else got}')
+    check('vector ==: not GLSL\'s, and left as it was -- `<` and `>=` of two '
+          'vectors and a vector against a scalar compare first components',
+          not bad, '; '.join(bad))
+
+
+def test_hlsl_compares_vectors_component_by_component():
+    """The same line under `lang='HLSL'`: all six comparison operators cut
+    both sides to component [0] there too, where HLSL answers a bool PER
+    COMPONENT -- `float3(1.0, 2.0, 3.0) == float3(1.0, 5.0, 6.0)` is the
+    bool3 (true, false, false) -- and `all(a == b)` / `any(a != b)` are how
+    one bool is asked of it. `all(a == b)` of that pair was true."""
+    ab = ('    float3 a = float3(1.0, 2.0, 3.0);\n'
+          '    float3 b = float3(1.0, 5.0, 6.0);\n')
+
+    def hl(body, head=''):
+        return 'out float4 Color;\n' + head + 'void main() {\n' + body + '}\n'
+
+    def held(what, src, want, key='Color'):
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, lang='HLSL', key=key, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'HLSL compare: {what}', not bad, '; '.join(bad))
+
+    held('a == b is a bool for every component (the reported pair, at 1, '
+         '3, 4 and 7 lanes)',
+         hl(ab + '    bool3 e = a == b;\n    Color = float4(e, 1.0);\n'),
+         [1, 0, 0, 1])
+    held('all(a == b), any(a == b), all(a != b), any(a != b)',
+         hl(ab + '    Color = float4(all(a == b), any(a == b), '
+            'all(a != b), any(a != b));\n'), [0, 1, 0, 1])
+
+    # one component of the copy differs, on the odd lanes alone, for each
+    # component in turn: the bool of THAT component alone changes -- stored
+    # in a boolN, asked whole with all() and any(), choosing in a ternary
+    for kind, size, make, change in _VECTOR_KINDS:
+        hk = _HLSL_NAMES[kind]
+        make = make.replace(kind, hk)
+        bad, ran = [], 0
+        for c in range(size):
+            src = (f'in float3 vPosition;\nout bool{size} Each;\n'
+                   f'out float{size} Pick;\nout float4 Color;\n'
+                   'void main() {\n    float x = vPosition.x;\n'
+                   f'    {hk} v = {make};\n    {hk} w = v;\n'
+                   '    if (fmod(x, 2.0) > 0.5) { ' + change.format(c=c)
+                   + ' }\n    Each = v == w;\n'
+                   '    Pick = (v != w) ? 1.0 : 0.0;\n'
+                   '    Color = float4(all(v == w), any(v != w), '
+                   'all(Each), 0.0);\n}\n')
+            for n in (1, 3, 4, 7):
+                p, odd = _odd_lanes(n)
+                ran += 1
+                try:
+                    outs, _, _ = run(src, inputs={'position': p}, n=n,
+                                     lang='HLSL')
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'[{c}] at {n} lanes: {exc!r}')
+                    continue
+                each = np.ones((n, size), bool)
+                each[:, c] = ~odd
+                col = outs['Color']
+                if not np.array_equal(outs['Each'], each) \
+                        or not np.array_equal(outs['Pick'], ~each) \
+                        or not np.array_equal(col[:, 0], ~odd) \
+                        or not np.array_equal(col[:, 1], odd) \
+                        or not np.array_equal(col[:, 2], ~odd):
+                    bad.append(f'[{c}] at {n} lanes: {outs["Each"]}')
+        check(f'HLSL compare: a {hk} copy that differs in one component on '
+              f'the odd lanes, each of the {size} in turn, at 1, 3, 4 and 7 '
+              f'lanes ({ran} runs): that component\'s bool alone, in a '
+              f'bool{size}, under all() and any() and in a ternary',
+              not bad, '; '.join(bad[:4]))
+
+    # the six operators, two vectors and a vector against a scalar on
+    # either side, against each lane's own numbers one component at a time
+    ops = {'==': np.equal, '!=': np.not_equal, '<': np.less,
+           '>': np.greater, '<=': np.less_equal, '>=': np.greater_equal}
+    sides = [('a', 'b'), ('a', '1.0'), ('2.0', 'a')]
+    bad, ran = [], 0
+    for op, fn in ops.items():
+        for left, right in sides:
+            src = ('in float3 vPosition;\nout bool3 R;\nvoid main() {\n'
+                   '    float x = vPosition.x;\n'
+                   '    float y = vPosition.y * 4.0;\n'
+                   '    float3 a = float3(x, y, 2.0);\n'
+                   '    float3 b = float3(2.0, x, y);\n'
+                   f'    R = {left} {op} {right};\n}}\n')
+            for n in (1, 3, 4, 7):
+                p = _lanes(n, 3)
+                ran += 1
+                x, y = p[:, 0], p[:, 1] * 4.0
+                val = {'a': lambda i: [x[i], y[i], 2.0],
+                       'b': lambda i: [2.0, x[i], y[i]],
+                       '1.0': lambda i: [1.0] * 3,
+                       '2.0': lambda i: [2.0] * 3}
+                want = np.array([[bool(fn(val[left](i)[j], val[right](i)[j]))
+                                  for j in range(3)] for i in range(n)])
+                try:
+                    outs, _, _ = run(src, inputs={'position': p}, n=n,
+                                     lang='HLSL')
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'{left} {op} {right} at {n} lanes: {exc!r}')
+                    continue
+                if not np.array_equal(outs['R'], want):
+                    bad.append(f'{left} {op} {right} at {n} lanes: '
+                               f'{outs["R"]}')
+    check('HLSL compare: == != < > <= >= of two vectors and of a vector '
+          f'and a scalar on either side, at 1, 3, 4 and 7 lanes ({ran} '
+          'runs): every component against its own', not bad,
+          '; '.join(bad[:4]))
+
+    per = [
+        ('!, && and || of a vector are per component, a scalar side '
+         'against every one',
+         hl(ab + '    bool3 n = !(a == b);\n'
+            '    bool3 both = (a == b) && (a < 2.5);\n'
+            '    bool3 one = (a != b) || false;\n'
+            '    Color = float4(n.y, both.x && !both.y, one.z, '
+            'all((a == b) || !(a == b)));\n'), [1, 1, 1, 1]),
+        ('a vector chooses in a ternary per component: two vectors, and '
+         'two scalars (the answer is a vector)',
+         hl(ab + '    float3 m = (a == b) ? a : float3(9.0, 8.0, 7.0);\n'
+            '    float3 k = (a < 2.5) ? 1.0 : 0.25;\n'
+            '    Color = float4(m.x + m.y, m.z, k.y, k.z);\n'),
+         [9, 7, 1, 0.25]),
+        ('a bool3 that was declared and then assigned (it is held as '
+         'zeros and ones) under &&, ! and a ternary',
+         hl(ab + '    bool3 e;\n    e = a == b;\n    bool3 f;\n'
+            '    f = a < 2.5;\n    bool3 g = e && f;\n'
+            '    float3 m = !e ? 1.0 : 0.0;\n'
+            '    Color = float4(g.x && !g.y, m.y, m.x, all(e == e));\n'),
+         [1, 1, 0, 1]),
+        ('a comparison in arithmetic is a number per component',
+         hl(ab + '    float3 m = a * (a == b) + (a != b);\n'
+            '    Color = float4(m, 1.0);\n'), [1, 1, 1, 1]),
+    ]
+    for what, src, want in per:
+        held(what, src, want)
+
+    # where ONE bool is wanted of a vector it is the first component --
+    # HLSL's own cut of a vector, and what every one of these answered
+    # before. (An `if` and a loop are HLSL's to refuse: left as they ran.)
+    cd = ('    float3 c = float3(1.0, 5.0, 6.0);\n'
+          '    float3 d = float3(2.0, 5.0, 6.0);\n')
+    one = [
+        ('stored in a bool; a float of a ternary; float()',
+         hl(ab + cd + '    bool s = a == b;\n    bool t = c == d;\n'
+            '    float f = (a == b) ? 1.0 : 0.0;\n'
+            '    Color = float4(s, t, f, float(c != d));\n'), [1, 0, 1, 1]),
+        ('! of a comparison, stored in a bool and choosing in a ternary',
+         hl(ab + cd + '    bool s = !(a == b);\n    bool t = !(c == d);\n'
+            '    float f = !(a != b) ? 1.0 : 0.0;\n'
+            '    Color = float4(s ? 1.0 : 0.0, t ? 1.0 : 0.0, f, 1.0);\n'),
+         [0, 1, 1, 1]),
+        ('&& and || of two comparisons, stored in a bool',
+         hl(ab + cd + '    bool s = (a == b) && (c != d);\n'
+            '    bool t = (a != b) || (c == d);\n'
+            '    Color = float4(s ? 1.0 : 0.0, t ? 1.0 : 0.0, 0.0, 1.0);\n'),
+         [1, 0, 0, 1]),
+        ('an if and a loop',
+         hl(ab + cd + '    Color = float4(0.0, 0.0, 0.0, 0.0);\n'
+            '    if (a == b) { Color.x = 1.0; }\n'
+            '    if (c == d) { Color.y = 1.0; }\n'
+            '    while (c != d && Color.z < 3.0) { Color.z += 1.0; '
+            'c.x += 1.0; }\n'), [1, 0, 1, 0]),
+        ('a bool parameter, a bool returned, a struct\'s bool field, an '
+         'array\'s bool element',
+         hl(ab + cd + '    S r;\n    r.k = c != d;\n    bool e[2];\n'
+            '    e[1] = c != d;\n    bool got = e[1];\n'
+            '    Color = float4(pick(a == b), same(c, d), r.k, got);\n',
+            'struct S { bool k; };\n'
+            'float pick(bool q) { return q ? 1.0 : 0.0; }\n'
+            'bool same(float3 p, float3 q) { return p == q; }\n'),
+         [1, 0, 1, 1]),
+        ('two sides of a ternary wider than the vector that chooses; two '
+         'comparisons of different widths under &&',
+         hl(ab + cd + '    float4 m = (a == b) ? float4(1.0, 2.0, 3.0, 4.0) '
+            ': float4(0.0, 0.0, 0.0, 0.0);\n'
+            '    bool s = (a == b) && (a.xy != b.xy);\n'
+            '    Color = float4(m.y, m.w, s, (c == d) || (a.xy == b.xy));\n'),
+         [2, 4, 0, 1]),
+    ]
+    for what, src, want in one:
+        held('one bool of a vector is its first component, as it was -- '
+             + what, src, want)
+
+    # the name check types what the run does
+    held('a component of a comparison resolves ((a == b).y was `out of '
+         'range for bool`) -- of its !, of its || and of the ternary it '
+         'chooses in; in a branch no lane takes as well',
+         hl(ab + '    Color = float4((a == b).y, (!(a == b)).y, '
+            '((a == b) || (a < b)).z, ((a != b) ? 2.0 : 3.0).z);\n'
+            '    if (Color.w > 5.0) { Color.x = float((a < b).z); }\n'),
+         [0, 1, 1, 2])
+    # a side typed one float that may hold a vector (`pow(2.0, v)`, typed
+    # by its first argument): the run compares what it holds, so the answer
+    # may be a bool3 or one bool and nothing computed from it is judged --
+    # this line compiled, in a branch no lane takes, and still does
+    held('a side that may be wider than its type is left to the run, not '
+         'refused where it compiled',
+         hl(ab + '    Color = float4(1.0, 1.0, 1.0, 1.0);\n'
+            '    if (Color.w > 2.0) {\n'
+            '        Color = float4(1.0, 2.0, 3.0, 4.0) '
+            '* (pow(2.0, a.xyzz) < a);\n    }\n'), [1, 1, 1, 1])
+    _refused('HLSL: a component past the comparison\'s width',
+             hl(ab + '    Color = float4((a == b).w);\n'),
+             "line 5: swizzle 'w' out of range for bvec3", lang='HLSL')
+    _refused('HLSL: a comparison of two vec3 with a vector of another width '
+             '(it multiplied by the first component\'s bool; two widths are '
+             'not combined in either dialect)',
+             hl(ab + '    float4 q = float4(1.0, 2.0, 3.0, 4.0) * (a == b);\n'
+                '    Color = q;\n'),
+             'line 5: cannot combine vec4 with bvec3', lang='HLSL')
+
+    _refused('HLSL: the ! of a comparison is as wide as the comparison',
+             hl(ab + '    Color = float4(1.0, 2.0, 3.0, 4.0) * !(a == b);\n'),
+             'line 5: cannot combine vec4 with bvec3', lang='HLSL')
+
+    # one text, the two dialects: each answers by its own language
+    src = ('out vec4 Color;\nvoid main() {\n'
+           '    vec3 a = vec3(1.0, 2.0, 3.0);\n'
+           '    vec3 b = vec3(1.0, 5.0, 6.0);\n'
+           '    bool s = a == b;\n    bool t = a != b;\n'
+           '    Color = vec4(s, t, all(a == b), any(a != b));\n}\n')
+    bad = []
+    for lang, want in (('GLSL', [0, 1, 0, 1]), ('HLSL', [1, 0, 0, 1])):
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, lang=lang, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{lang}, {n} lanes: {err if got is None else got}')
+    check('one text under the two dialects: `bool s = a == b` is every '
+          'component in GLSL and the first in HLSL (its cut of a bool3); '
+          'all() and any() of it agree', not bad, '; '.join(bad))
+    _refused('GLSL: a comparison is one bool there, as it was',
+             _body('    Color = vec4((vec3(1.0) == vec3(1.0)).y);\n'),
+             "line 3: swizzle 'y' out of range for bool")
+    # and the per-component `&&` and ternary are HLSL's alone: under GLSL
+    # a bvec3 with a bool, and a bvec3 choosing between two scalars, are
+    # not the language's and raise when a lane reaches them, as they did
+    raised = []
+    for body in ('    bvec3 e = lessThan(a, b) && true;\n'
+                 '    Color = vec4(e, 1.0);\n',
+                 '    Color = vec4(lessThan(a, b) ? 1.0 : 0.0);\n'):
+        got, err = _first(_body('    vec3 a = vec3(1.0, 2.0, 3.0);\n'
+                                '    vec3 b = vec3(1.0, 5.0, 6.0);\n'
+                                + body))
+        raised.append(got is None and err.startswith('compiled, then '))
+    check('GLSL: a bvec3 under `&&` with a bool and choosing between two '
+          'scalars is not taken per component there (each compiles and '
+          'raises at 4 lanes, as it did)', all(raised), str(raised))
+
+
+
+def test_a_vector_comparison_is_ruled_in_one_place():
+    """`gtypes.vector_compare` is asked by the interpreter and by the name
+    check: which comparison is one bool of every component (GLSL's `==`
+    and `!=` of two vectors), which is a bool per component (HLSL's six,
+    with a vector on either side) and which is left as it was."""
+    from ..shaders.gtypes import (BY_NAME, EACH, WHOLE, GType,
+                                  vector_compare, vector_pair)
+    array = GType('float', 3, 0, 2)
+    struct = GType('struct', 1, 0, 0, 'S')
+    table = [                       # (op, a, b, GLSL, HLSL)
+        ('==', 'vec3', 'vec3', WHOLE, EACH),
+        ('!=', 'vec3', 'vec3', WHOLE, EACH),
+        ('==', 'ivec2', 'vec2', WHOLE, EACH),
+        ('!=', 'bvec4', 'bvec4', WHOLE, EACH),
+        ('==', 'uvec3', 'ivec3', WHOLE, EACH),
+        ('<', 'vec3', 'vec3', None, EACH),
+        ('>', 'ivec2', 'ivec2', None, EACH),
+        ('<=', 'vec4', 'vec4', None, EACH),
+        ('>=', 'vec2', 'vec2', None, EACH),
+        ('==', 'vec3', 'float', None, EACH),
+        ('!=', 'bool', 'bvec2', None, EACH),
+        ('<', 'float', 'vec4', None, EACH),
+        ('==', 'float', 'float', None, None),
+        ('<', 'int', 'float', None, None),
+        ('==', 'vec2', 'vec3', None, None),
+        ('==', 'mat3', 'mat3', None, None),
+        ('==', 'mat3', 'float', None, None),
+        ('!=', 'vec3', 'mat3', None, None),
+        ('==', array, array, None, None),
+        ('==', array, 'vec3', None, None),
+        ('==', struct, struct, None, None),
+        ('==', 'sampler2D', 'vec3', None, None),
+    ]
+    from ..shaders import builtins as rt
+    f32 = np.float32
+    shapes = [((5, 3), True), ((1, 3), True), ((3,), False), ((5,), False),
+              ((5, 4), False), ((5, 3, 3), False), ((), False)]
+    check('vector compare: a value is a vec3 when it is (lanes, 3) -- not '
+          '(3,), which is what an element of a uniform array handed over '
+          'whole is, nor one number a lane, another width or a matrix',
+          all(rt.is_vec(np.zeros(shape, f32), 3) is want
+              for shape, want in shapes)
+          and np.array_equal(rt.vec_equal(
+              np.array([[1, 2, 3], [1, 2, 3]], f32),
+              np.array([[1, 2, 3], [1, 5, 3]], f32)), [True, False]))
+
+    bad = []
+    for op, a, b, glsl, hlsl in table:
+        a, b = BY_NAME.get(a, a), BY_NAME.get(b, b)
+        got = (vector_compare(op, a, b), vector_compare(op, a, b, True))
+        if got != (glsl, hlsl) \
+                or bool(vector_pair(a, b)) != (hlsl is not None) \
+                or vector_pair(a, b) != vector_pair(b, a):
+            bad.append(f'{a} {op} {b}: {got}')
+    check(f'vector compare: the rule for {len(table)} pairs of types -- '
+          'whole in GLSL for == and != of two vectors of one width, each '
+          'component in HLSL with a vector on either side, and neither for '
+          'two scalars, two widths, a matrix, an array, a struct, a sampler',
+          not bad, '; '.join(bad))
+
+
 
 def main():
     from . import utf8_console

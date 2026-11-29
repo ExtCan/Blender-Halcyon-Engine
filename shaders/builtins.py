@@ -18,7 +18,9 @@ A scalar meets a matrix as (N, 1, 1) -- `mat_scalar` -- so that it lines up
 with the LANE axis and reaches every component of its own lane's matrix. A
 bare (N,) against (N, C, R) is NumPy's last axis against the rows: an error
 at most lane counts, and at N == R the scalar of lane r applied to row r of
-every lane without a word. Two matrices compare whole (`mat_equal`).
+every lane without a word. Two matrices compare whole (`mat_equal`), and
+so do two vectors in GLSL (`vec_equal`); what a vector IS for that question
+is `is_vec`.
 """
 
 import numpy as np
@@ -240,6 +242,22 @@ def to_int(x):
         with np.errstate(invalid='ignore'):
             return a.astype(np.int32)
     return a.astype(np.int32)
+
+
+def is_vec(x, k):
+    """Whether a value is what a vector of `k` components is here: (lanes,
+    k). A type can be looser than its value (`pow(2.0, v)` is typed float
+    and holds a vector; an element of a `uniform vec3 a[4]` the caller
+    handed over whole arrives as (3,)), so a rule written for vectors asks
+    the value as well."""
+    return np.shape(x)[1:] == (k,)
+
+
+def vec_equal(a, b):
+    """`a == b` of two vectors of one width: one bool per lane, true where
+    every component is equal (`!=` is its negation: any component
+    differs)."""
+    return np.all(np.asarray(a) == np.asarray(b), axis=1)
 
 
 # ---------------------------------------------------------------- swizzling
