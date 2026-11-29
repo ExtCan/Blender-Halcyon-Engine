@@ -21,9 +21,10 @@ of nodes, not on the number of pixels.
 import numpy as np
 
 from . import builtins as rt
-from .builtins import BUILTINS
-from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType, promote,
-                     swizzle_indices)
+from .builtins import AS_OPERATOR, BUILTINS
+from .gtypes import (BOOL, BY_NAME, FLOAT, INT, SAMPLER, UINT, VOID, GType,
+                     matrix_and_scalar, promote, same_matrix, swizzle_indices,
+                     vector_and_scalar)
 from .lexer import ShaderError
 
 MAX_LOOP = 4096
@@ -328,7 +329,7 @@ class Interpreter:
         if k == 'block':
             return self.block(node, mask, scope, flags, n)
         if k == 'expr':
-            self.expr(node[1], mask, scope, flags, n)
+            self.effect(node[1], mask, scope, flags, n)
             return mask
         if k == 'decl':
             gtype = node[1]
@@ -406,11 +407,25 @@ class Interpreter:
             flags.cont = saved_cont
             if step is not None and step[0] != 'nop':
                 if active.any():
-                    self.expr(step, active, sc, flags, n)
+                    self.effect(step, active, sc, flags, n)
         flags.brk = saved_brk
         return flags.live(mask)
 
     # ------------------------------------------------------- expressions
+    def effect(self, node, mask, scope, flags, n):
+        """An expression evaluated for what it writes -- a statement, the
+        step of a `for`, the left of a comma. Nothing reads its value, so
+        an assignment is told not to read back what it wrote (`store`):
+        `v.xyz = w;` does the work it always did."""
+        k = node[0]
+        if k == 'assign':
+            self.assign(node, mask, scope, flags, n, False)
+        elif k == 'seq':
+            self.effect(node[1], mask, scope, flags, n)
+            self.effect(node[2], mask, scope, flags, n)
+        else:
+            self.expr(node, mask, scope, flags, n)
+
     def expr(self, node, mask, scope, flags, n):
         k = node[0]
         if k == 'num':
@@ -426,7 +441,9 @@ class Interpreter:
                 raise ShaderError(f'unknown identifier {node[1]!r}')
             return slot[0], slot[1]
         if k == 'held':
-            # an index `hold` evaluated ahead of the write it belongs to
+            # a value already in hand: an index `hold` evaluated ahead of
+            # the write it belongs to, or a call's argument on its way to
+            # the operator the call is (`call`)
             return node[1], node[2]
         if k == 'bin':
             return self.binary(node, mask, scope, flags, n)
@@ -444,7 +461,7 @@ class Interpreter:
             # the comma operator: the left side for what it writes, the
             # right side for the value (`for (...; i++, b += 1.0)`). The
             # parser has always built the node; the interpreter had no case
-            self.expr(node[1], mask, scope, flags, n)
+            self.effect(node[1], mask, scope, flags, n)
             return self.expr(node[2], mask, scope, flags, n)
         if k == 'arrinit':
             et = BY_NAME.get(node[1])
@@ -477,9 +494,8 @@ class Interpreter:
             # ('post', '++', target) -- the operator comes first
             op, target = node[1], self.hold(node[2], mask, scope, flags, n)
             cur, t = self.expr(target, mask, scope, flags, n)
-            delta = np.ones(n, np.float32) * (1.0 if op == '++' else -1.0)
-            newv = self.coerce(cur + self.coerce(delta, FLOAT, t, n), t, t, n)
-            self.store(target, newv, t, mask, scope, flags, n)
+            newv = self.stepped(cur, t, op, n)
+            self.store(target, newv, t, mask, scope, flags, n, False)
             return (cur if k == 'post' else newv), t
         if k == 'un':
             op, operand = node[1], node[2]
@@ -487,10 +503,8 @@ class Interpreter:
                 # ++x is a write as well as a read, so it shares the post path
                 operand = self.hold(operand, mask, scope, flags, n)
                 cur, t = self.expr(operand, mask, scope, flags, n)
-                delta = np.ones(n, np.float32) * (1.0 if op == '++' else -1.0)
-                newv = self.coerce(cur + self.coerce(delta, FLOAT, t, n),
-                                   t, t, n)
-                self.store(operand, newv, t, mask, scope, flags, n)
+                newv = self.stepped(cur, t, op, n)
+                self.store(operand, newv, t, mask, scope, flags, n, False)
                 return newv, t
             v, t = self.expr(operand, mask, scope, flags, n)
             if op == '-':
@@ -512,10 +526,29 @@ class Interpreter:
             return [p[0] for p in parts], node[1]
         raise ShaderError(f'unsupported expression {k!r}')
 
+    def stepped(self, cur, t, op, n):
+        """`cur` one more (`++`) or one less (`--`): every component of a
+        vector, and of a matrix -- where the one was added as (lanes,) to
+        (lanes, columns, rows), the same misfit `binary` had for a matrix
+        and a scalar."""
+        delta = np.ones(n, np.float32) * (1.0 if op == '++' else -1.0)
+        if t.is_matrix and not t.array and np.ndim(cur) == 3:
+            return cur + rt.mat_scalar(delta)
+        return self.coerce(cur + self.coerce(delta, FLOAT, t, n), t, t, n)
+
     def binary(self, node, mask, scope, flags, n):
-        op = node[1]
         a, at = self.expr(node[2], mask, scope, flags, n)
         b, bt = self.expr(node[3], mask, scope, flags, n)
+        return self.combine(node[1], a, at, b, bt, n)
+
+    def combine(self, op, a, at, b, bt, n):
+        """`a op b` of two values already evaluated: (value, type).
+
+        The whole of a binary operator but the evaluation of its two
+        sides, which `binary` does for an operator written in the source
+        and `assign` for a compound assignment -- where the left side is
+        the target as it stands and the right side has been evaluated
+        once already."""
         if op in ('&&', 'and'):
             return rt.to_bool(a) & rt.to_bool(b), BOOL
         if op in ('||', 'or'):
@@ -525,6 +558,16 @@ class Interpreter:
             # through to 'unsupported operator' when a lane reached it)
             return rt.to_bool(a) ^ rt.to_bool(b), BOOL
         if op in ('==', '!=', '<', '>', '<=', '>='):
+            if at.rows and op in ('==', '!=') and same_matrix(at, bt) \
+                    and np.ndim(a) == 3 and np.ndim(b) == 3:
+                # two matrices are equal when every component is: one bool
+                # a lane. (They went on below, where `sw(x, [0])` of a matrix
+                # is its first COLUMN: the answer was a bool per lane and
+                # row, flattened -- an error in a ternary, and in an `if`,
+                # which cuts a condition to the lane count, "equal" for two
+                # matrices that differ outside that column.)
+                same = rt.mat_equal(a, b)
+                return (same if op == '==' else ~same), BOOL
             t = promote(at, bt)
             x = self.coerce(a, at, t, n)
             y = self.coerce(b, bt, t, n)
@@ -534,15 +577,40 @@ class Interpreter:
                  '>': np.greater, '<=': np.less_equal,
                  '>=': np.greater_equal}[op](x, y)
             return np.reshape(r, (-1,)), BOOL
-        if op == '*' and (at.is_matrix or bt.is_matrix):
+        # a matrix with a scalar under * / + or -: the operator on every
+        # component, and the matrix's type (GLSL 4.60, 5.9). Held to the
+        # values as well as the types -- the matrix the one array it is, the
+        # scalar one number a lane -- because a type here can be looser than
+        # its value (`pow(2.0, v)` is typed float and holds a vector, and
+        # `m * pow(2.0, v)` has always run as matrix * vector): what is not
+        # both goes on below exactly as it did. (`rows` is zero for all but
+        # a matrix, and is asked first: this line is every operator's, and a
+        # shader with no matrix in it should not pay for the question)
+        scaled = None
+        if (at.rows or bt.rows) and op in ('*', '/', '+', '-'):
+            scaled = self.scaled(a, at, b, bt)
+        if op == '*' and (at.is_matrix or bt.is_matrix) and scaled is None:
             if at.is_matrix and bt.is_matrix:
                 return rt.mat_mul_mat(a, b), at
+            # the vector as a float one, which is what the product is
+            # typed (`m * ivec3(...)` ran the sum in float64)
             if at.is_matrix:
-                return rt.mat_mul_vec(a, b), GType(at.base, at.rows)
-            return rt.vec_mul_mat(a, b), GType(bt.base, bt.n)
+                return (rt.mat_mul_vec(a, rt.to_float(b)),
+                        GType(at.base, at.rows))
+            return rt.vec_mul_mat(rt.to_float(a), b), GType(bt.base, bt.n)
         t = promote(at, bt)
-        x = self.coerce(a, at, t, n)
-        y = self.coerce(b, bt, t, n)
+        if scaled is not None:
+            # the scalar against the lane axis (`rt.mat_scalar`). `*` handed
+            # it to einsum as a vector and typed the product a vector; `/`,
+            # `+` and `-` left it (lanes,) against (lanes, columns, rows),
+            # which NumPy lines up with the ROWS: an error at most lane
+            # counts, and at three lanes of a mat3 lane r's scalar on row r
+            # of every lane, without a word
+            x, y = (a, rt.mat_scalar(b)) if scaled is at \
+                else (rt.mat_scalar(a), b)
+        else:
+            x = self.coerce(a, at, t, n)
+            y = self.coerce(b, bt, t, n)
         if op == '+':
             r = x + y
         elif op == '-':
@@ -594,17 +662,60 @@ class Interpreter:
             r = r.astype(np.int64) & 0xffffffff
         return r, t
 
-    def assign(self, node, mask, scope, flags, n):
+    @staticmethod
+    def scaled(a, at, b, bt):
+        """The matrix's type where `a` and `b` are one matrix and one scalar
+        by VALUE as well as by type -- the matrix the one (lanes, columns,
+        rows) array, the scalar one number a lane -- else None. `binary`
+        asks it for `*`, `/`, `+` and `-`, and `call` for a builtin that is
+        one of those operators (`scalar_pair`): one question, so the
+        operator and the call take the same pairs."""
+        mt = matrix_and_scalar(at, bt)
+        if mt is not None:
+            m, s = (a, b) if mt is at else (b, a)
+            if np.ndim(m) != 3 or np.ndim(s) > 1:
+                return None
+        return mt
+
+    def scalar_pair(self, a, at, b, bt):
+        """Whether `a` and `b` are a matrix with a scalar (`scaled`) or a
+        vector with one -- the scalar, there too, one number a lane by
+        value as well as by type. The vector is asked for its type alone:
+        the operator's conversion takes it in every shape a vector arrives
+        in, the bare (components,) of one read out of a uniform array among
+        them, which `rt.mul` multiplied by the lanes."""
+        if at.rows or bt.rows:
+            return self.scaled(a, at, b, bt) is not None
+        vt = vector_and_scalar(at, bt)
+        return vt is not None and np.ndim(b if vt is at else a) <= 1
+
+    def assign(self, node, mask, scope, flags, n, used=True):
+        """(value, type) of an assignment -- (None, None) when `used` is
+        False: the caller reads no value (`effect`)."""
         op, target, value = node[1], node[2], node[3]
-        v, vt = self.expr(value, mask, scope, flags, n)
-        if op != '=':
-            # the target's indices once, for the read and the write alike
-            # (`a[i++] += x` names one element)
-            target = self.hold(target, mask, scope, flags, n)
-            cur, ct = self.expr(target, mask, scope, flags, n)
-            v, vt = self.binary(('bin', op[:-1], target, value), mask, scope,
-                                flags, n)
-        return self.store(target, v, vt, mask, scope, flags, n)
+        if op == '=':
+            v, vt = self.expr(value, mask, scope, flags, n)
+            return self.store(target, v, vt, mask, scope, flags, n, used)
+        # `target op= value`: every expression in it is evaluated ONCE.
+        # It ran as the binary node `target op value` after the right side
+        # had been evaluated for nothing, so the right side ran twice and
+        # whatever it wrote -- `x += float(i++)`, an assignment, a call
+        # that writes an out argument or a global -- was written twice
+        # (and every `acc += f()` in a loop paid for `f()` twice).
+        #
+        # The order is the one the values that were USED came out of, so a
+        # right side that writes nothing gives the same bits: the target's
+        # indices first (`a[i++] += float(i)` adds the `i` the index left
+        # behind -- the left of an assignment is evaluated before its
+        # right), then the right side, then the target is read, after
+        # whatever the right side wrote to it (`x += (x = 5.0)` is 10).
+        # It is the order glslang emits: the l-value, the right side, the
+        # load of the left, the operation, the store.
+        target = self.hold(target, mask, scope, flags, n)
+        b, bt = self.expr(value, mask, scope, flags, n)
+        a, at = self.expr(target, mask, scope, flags, n)
+        v, vt = self.combine(op[:-1], a, at, b, bt, n)
+        return self.store(target, v, vt, mask, scope, flags, n, used)
 
     def hold(self, target, mask, scope, flags, n):
         """The same assignment target with every index it is reached
@@ -633,7 +744,15 @@ class Interpreter:
             return target
         return ('index', inner, idx)
 
-    def store(self, target, value, vtype, mask, scope, flags, n):
+    def store(self, target, value, vtype, mask, scope, flags, n, used=True):
+        """Write `value` to the target, for the lanes of `mask`. Returns the
+        value of the assignment: (what a read of the target now finds, its
+        type) -- whatever the target is reached through.
+
+        With `used` False nothing will read that value and the branches
+        that would have to compute it answer (None, None): a statement, ++,
+        an out argument written back, and each write on the way to a nested
+        target (`a[i].y = x` writes `a[i]` back) pay for no read."""
         k = target[0]
         if k in ('member', 'index'):
             # every index on the way to the target, once (`hold`). A caller
@@ -660,28 +779,41 @@ class Interpreter:
                 merged[field] = rt.sel(mask, self.coerce(value, vtype, ft, n),
                                        base[field])
                 self.store(target[1], merged, bt, np.ones(n, bool), scope,
-                           flags, n)
+                           flags, n, False)
                 return merged[field], ft
             idx = swizzle_indices(field)
             if idx is None:
                 raise ShaderError(f'bad swizzle {field!r}')
-            updated = rt.sw_set(base, idx, value)
-            self.store(target[1], rt.sel(mask, updated, base), bt,
-                       np.ones(n, bool), scope, flags, n)
-            return base, bt
+            merged = rt.sel(mask, rt.sw_set(base, idx, value), base)
+            self.store(target[1], merged, bt, np.ones(n, bool), scope,
+                       flags, n, False)
+            if not used:
+                return None, None
+            # the value of the assignment is the components written, as a
+            # read of the target finds them now -- what `var`, a field, an
+            # element and a column answer. This answered `base, bt`: the
+            # whole vector as it was BEFORE the write, typed as the vector,
+            # so `a.x = b.x = 1.0` gave `a.x` the old `b.x`
+            return rt.sw(merged, idx), GType(bt.base, len(idx))
         if k == 'index':
             base, bt = self.expr(target[1], mask, scope, flags, n)
             i, _it = self.expr(target[2], mask, scope, flags, n)
             everyone = np.ones(n, bool)
             if bt.array:
                 # one element per lane: the lanes that index element j are
-                # the ones it is written for
+                # the ones it is written for. The value is converted to the
+                # element's type first, as a variable's and a field's is
+                # (it was merged in as it came: `a[i] = q` of an int into a
+                # `float a[4]` left the element float64, typed float)
                 items = list(base)
+                value = self.coerce(value, vtype, bt.elem(), n)
                 for j, hit in self.indexed(target[2], i, len(items), bt,
                                            mask):
                     items[j] = rt.sel(hit, value, items[j])
-                self.store(target[1], items, bt, everyone, scope, flags, n)
-                return self.subscript(items, bt, i, n)
+                self.store(target[1], items, bt, everyone, scope, flags, n,
+                           False)
+                return self.subscript(items, bt, i, n) if used \
+                    else (None, None)
             if bt.is_matrix:
                 # a column of the one array a matrix is (it was a Python
                 # list of columns here, and an array where it was built)
@@ -690,13 +822,19 @@ class Interpreter:
                 m = base
                 for j, hit in self.indexed(target[2], i, bt.n, bt, mask):
                     m = rt.sel(hit, rt.col_set(base, j, column), m)
-                self.store(target[1], m, bt, everyone, scope, flags, n)
-                return self.subscript(m, bt, i, n)
+                self.store(target[1], m, bt, everyone, scope, flags, n,
+                           False)
+                return self.subscript(m, bt, i, n) if used else (None, None)
             updated = base
             for j, hit in self.indexed(target[2], i, bt.n, bt, mask):
                 updated = rt.sel(hit, rt.sw_set(base, [j], value), updated)
-            self.store(target[1], updated, bt, everyone, scope, flags, n)
-            return base, bt
+            self.store(target[1], updated, bt, everyone, scope, flags, n,
+                       False)
+            if not used:
+                return None, None
+            # the component written, read back through the same index (it
+            # answered the vector as it was, as the swizzle above did)
+            return self.subscript(updated, bt, i, n)
         raise ShaderError(f'cannot assign to {k!r}')
 
     def indexed(self, node, i, count, bt, mask):
@@ -811,11 +949,39 @@ class Interpreter:
             v, t = self.expr(a, mask, scope, flags, n)
             vals.append(v)
             types.append(t)
-        out = fn(*vals)
+        op = AS_OPERATOR.get(name)
+        if op is not None and self.scalar_pair(vals[0], types[0], vals[1],
+                                               types[1]):
+            # mul(m, s), mul(s, m), mul(v, s), mul(s, v): the `*` operator,
+            # run by the operator's own code on the two values already in
+            # hand -- the product on every component, typed the matrix or
+            # the vector. (They went to `rt.mul`, which multiplied (lanes,
+            # columns, rows) or (lanes, components) by a bare (lanes,): an
+            # error at most lane counts, and at the count that fitted, lane
+            # r's scalar on row r or component r of every lane; the rule
+            # then typed the matrix's product a vector.) Held to the values
+            # as `binary` holds its own: `mul(m, pow(2.0, v))`, typed a
+            # matrix and a float, holds a vector and goes on below, the
+            # linear product it always was
+            return self.binary(('bin', op, ('held', vals[0], types[0]),
+                                ('held', vals[1], types[1])),
+                               mask, scope, flags, n)
         # the rules take the argument-type list, not varargs
         rtype = rule(types) if callable(rule) else rule
-        return out, rtype if rtype is not None else (types[0] if types
-                                                     else FLOAT)
+        if rtype is None:
+            rtype = types[0] if types else FLOAT
+        if rtype.base == 'float' and SAMPLER not in types:
+            # a float result's numbers are float32 on the way in, an int
+            # among them converted as a driver converts it: `clamp(x, 0,
+            # 1)`, `max(x, 1)`, `smoothstep(0, 1, x)` handed NumPy an int32
+            # array beside a float32 one and the result, typed float, was
+            # float64 (and `outerProduct` of two ivecs was a matrix of
+            # ints). A bool is left a bool (`mix` selects by one), and so
+            # is every argument where a sampler is read: `texelFetch`
+            # addresses a texel with its ints.
+            vals = [rt.to_float(v) if t.base in ('float', 'int', 'uint')
+                    else v for v, t in zip(vals, types)]
+        return fn(*vals), rtype
 
     def call_user(self, fn, args, mask, scope, flags, n):
         values, writeback = [], []
@@ -841,7 +1007,8 @@ class Interpreter:
         for target, pname, ptype in writeback:
             slot = inner.get(pname)
             if slot is not None:
-                self.store(target, slot[0], ptype, mask, scope, flags, n)
+                self.store(target, slot[0], ptype, mask, scope, flags, n,
+                           False)
         return result, rtype
 
     def invoke(self, fn, values, mask, flags, n):
@@ -912,6 +1079,21 @@ class Interpreter:
             v = rt.to_int(v)
         elif t.base == 'bool':
             v = rt.to_bool(v)
+        else:
+            # a float vector is float32 whatever it is built from -- the
+            # vector's half of the R243 rule above. `rt.vec` joins the
+            # parts and converts a FLOAT join alone, so one built from
+            # ints, uints or bools and nothing else (`vec2(q, q)`,
+            # `vec3(1, 0, 0)`, `vec2(textureSize(t, 0))`, `vec4(a < b)`)
+            # stayed the int32 / int64 / bool array NumPy made of them,
+            # typed vec2. `coerce` did not convert it either (both sides
+            # said float), so the next float it met was answered in
+            # float64 and the chain ran on at that precision; two such
+            # vectors added or multiplied as int32 and wrapped at 2^31;
+            # two built from bools added to 1; and a component written
+            # into one (`g.x = 0.5`) was cut to an integer. A vector with
+            # one float part was float32 already.
+            v = rt.to_float(v)
         return v, t
 
     # ------------------------------------------------------------ helpers
@@ -988,7 +1170,12 @@ class Interpreter:
             v = rt.sw(v, list(range(dst.n)))
         elif dst.n == 1 and src.n > 1:
             v = rt.sw(v, [0])
-        if dst.base == 'float' and src.base != 'float':
+        if dst.base == 'float':
+            # whatever the source says it is: the rule above (`src is dst`)
+            # held for one type OBJECT, and a type that is equal without
+            # being the same one -- every swizzle, every binary result,
+            # an array's element -- passed through as it was held. A
+            # float32 array is returned as it is.
             v = rt.to_float(v)
         elif dst.base == 'uint' and src.base != 'uint':
             # uint(x) wraps: uint(-7) is 4294967289 on every driver
@@ -1117,3 +1304,43 @@ class Interpreter:
     ret_type = None
     ret_val = None
 
+
+#: the lanes a constant expression is computed on (`fold`): more than any
+#: vector or matrix has components, columns or rows
+FOLD_LANES = 7
+
+
+def fold(node, consts, structs, hlsl=False, as_type=None):
+    """[value, type] of a constant expression, computed by the
+    `Interpreter.expr` that computes it when the shader runs.
+
+    `consts` is {name: [value, type]} for the constants the expression
+    names, each a value this function returned. With `as_type` the value
+    is converted to it, as a declaration converts its initialiser (`const
+    int N = ...`).
+
+    This is how the parser reads the size of an array (`float a[N * 2]`,
+    parser.Parser.array_size): the number in the brackets is the number
+    the same expression gives in the body of the shader -- one arithmetic,
+    not a second one written for sizes. What may be handed here is the
+    parser's to decide (`Parser.not_constant`): nothing that writes, and
+    no function of the shader's own, so the empty interpreter below is
+    all the expression can reach.
+
+    On FOLD_LANES lanes, not one: a frame runs thousands. Where an
+    operation this interpreter cannot do (a matrix divided by a scalar)
+    goes through on one or two lanes because the shapes happen to fit, it
+    would give a size the run of the same constant never agrees with; on
+    seven lanes it raises as it does in a frame, and the size is refused.
+    The parser takes the value only when every lane holds the same."""
+    it = Interpreter([], structs, hlsl=hlsl)
+    scope = Scope()
+    scope.vars.update(consts)
+    n = FOLD_LANES
+    # quiet: what NumPy would warn of here (`1 / 0`, `sqrt(-1.0)`) is a
+    # size the parser refuses by name a line later
+    with np.errstate(all='ignore'):
+        v, t = it.expr(node, np.ones(n, bool), scope, Flags(n), n)
+        if as_type is not None:
+            v, t = it.coerce(v, t, as_type, n), as_type
+    return [v, t]
