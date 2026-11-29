@@ -32,6 +32,8 @@ package forked from:
         stands, and the mark is drawn only where it is stored
     (i) the console lines are about datablocks, not names: a file opened
         while the add-on was disabled is told its own
+    (j) a Beam Density the rescale would carry past the dial's range is
+        cut there, and the console says by how much
 
     python -m halcyon.tests.test_r254_old_files
 """
@@ -1441,6 +1443,37 @@ def test_i_the_console_is_told_about_datablocks_not_names():
                   and two.count('[Halcyon]') == 1)
         finally:
             os.remove(p_old)
+
+
+def test_j_a_beam_density_past_the_range_is_said():
+    """Beam Density went to a million before the round and stops at
+    100000 now: an older value above 158.3 cannot take the whole 631.65.
+    The scene is rescaled as far as the dial goes and the console names
+    it and the factor its beams lost, instead of saying they were kept
+    and drawing them dimmer."""
+    _bpy()
+    from .. import light_units as LU
+    LU._forget()
+    key = _lamp('Key', 'SPOT', volumetric=0.5)
+    far = _scene('Far', [key], spot_cones=True, spot_cone_density=200.0)
+    near = _scene('Near', [key], spot_cones=True, spot_cone_density=150.0)
+    out = _said(lambda: LU.sort_file(_data([far, near], [key])))
+    check('an older Beam Density of 200 is rescaled as far as the dial '
+          'goes, 150 whole',
+          float(far.halcyon.spot_cone_density) == LU.BEAM_DENSITY_MAX
+          and abs(float(near.halcyon.spot_cone_density) / (150.0 * GAIN)
+                  - 1.0) < 1e-9 and LU.beams_kept(far),
+          f'{float(far.halcyon.spot_cone_density):.6g}')
+    line = [ln for ln in out.splitlines() if 'stops at' in ln]
+    lost = LU.BEAM_DENSITY_MAX / (200.0 * GAIN)
+    check('...and the console names the scene that was cut, what its '
+          'Beam Density should read and the factor its beams lost; the '
+          'scene that fits is not named',
+          len(line) == 1 and line[0].startswith('[Halcyon] Far:')
+          and f'{200.0 * GAIN:.6g}' in line[0] and f'{lost:.3g}' in line[0]
+          and 'Near' not in line[0],
+          (line[0][:70] if line else 'no line'))
+    LU._forget()
 
 
 def main():

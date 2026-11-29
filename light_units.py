@@ -794,12 +794,25 @@ def _keep_beams(data, scenes=None, lamps=None, divide=None, shown=None):
             continue
         hs = sc.halcyon
         try:
-            hs.spot_cone_density = min(
-                float(hs.spot_cone_density) * BEAM_UNIT_GAIN,
-                BEAM_DENSITY_MAX)
+            want = float(hs.spot_cone_density) * BEAM_UNIT_GAIN
+            hs.spot_cone_density = min(want, BEAM_DENSITY_MAX)
+            left = float(hs.spot_cone_density)
         except Exception:                                       # noqa: BLE001
             continue
         kept.append(sc)
+        if left < want * (1.0 - 1e-5):
+            # Beam Density stopped short of the product (the dial went
+            # to a million before the round and stops at BEAM_DENSITY_MAX
+            # now: an older value above 158.3): every beam of the scene
+            # is dimmer by the ratio, and the console says so
+            _say(('dim', _said_key(sc)),
+                 f'[Halcyon] {getattr(sc, "name", "?")}: this scene\'s '
+                 f'Beam Density should read {want:.6g} to keep its beams '
+                 f'and stops at {left:.6g}: its beams are '
+                 f'{left / want:.3g} of what they were. Multiplying the '
+                 'Volumetric of its Spot, Point and Area lamps by '
+                 f'{want / left:.6g} brings the beams back, and raises '
+                 'those lamps\' Light Shafts by the same factor')
         try:
             setattr(hs, MARK, True)
         except Exception:                                       # noqa: BLE001
@@ -833,7 +846,9 @@ def keep_beams(data, scenes=None, lamps=None, divide=None):
     scene that cannot say what it shows is judged by the whole list.
 
     For those scenes Beam Density is multiplied by BEAM_UNIT_GAIN,
-    which is exact for every spot and point lamp, and they take the
+    which is exact for every spot and point lamp (a product past the
+    dial's range, BEAM_DENSITY_MAX, is cut there, and the console names
+    the scene and the factor its beams lost), and they take the
     mark (their beam lamps go on throwing Light Shafts beside the
     beam). An Area lamp's beam reads its Distance now -- 2 D^2 on top
     of that -- so the Volumetric of each LOCAL Area beam lamp in
