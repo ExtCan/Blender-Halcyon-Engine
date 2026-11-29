@@ -623,6 +623,30 @@ def check_mapped_shadows():
         for got in _both_value_roads(f'mapped shadow, {label}',
                                      lambda: _pass_sources(sc, st)):
             counts[got] += 1
+    # R254 shader-size: sized lamps of one structure SHARE one set of
+    # lookup functions on the texel road (gpu/softmap.shared_sets) -- two
+    # callers of one lookup beside lamps of other structures that write
+    # their own, and on the literal road a lookup per lamp with its tables
+    import copy
+    sized = [l for label, l, over in mapped_shadow_cases()
+             if not over and (getattr(l, 'radius', 0.0) > 0.0
+                              or l.type == 'AREA')]
+    twins = []
+    for l in sized:
+        if l.type in ('POINT', 'SPOT'):
+            t = copy.copy(l)
+            t.name = l.name + '2'
+            t.position = (-2.0, 1.5, 4.5)
+            twins.append(t)
+    st = base_settings(24, 18, shadows=True, shadow_default='MAP',
+                       shadow_map_size=64)
+    sc = demo_scene(st, with_texture=False)
+    sc.lights = sized + twins
+    R.render(sc, st)
+    for got in _both_value_roads(
+            'mapped shadow, six sized lamps of four structures',
+            lambda: _pass_sources(sc, st)):
+        counts[got] += 1
     print(f'  mapped shadows: {counts}')
 
 
