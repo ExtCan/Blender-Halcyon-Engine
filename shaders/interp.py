@@ -1070,16 +1070,6 @@ class Interpreter:
     def adapt(self, v, t, n):
         if t.base == 'sampler':
             return v
-        if t.array and not isinstance(v, (list, tuple)):
-            # ONE value for an array: the socket of a `uniform float
-            # w[3]`, which the node gives a single float socket (it has no
-            # other). Every element reads it, as a scalar fills a vector.
-            # (The value was kept as it came and indexed as the list an
-            # array is: element i was LANE i's value, and one number for
-            # every lane raised a TypeError. An array sized by a named
-            # constant was a float until the parser read its size, and
-            # read its socket -- this is what keeps it reading it.)
-            return [self.adapt(v, t.elem(), n)] * max(t.array, 1)
         if t.array or t.base == 'struct' or t.is_matrix:
             return v
         arr = rt.bc(v, n)

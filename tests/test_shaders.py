@@ -2329,46 +2329,116 @@ def test_an_array_is_sized_by_a_constant_expression():
               str(err or err2 or (got, shape(named))))
 
     # a uniform array and its socket. The node gives `uniform float w[N]`
-    # ONE float socket and the evaluator hands the run that socket's value,
-    # a float per lane (core/nodeeval). While a named size declared a
-    # float, every `w[i]` read it; now that it declares an array every
-    # element reads it -- the same picture -- and so does an array sized
-    # by a number, which read LANE i's value as element i. A list is the
-    # array's own elements, as it was
+    # ONE float socket, and what its evaluator (core/nodeeval) held for the
+    # program was that socket's value, a float per lane. While a named
+    # size declared a float every `w[i]` read it. As the array it is now,
+    # it would have met what an array sized by a number met already: the
+    # run indexes what it is handed as the list an array is, so `w[1]`
+    # was LANE 1's value for every lane. The evaluator hands an array its
+    # socket's value as every element: the named size draws what it drew,
+    # and the numbered one draws it too
+    import types as _types
+    from ..core import nodeeval
     lanes = np.array([0.25, 0.5, 0.75, 1.0], np.float32)
     rgb = np.stack([lanes, lanes * 2, lanes * 4], 1)
+    z3 = np.zeros((4, 3), np.float32)
+    ctx = _types.SimpleNamespace(
+        n=4, px=np.zeros(4, np.int32), py=np.zeros(4, np.int32),
+        depth=np.ones(4, np.float32), I=np.tile([[0.0, 0.0, -1.0]], (4, 1)),
+        P=z3, N=z3 + 1.0, Ng=z3, T=None, uv=z3[:, :2], uv2=z3[:, :2],
+        vcol=np.ones((4, 4), np.float32), generated=z3, width=4, height=4,
+        backfacing=np.zeros(4, np.float32), camera_pos=np.zeros(3, np.float32),
+        time=0.0, frame=1, random=np.zeros(4, np.float32), tri=None,
+        settings=None)
+    sockets = {'w': lanes, 'p': rgb, 'gain': lanes * 0 + 2.0}
+    node = {'id': 'coded', 'outputs': [{'name': 'Color', 'type': 'RGBA'}],
+            'inputs': [{'name': 'w', 'type': 'VALUE'},
+                       {'name': 'p', 'type': 'VECTOR'},
+                       {'name': 'gain', 'type': 'VALUE'}]}
+    want = np.stack([lanes, lanes * 2, lanes * 5, lanes * 2], 1)
     bad = []
     for size in ('N', '3'):
         prog, err = try_compile(
             _N3 + f'uniform float w[{size}];\nuniform vec3 p[{size}];\n'
-            + _body('    float v[N];\n    v[1] = w[1] * 2.0;\n'
+            'uniform float gain;\n'
+            + _body('    float v[N];\n    v[1] = w[1] * gain;\n'
                     '    Color = vec4(w[0], v[1], w[2] + p[2].z, p[1].y);\n'))
         if prog is None:
             bad.append(f'[{size}]: {err}')
             continue
+        ev = _types.SimpleNamespace(
+            ctx=ctx, n=4, images={}, programs={'coded': prog},
+            input=lambda node, name, kind: sockets[name])
+        try:
+            got = nodeeval.n_halcyon_code(ev, node)['Color']
+        except Exception as exc:                                # noqa: BLE001
+            bad.append(f'[{size}]: {type(exc).__name__}: {exc}')
+            continue
+        if not np.array_equal(got, want):
+            bad.append(f'[{size}]: {np.asarray(got).tolist()}')
+    check('array size: on the node, a uniform array reads its one socket '
+          'in every element, each lane its own value -- sized by a name '
+          '(as it did while it was a float) or by a number (which read '
+          'lane i for element i)', not bad, '; '.join(bad))
+    # each element is given what a uniform of the element's own type is
+    # given from the same socket: here a float per lane into vectors
+    prog, err = try_compile(
+        _N3 + 'uniform vec3 p[N];\nuniform vec3 q;\n'
+        + _body('    Color = vec4(p[0].x - q.x, p[1].y - q.y, p[2].z - q.z, '
+                'p[2].y + q.z);\n'))
+    ev = _types.SimpleNamespace(
+        ctx=ctx, n=4, images={}, programs={'coded': prog},
+        input=lambda node, name, kind: lanes)
+    try:
+        got = nodeeval.n_halcyon_code(ev, dict(node, inputs=[
+            {'name': 'p', 'type': 'VECTOR'},
+            {'name': 'q', 'type': 'VECTOR'}]))['Color']
+    except Exception as exc:                                    # noqa: BLE001
+        got = f'{type(exc).__name__}: {exc}'
+    check('array size: ...and every element takes the socket as a uniform '
+          'of its own type takes it',
+          prog is not None and isinstance(got, np.ndarray)
+          and np.array_equal(got, np.stack([lanes * 0, lanes * 0, lanes * 0,
+                                            lanes * 2], 1)),
+          str(err or got))
+
+    # ...and a program run with the array's own elements reads them as it
+    # did, element by element: a list of them, or -- the interpreter's own
+    # older latitude, left alone -- one array with an element a row. Sized
+    # by a name it is what it is sized by a number
+    rows = np.array([0.25, 0.5, 0.75], np.float32)
+    vecs = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], np.float32) / 16
+    bad = []
+    for size in ('N', '3'):
+        prog, err = try_compile(
+            _N3 + f'uniform float w[{size}];\nuniform vec3 p[{size}];\n'
+            + _body('    vec3 q = p[0] + p[2] * 2.0;\n'
+                    '    Color = vec4(w[0] + q.x, w[1] + q.y, w[2] + q.z, '
+                    'w[1]);\n'))
+        if prog is None:
+            bad.append(f'[{size}]: {err}')
+            continue
         fed = [
-            ('a float per lane', {'w': lanes, 'p': rgb},
-             np.stack([lanes, lanes * 2, lanes * 5, lanes * 2], 1)),
-            ('one number', {'w': np.float32(0.5),
-                            'p': np.array([[1.0, 2.0, 4.0]], np.float32)},
-             [[0.5, 1, 4.5, 2]] * 4),
             ('a list of elements',
-             {'w': [lanes * 0 + 0.25, lanes, lanes * 2], 'p': rgb},
-             np.stack([lanes * 0 + 0.25, lanes * 2, lanes * 6, lanes * 2],
+             {'w': [lanes * 0 + 0.25, lanes, lanes * 2],
+              'p': [rgb, rgb * 0, rgb * 0 + 0.5]},
+             np.stack([1.25 + lanes, lanes * 3 + 1, lanes * 6 + 1, lanes],
                       1)),
+            ('an array, an element a row', {'w': rows, 'p': vecs},
+             [[1.1875, 1.625, 2.0625, 0.5]] * 4),
             ('nothing', {}, [[0, 0, 0, 0]] * 4),
         ]
-        for what, uniforms, want in fed:
+        for what, uniforms, expect in fed:
             try:
                 got = prog.run(uniforms, {}, 4)[0]['Color']
             except Exception as exc:                            # noqa: BLE001
                 bad.append(f'[{size}] {what}: {type(exc).__name__}: {exc}')
                 continue
-            if not np.array_equal(got, np.asarray(want, np.float32)):
+            if not np.array_equal(got, np.asarray(expect, np.float32)):
                 bad.append(f'[{size}] {what}: {got.tolist()}')
-    check('array size: a uniform array reads its socket in every element, '
-          'sized by a name or by a number (a float per lane, one number, '
-          'a list of elements, nothing)', not bad, '; '.join(bad))
+    check('array size: a uniform array handed its elements reads them as '
+          'it did (a list, an array of rows, nothing), sized by a name or '
+          'by a number', not bad, '; '.join(bad))
 
     # the size written in an array constructor is a size too, and then
     # informative: the array is as long as its arguments
