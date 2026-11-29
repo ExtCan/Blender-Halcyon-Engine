@@ -863,6 +863,31 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   fails by 3.5% to 10% under a driver's on the old contour, and runs under
   both now (`tests/test_r254_area_contour.py`, `tests/test_r254_ray_road.py`
   test_f).
+- **A small or distant Area lamp on the CPU device.** The GPU fix above
+  measured the CPU device on the way: its Area form factor, the reference
+  every GPU proof is held to, was itself wrong for a face tiny against its
+  distance. `core/lights.area_inp` ran BI's `area_lamp_energy` verbatim, in
+  doubles: acos of the dot of two normalised corner vectors. The acos of a
+  number that close to 1 loses the arc and the outline's terms cancel to (side
+  / distance)^2, so the error grew as the cube of distance / shortest side:
+  under 0.003% of the lamp's peak out to 2 000 sides, 1% at 13 000 (disc) to
+  34 000 (square), 11% for a Size 0 disc 600 units away -- a pixel 2.8 codes
+  off on average and up to 17, as grain. `lights.area_stokes` now takes each
+  edge from the exact edge vector between two corner offsets, as the GPU twin
+  does: the cross product for the edge plane, atan2 of its length and the dot
+  product for the arc. It is the same sum over the same polygon. Against that
+  sum carried at fifty digits, for square, disc, rectangle and ellipse out to
+  a distance of 100 000 shortest sides: worst 5e-11 of the peak (was 28% to
+  370%); what is left is 3e-16 to 5e-16 x distance / shortest side. An
+  ordinary Area lamp's CPU frame is the frame it was -- twelve of thirteen
+  test frames bitwise, three values one float32 step apart in the thirteenth
+  -- and a Size 0 lamp 40 units away moves by 0.004 codes; only past the old
+  horizon does a picture change. The GPU road's text is untouched, and past a
+  ratio of 10 000 it is now compared with a reference better than itself. No
+  pin changed (the compiled-C 76.5325 and the exact zeros of
+  `tests/test_render.py` among them); the contour is 30% faster. Not verified
+  in real Blender (`tests/test_r254_area_cpu.py`, 68 checks, 15 of 15
+  mutations caught; `docs-dev/r254/area-cpu.md`).
 - **The Ground Plane reads a lamp's flags.** It was the last reader of the
   lamp list that ignored them: a Negative lamp brightened the infinite Ground
   Plane it should darken, an Only Shadow lamp lit it and its shadow never fell
@@ -1186,6 +1211,14 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   - With the GPU Rasteriser on, on a real driver only: a device-baked map may
     sit one ulp of NDC z from the CPU fill's (up to 1.3e-4 world units at the
     far end of a spot's range). Unmeasured on hardware.
+- **Pictures that change: the CPU device, an Area lamp tiny against its
+  distance.** Past a distance of roughly 10 000 times the lamp's shortest
+  side (a Size 0 lamp, which lights as 0.02, 200 units away) the grain of the
+  old arithmetic is gone: a Size 0 disc at 300 units moves by up to 1.6
+  codes, at 600 units by up to 17. Nearer than that nothing visible moves (a
+  Size 0 disc at 40 units: 0.004 codes; an ordinary lamp: bitwise, or one
+  float32 step in a handful of values). Reason: the form factor lost the cube
+  of distance / side.
 - **Unchanged, by proof.** A lamp of size 0 under Shadow Maps at Softness 1 or
   less, at any Samples; hard traced shadows; every frame with shadows off.
   Real Blender against the add-on as it was before the audit: a default Point

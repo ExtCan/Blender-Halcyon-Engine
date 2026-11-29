@@ -23816,10 +23816,13 @@ def test_panorama_camera():
 
 
 def test_area_form_factor():
-    """R190: BI's area lamp energy, verbatim -- the Stokes contour of
+    """R190: BI's area lamp energy -- the Stokes contour of
     area_lamp_energy in doubles, scaled dist^2/A, shaped by Gamma,
     replacing the diffuse cosine and multiplying the specular. The
-    numeric pin is the C itself, compiled and run."""
+    numeric pin is the C itself, compiled and run. (R254: the C's sum,
+    each term reached from the exact edge vector where the C takes
+    the acos of two unit vectors; tests/test_r254_area_cpu.py holds
+    the two arithmetics together, and no pin here moved.)"""
     from ..core import lights as LI
     from ..core import raster as CR
     from ..core.bvh import BVH
@@ -29033,7 +29036,7 @@ def test_area_lamp_shapes():
     light." The form factor now runs BI's Stokes contour over an
     equal-area polygon for DISK/ELLIPSE (the soft shadows and beam
     cones already followed the shape). Bars: the rectangle shapes are
-    bitwise the compiled-C road; a disc differs from its bounding
+    still the compiled C's number; a disc differs from its bounding
     square up close and matches it in the far field (the emitting-area
     normalisation keeps the total energy); the 16-gon agrees with a
     512-gon reference to 1e-3; an ellipse is oriented; the frame
