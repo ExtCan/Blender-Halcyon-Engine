@@ -34,7 +34,10 @@ call and the type of every expression:
              this front-end's own shortcut. (A matrix times a scalar was
              one of these while the interpreter typed the product a
              vector. It is the matrix now, here and there:
-             `gtypes.matrix_and_scalar`.) (Not modelled: the type table
+             `gtypes.matrix_and_scalar` -- and HLSL's `mul(m, s)` is that
+             product by another spelling, typed here by the operator's
+             lines as the run evaluates it by the operator's code:
+             `builtins.AS_OPERATOR`.) (Not modelled: the type table
              has one sampler type, so `texture()` of a sampler2DShadow is
              a vec4 here as it is when the shader runs.)
   members    a field or a swizzle is taken from a struct, a vector or a
@@ -67,7 +70,7 @@ binds to, not a list of names that exist without one. The error for one of
 them says what to write.
 """
 
-from .builtins import BUILTINS
+from .builtins import AS_OPERATOR, BUILTINS
 from .codegen import FRAG_OUTS, VARYINGS
 from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType,
                      matrix_and_scalar, promote, swizzle_indices)
@@ -413,6 +416,17 @@ class NameCheck:
         width = max([v[1] for v in vals] or [1])
         if any(a is None for a in types):
             return UNKNOWN
+        op = AS_OPERATOR.get(name)
+        if op is not None and \
+                matrix_and_scalar(types[0], types[1]) is not None:
+            # mul(m, s), mul(s, m): the operator, typed by the operator's
+            # own lines -- the matrix, marked loose where the scalar may
+            # hold a vector, which the run multiplies as one. (The rule
+            # below typed it a vector: a column of it was a float, and
+            # `mul(m, 2.0)[1].xyz` was refused.) A vector with a scalar is
+            # the operator too, and needs nothing here: the rule answers
+            # the type `binary` would
+            return self.binary(op, vals[0], vals[1], line)
         rule = impl[1]
         try:
             rtype = rule(types) if callable(rule) else rule

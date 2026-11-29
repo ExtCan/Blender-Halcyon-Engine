@@ -2554,6 +2554,388 @@ def test_two_matrices_compare_whole():
         check(f'matrix ==: {what}', not bad, '; '.join(bad))
 
 
+# HLSL's mul() with a scalar. The two tests above hold the operator (`m *
+# 2.0`, in either dialect); the builtin was left, because a call is typed
+# by a rule that reads its arguments' types alone, and `mul(m, pow(2.0,
+# v))` -- typed a matrix and a float, holding a vector -- runs, as matrix *
+# vector. The call asks what the operator asks now, of the types and the
+# values, and is the operator where the answer is yes.
+
+#: the shader the defect was reported with, as it was written
+_MUL_REPORTED = (
+    'float4 main() : SV_Target { float3x3 m = float3x3(1.0, 0.0, 0.0, 0.0, '
+    '2.0, 0.0, 0.0, 0.0, 3.0); float3x3 k = mul(m, 2.0); '
+    'return float4(mul(k, float3(1.0, 1.0, 1.0)), 1.0); }')
+
+_H9 = 'float3x3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0)'
+_HDIAG = f'    float3x3 m = {_H9};\n'
+_ONES = 'float3(1.0, 1.0, 1.0)'
+
+
+def _hbody(body, head=''):
+    return 'out float4 Color;\n' + head + 'void main() {\n' + body + '}\n'
+
+
+def test_mul_with_a_scalar_is_the_operator():
+    """`float3x3 k = mul(m, 2.0);` compiled and raised ValueError, 'operands
+    could not be broadcast together with shapes (4,3,3) (4,)': `rt.mul`
+    chose among the three linear products by its operands' shapes and
+    multiplied what was left as it stood -- (lanes, columns, rows) by
+    (lanes,), which NumPy lines up with the rows. At one lane that ran, and
+    at three of a float3x3, lane r's scalar on row r of every lane; and the
+    product was typed a vector. `mul(v, 2.0)` of a vector went through the
+    same line the same way, the scalar against the components."""
+    reported = [
+        ('float3x3 k = mul(m, 2.0), the reported shader', _MUL_REPORTED,
+         '__return', [2, 4, 6, 1]),
+        ('float3x3 k = mul(2.0, m)',
+         _MUL_REPORTED.replace('mul(m, 2.0)', 'mul(2.0, m)'), '__return',
+         [2, 4, 6, 1]),
+        ('float3 r = mul(v, 2.0), a vector by the same line',
+         _hbody('    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    float3 r = mul(v, 2.0);\n'
+                '    Color = float4(r, mul(0.5, v).z);\n'), 'Color',
+         [2, 4, 6, 1.5]),
+    ]
+    for what, src, key, want in reported:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'HLSL', key=key, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'mul with a scalar: {what} (at 1, 3, 4 and 7 lanes)',
+              not bad, '; '.join(bad))
+
+    # per lane, and this is the check the lane counts are chosen for. The
+    # scalar, the matrix and the vector all differ by lane, and the matrix
+    # is symmetric nowhere, so a product along another axis is another
+    # number. The count at which the wrong axis FITS is the matrix's row
+    # count and the vector's width -- 2 lanes of a float2x2, 3 of a
+    # float3x3, 4 of a float4x4 -- and there the old mul() answered without
+    # a word. Held bit for bit against one lane at a time, and against the
+    # operator's own answer in the same run: the call IS the operator.
+    f32 = np.float32
+    for size in (2, 3, 4):
+        for lang in ('HLSL', 'GLSL'):
+            mt, vt = (f'float{size}x{size}', f'float{size}') \
+                if lang == 'HLSL' else (f'mat{size}', f'vec{size}')
+            mats = ('Mul', 'Lmul', 'OpMul', 'OpLmul', 'Chain', 'Branch')
+            vecs = ('Vmul', 'Vlmul', 'OpVmul', 'OpVlmul', 'Lin', 'OpLin')
+            decl = ''.join(f'out {mt} {name};\n' for name in mats) \
+                + ''.join(f'out {vt} {name};\n' for name in vecs)
+            bad, counts = [], (1, 2, 3, 4, 7)
+            for n in counts:
+                x = (np.arange(n) + 1.0).astype(f32)
+                y = (np.arange(n) * 0.5 + 0.75).astype(f32)
+                make, m = _lane_matrix(size, x, y)
+                make = make.replace(f'mat{size}(', f'{mt}(')
+                v = m[:, size - 1, :]
+                src = (f'in {"float3" if lang == "HLSL" else "vec3"} '
+                       'vPosition;\n' + decl + 'void main() {\n'
+                       '    float x = vPosition.x;\n'
+                       '    float y = vPosition.y;\n'
+                       f'    {mt} m = {make};\n'
+                       f'    {vt} v = m[{size - 1}];\n'
+                       '    Mul = mul(m, x);\n    Lmul = mul(y, m);\n'
+                       '    OpMul = m * x;\n    OpLmul = y * m;\n'
+                       '    Chain = mul(0.25, mul(mul(m, x), y));\n'
+                       f'    {mt} b = m;\n'
+                       '    if (x > 2.5) { b = mul(b, y); } '
+                       'else { b = mul(x, b); }\n    Branch = b;\n'
+                       '    Vmul = mul(v, x);\n    Vlmul = mul(y, v);\n'
+                       '    OpVmul = v * x;\n    OpVlmul = y * v;\n'
+                       '    Lin = mul(mul(m, x), mul(y, v));\n'
+                       '    OpLin = (m * x) * (y * v);\n}\n')
+                p = np.zeros((n, 3), f32)
+                p[:, 0], p[:, 1] = x, y
+                prog, err = try_compile(src, lang)
+                try:
+                    outs = prog.run({}, {'position': p}, n)[0]
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'{n} lanes: {err or repr(exc)}')
+                    continue
+                want = {
+                    'Mul': _per_lane(lambda a, w, s, t: a * s, m, v, x, y),
+                    'Lmul': _per_lane(lambda a, w, s, t: t * a, m, v, x, y),
+                    'Chain': _per_lane(
+                        lambda a, w, s, t: f32(0.25) * ((a * s) * t),
+                        m, v, x, y),
+                    'Branch': _per_lane(
+                        lambda a, w, s, t: a * t if s > 2.5 else s * a,
+                        m, v, x, y),
+                    'Vmul': _per_lane(lambda a, w, s, t: w * s, m, v, x, y),
+                    'Vlmul': _per_lane(lambda a, w, s, t: t * w, m, v, x, y),
+                }
+                for name, ref in want.items():
+                    got = outs[name]
+                    if got.shape != ref.shape or got.dtype != f32 \
+                            or not np.array_equal(got, ref):
+                        bad.append(f'{name} at {n} lanes')
+                for name in ('Mul', 'Lmul', 'Vmul', 'Vlmul', 'Lin'):
+                    if not np.array_equal(outs[name], outs['Op' + name]):
+                        bad.append(f'{name} is not Op{name} at {n} lanes')
+                # the product of the two products, a component at a time
+                lin = np.zeros((n, size), f32)
+                for lane in range(n):
+                    for r in range(size):
+                        lin[lane, r] = sum(
+                            (m[lane, c, r] * x[lane]) * (y[lane] * v[lane, c])
+                            for c in range(size))
+                if outs['Lin'].shape != (n, size) \
+                        or not np.allclose(outs['Lin'], lin, rtol=1e-5):
+                    bad.append(f'Lin at {n} lanes')
+            check(f'mul with a scalar: {mt} and {vt} per lane, {lang} -- '
+                  'mul(m, s), mul(s, m), mul(v, s), mul(s, v), nested and '
+                  'under a branch -- bit for bit at '
+                  f'{", ".join(map(str, counts))} lanes, and the bits of m * '
+                  f's ({size} is where the wrong axis fitted)',
+                  not bad, '; '.join(bad[:6]))
+
+    # the rule itself: one number of any base, either side, is the product
+    # on every component -- float32 for a matrix whatever the number is, and
+    # the vector's own promotion for a vector (an int by an int is an int)
+    diag = np.diag([1.0, 2.0, 3.0]).astype(f32)
+    vec = np.array([1.0, 2.0, 3.0], f32)
+    bad, ran = [], 0
+    for text, value in (('2.0', 2.0), ('2', 2.0), ('2u', 2.0),
+                        ('true', 1.0)):
+        for left in (True, False):
+            km = f'mul(m + 1.0, {text})' if left else f'mul({text}, m + 1.0)'
+            kv = f'mul(v, {text})' if left else f'mul({text}, v)'
+            src = ('out float3x3 K;\nout float3 V;\nout float4 Color;\n'
+                   'void main() {\n' + _HDIAG
+                   + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                   f'    K = {km};\n    V = {kv};\n'
+                   f'    Color = float4({km}[1].xyz, {kv}.y);\n}}\n')
+            prog, err = try_compile(src, 'HLSL')
+            for n in (3, 4):
+                ran += 1
+                try:
+                    outs = prog.run({}, {}, n)[0]
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'{km}: {err or repr(exc)}')
+                    continue
+                ref = (diag + f32(1.0)) * f32(value)
+                if outs['K'].dtype != f32 or outs['K'].shape != (n, 3, 3) \
+                        or not np.array_equal(outs['K'][n - 1], ref) \
+                        or outs['V'].dtype != f32 \
+                        or outs['V'].shape != (n, 3) \
+                        or not np.array_equal(outs['V'][n - 1],
+                                              vec * f32(value)) \
+                        or not np.array_equal(outs['Color'][0],
+                                              list(ref[1]) + [2.0 * value]):
+                    bad.append(f'{km} at {n} lanes: {outs["K"].dtype} '
+                               f'{outs["V"].dtype} {outs["Color"][0]}')
+    check('mul with a scalar: a float, an int, a uint and a bool on either '
+          f'side ({ran} runs): the product on every component, float32, the '
+          "matrix's indexed and swizzled as the matrix it is",
+          not bad, '; '.join(bad[:4]))
+    got, err = _first(_body('    ivec3 q = mul(ivec3(7, 8, 9), 3);\n'
+                            '    Color = vec4(vec3(mul(1, q) / 2), '
+                            'float(mul(q, 2).y));\n'))
+    check('mul with a scalar: an ivec3 by an int is the ivec3 that ivec3 * '
+          'int is (and divides as one)',
+          got is not None and np.array_equal(got, [10, 12, 13, 48]),
+          str(err if got is None else got))
+
+    # wherever a call can stand
+    fine = [
+        ('returned by and passed to a function',
+         _hbody(_HDIAG + f'    Color = float4(mul(twice(m), {_ONES}), '
+                'mul(0.5, twice(m))[2].z);\n',
+                'float3x3 twice(float3x3 x) { return mul(x, 2.0); }\n'),
+         [2, 4, 6, 3]),
+        ('a struct field, by a field',
+         _hbody(_HDIAG + '    T t;\n    t.m = m;\n    t.k = 2.0;\n'
+                '    t.m = mul(t.m, t.k);\n'
+                f'    Color = float4(mul(t.m, {_ONES}), '
+                'mul(1.0 / t.k, t.m)[1].y);\n',
+                'struct T { float3x3 m; float k; };\n'), [2, 4, 6, 2]),
+        ('by a uniform and by a loop counter',
+         _hbody(_HDIAG + '    for (int i = 0; i < 3; i++) '
+                '{ m = mul(m, float(i + 1)); }\n'
+                f'    Color = float4(mul(mul(gain, m), {_ONES}), '
+                'mul(m, gain)[2].z);\n', 'uniform float gain = 0.5;\n'),
+         [3, 6, 9, 9]),
+        ('its arguments are evaluated once (the scalar is s++)',
+         _hbody(_HDIAG + '    float s = 2.0;\n'
+                '    float3x3 k = mul(m, s++);\n    float3 r = mul(s++, '
+                f'{_ONES});\n    Color = float4(mul(k, r), s);\n'),
+         [6, 12, 18, 4]),
+        ('a float4x4 and a float2x2',
+         _hbody('    float4x4 a = mul(float4x4(2.0), 0.5);\n'
+                '    float2x2 b = mul(3.0, float2x2(1.0, 2.0, 3.0, 4.0));\n'
+                '    Color = float4(a[3].wx, b[1]);\n'), [1, 0, 9, 12]),
+        ('in the GLSL dialect, which takes the name as well',
+         _body(_DIAG + '    mat3 k = mul(m, 2.0);\n'
+               '    Color = vec4(k * vec3(1.0), '
+               'mul(vec3(1.0, 2.0, 3.0), 0.5).z);\n'), [2, 4, 6, 1.5]),
+        ("a scalar a builtin computes from vectors: the matrix's product, "
+         'left to the run by the name check',
+         _hbody(_HDIAG + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    Color = float4(mul(m, dot(v, v))[2], '
+                'mul(length(v.xx - v.yy), m)[1].y);\n'),
+         [0, 0, 42, 2 * np.sqrt(np.float32(2.0))]),
+    ]
+    for what, src, want in fine:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'GLSL' if 'vec4' in src else 'HLSL', n=n)
+            if got is None or not np.allclose(got, want, atol=1e-6):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'mul with a scalar: {what}', not bad, '; '.join(bad))
+
+    # typed the matrix it is: a column of the product was a float to the
+    # name check, and its swizzle refused
+    got, err = _first(_hbody(_HDIAG + '    Color = float4(mul(m, 2.0)[1].xyz, '
+                             'mul(2.0, m)[2].z);\n'), 'HLSL')
+    check('mul with a scalar: mul(m, 2.0)[1].xyz compiles (it was refused: '
+          "swizzle 'xyz' out of range for float)",
+          got is not None and np.array_equal(got, [0, 4, 0, 6]),
+          str(err if got is None else got))
+    _refused('mul(m, 2.0).xyz, a swizzle of a matrix (it compiled, and '
+             'raised when run)',
+             _hbody(_HDIAG + '    Color = float4(mul(m, 2.0).xyz, 1.0);\n'),
+             "line 4: 'xyz' of mat3: a matrix is indexed first", 'HLSL')
+
+    # a matrix handed in with one lane (a caller's uniform) against a scalar
+    # with many
+    src = ('uniform float3x3 M;\nin float3 vPosition;\nout float3x3 K;\n'
+           'out float4 Color;\nvoid main() {\n    K = mul(M, vPosition.x);\n'
+           '    Color = float4(mul(vPosition.x, M)[2], 1.0);\n}\n')
+    p = _lanes(5, 5) + 1.0
+    try:
+        outs, _, _ = run(src, uniforms={'M': diag[None]},
+                         inputs={'position': p}, n=5, lang='HLSL')
+        err = str(outs['K'].shape)
+    except Exception as exc:                                    # noqa: BLE001
+        outs, err = None, repr(exc)
+    check('mul with a scalar: one lane of matrix against five of scalar',
+          outs is not None and outs['K'].shape == (5, 3, 3)
+          and np.array_equal(outs['K'], _per_lane(lambda s: diag * s,
+                                                  p[:, 0]))
+          and np.array_equal(outs['Color'][:, 2], 3.0 * p[:, 0]), err)
+
+    # a vector read out of a uniform array arrives bare, (components,) with
+    # no lane axis, whichever way the caller hands the array over: the
+    # operator has always taken it, and mul() multiplied it by the LANES --
+    # (6, 1, 0, 0) for the (4, 5, 6, 1) asked for at one lane
+    src = ('uniform float3 U[2];\nin float3 vPosition;\nout float4 Color;\n'
+           'out float3 A;\nout float3 B;\nout float3 Op;\nvoid main() {\n'
+           '    float x = vPosition.x;\n    float3 u = U[1];\n'
+           '    A = mul(U[1], x);\n    B = mul(x, u);\n    Op = U[1] * x;\n'
+           '    Color = float4(mul(u, 2.0), 1.0);\n}\n')
+    rows = np.array([[1, 2, 3], [4, 5, 6]], f32)
+    bad = []
+    for how, handed in (('one (2, 3) array', rows),
+                        ('a list of (3,)', [rows[0], rows[1]]),
+                        ('a list of (1, 3)', [rows[0][None], rows[1][None]])):
+        for n in (1, 3, 4, 7):
+            p = _lanes(n, n) + 1.0
+            try:
+                outs, _, _ = run(src, uniforms={'U': handed},
+                                 inputs={'position': p}, n=n, lang='HLSL')
+            except Exception as exc:                            # noqa: BLE001
+                bad.append(f'{how} at {n} lanes: {exc!r}')
+                continue
+            want = _per_lane(lambda s: rows[1] * s, p[:, 0])
+            if not (np.array_equal(outs['A'], want)
+                    and np.array_equal(outs['B'], want)
+                    and np.array_equal(outs['Op'], want)
+                    and np.array_equal(outs['Color'][0], [8, 10, 12, 1])):
+                bad.append(f'{how} at {n} lanes: {outs["A"][0]}')
+    check('mul with a scalar: a vector read out of a uniform array, handed '
+          'over three ways, at 1, 3, 4 and 7 lanes -- what U[1] * x is',
+          not bad, '; '.join(bad[:4]))
+
+
+def test_mul_without_a_scalar_is_as_it_was():
+    """What the call above must not touch. `mul(m, pow(2.0, v))` is typed a
+    matrix and a float and HOLDS a vector -- pow is typed by its first
+    argument and computed across the second -- and has always run, as
+    matrix * vector: the reason a rule of types could not fix mul(), and
+    the pair the fix is held to the values for. With it, the three linear
+    products and the two pairs that have none."""
+    nine = 'float3x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)'
+    same = [
+        ('mul(m, pow(2.0, v)) is matrix * vector',
+         _hbody(_HDIAG + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    Color = float4(mul(m, pow(2.0, v)), 1.0);\n'),
+         [2, 8, 24, 1]),
+        ('mul(m, pow(2.0, v)) * 0.5 is that vector halved: the run types '
+         'the product by what it holds',
+         _hbody(_HDIAG + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    float3 r = mul(m, pow(2.0, v)) * 0.5;\n'
+                '    Color = float4(r, (mul(pow(2.0, v), m) * 2.0).z);\n'),
+         [1, 4, 12, 48]),
+        ('mul(pow(2.0, v), m) is vector * matrix, and its swizzle compiles',
+         _hbody(f'    float3x3 m = {nine};\n'
+                '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    Color = float4(mul(pow(2.0, v), m).zyx, '
+                'mul(m, pow(2.0, v)).x);\n'), [118, 76, 34, 74]),
+        ('mul(m, v), mul(v, m) and mul(m, m) of a matrix symmetric nowhere',
+         _hbody(f'    float3x3 m = {nine};\n'
+                '    float3 v = float3(1.0, 0.0, 2.0);\n'
+                '    Color = float4(mul(m, v).xy, mul(v, m).z, '
+                'mul(m, m)[0].z);\n'), [15, 18, 25, 42]),
+        ('two vectors and two scalars',
+         _hbody('    float3 v = float3(1.0, 2.0, 3.0);\n    float s = 1.5;\n'
+                '    Color = float4(mul(v, v), mul(s, s));\n'),
+         [1, 4, 9, 2.25]),
+    ]
+    for what, src, want in same:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'HLSL', n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'mul as it was: {what}', not bad, '; '.join(bad))
+
+    # an array is no scalar to the call, as it is none to the operator: a
+    # matrix with a `float w[3]` is typed by the rule as it was -- a vector,
+    # and a width computed from it is judged as it was
+    _refused('mul(m, w) + r of a float w[3] and a float2 r, typed as it was',
+             _hbody(_HDIAG + '    float w[3];\n    float2 r = float2(0.5, '
+                    '0.5);\n    Color = float4(1.0, 1.0, 1.0, 1.0);\n'
+                    '    if (Color.x > 2.0) { Color.xyz = mul(m, w) + r; }\n'),
+             'line 7: cannot combine vec3 with vec2', 'HLSL')
+
+    # a shader's own mul() still hides the builtin, scalar or not
+    got, err = _first(_hbody(
+        _HDIAG + '    Color = float4(mul(m, 2.0)[1], 1.0);\n',
+        'float3x3 mul(float3x3 a, float b) { return a + b; }\n'), 'HLSL')
+    check("mul as it was: a shader's own mul(float3x3, float) is the one "
+          'called', got is not None and np.array_equal(got, [2, 4, 2, 1]),
+          str(err if got is None else got))
+
+    # the float a `uniform float3x3` is handed by the node's socket is not
+    # taken for a matrix by the call either (the entry above, for `M * 2.0`),
+    # nor handed to the operator, which would raise on it: the call goes to
+    # the runtime as it did, and it is the USE of what comes back that
+    # raises, as it did
+    half = {'M': np.full(4, 0.5, np.float32)}
+    head = ('uniform float3x3 M;\nout float4 Color;\nvoid main() {\n'
+            + _HDIAG)
+    got, err = _first(head + '    float3x3 k = mul(M, 2.0);\n'
+                      '    Color = float4(1.0, 2.0, 3.0, 4.0);\n}\n',
+                      'HLSL', uniforms=half, n=4)
+    raised = []
+    for use in ('mul(M, 2.0)', 'mul(M, m)', 'mul(m, M)'):
+        prog, _err = try_compile(head + f'    float3x3 k = {use};\n'
+                                 f'    Color = float4(mul(k, {_ONES}), 1.0);'
+                                 '\n}\n', 'HLSL')
+        try:
+            prog.run(half, {}, 4)
+            raised.append(f'{use} ran')
+        except Exception:                                       # noqa: BLE001
+            pass
+    check('mul as it was: a float handed in for a `uniform float3x3` is not '
+          'taken for a matrix, nor for a scalar against one -- the call runs '
+          'as it did, and a use of what it answers still raises',
+          got is not None and np.array_equal(got, [1, 2, 3, 4])
+          and not raised, f'{err or got} / {raised}')
+
+
 
 def main():
     from . import utf8_console

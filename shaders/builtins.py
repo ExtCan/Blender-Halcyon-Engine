@@ -18,7 +18,8 @@ A scalar meets a matrix as (N, 1, 1) -- `mat_scalar` -- so that it lines up
 with the LANE axis and reaches every component of its own lane's matrix. A
 bare (N,) against (N, C, R) is NumPy's last axis against the rows: an error
 at most lane counts, and at N == R the scalar of lane r applied to row r of
-every lane without a word. Two matrices compare whole (`mat_equal`).
+every lane without a word. Two matrices compare whole (`mat_equal`). HLSL's
+`mul` with a scalar is that operator, not a road of its own (`AS_OPERATOR`).
 """
 
 import numpy as np
@@ -802,7 +803,19 @@ def luminance(v):
 
 
 def mul(a, b):
-    """HLSL mul(): dispatches on the operand shapes."""
+    """HLSL mul(): dispatches on the operand shapes -- the three linear
+    products, and `a * b` for what is left.
+
+    What is left is two scalars and two vectors. A matrix or a vector with
+    a SCALAR does not come here from a shader: that pair is the `*`
+    operator (`AS_OPERATOR`, below), and the interpreter takes it there
+    before it calls this. (It came here, and the last line multiplied
+    (lanes, columns, rows) or (lanes, components) by a bare (lanes,) --
+    NumPy's last axis against the lanes: an error at most lane counts, and
+    at the count that fits lane r's scalar on row r, or on component r, of
+    every lane without a word.) The last line is kept as it is for what is
+    neither: a pair whose values are not what its types say goes down the
+    road it went."""
     a = np.asarray(a)
     b = np.asarray(b)
     if a.ndim == 3 and b.ndim == 3:
@@ -889,6 +902,12 @@ def _promote2(a):
 
 
 def _mul_rule(a):
+    """The type of mul()'s LINEAR products, and of the two pairs that have
+    none (two scalars, two vectors: `promote`). A matrix with anything but
+    a matrix is typed the vector here, which is the product's type while
+    the other argument holds a vector -- and is all this rule is asked for:
+    a matrix with a scalar is `AS_OPERATOR`'s, below, in the run and in the
+    name check alike."""
     x, y = a[0], a[1]
     if x.is_matrix and y.is_matrix:
         return x
@@ -897,6 +916,26 @@ def _mul_rule(a):
     if y.is_matrix:
         return GType('float', y.n)
     return _promote2(a)
+
+
+#: name -> operator: a builtin of two arguments that IS that operator where
+#: one argument is a matrix or a vector and the other a scalar. HLSL's
+#: `mul(m, s)`, `mul(s, m)`, `mul(v, s)` and `mul(s, v)` are the product on
+#: every component -- `m * s`, typed the matrix; `v * s`, typed the vector.
+#:
+#: A rule in the table below reads its arguments' TYPES, and a type can be
+#: looser than its value: `pow(2.0, v)` is typed float and holds a vector,
+#: and `mul(m, pow(2.0, v))` has always run, as matrix * vector. So no rule
+#: of types can say which product a call is, and none is asked to. The two
+#: readers of this table ask what the operator's own code asks, each of what
+#: it holds: `Interpreter.call` the types AND the values (the matrix the one
+#: array it is, the scalar one number a lane -- then the call is evaluated
+#: by `Interpreter.binary` itself, so the two spellings cannot part), and
+#: `NameCheck.call` the types and the width it keeps (`NameCheck.binary`,
+#: which marks the product loose where the scalar may hold a vector). A call
+#: that is not such a pair goes to its runtime function and its rule, as
+#: every call of it did.
+AS_OPERATOR = {'mul': '*'}
 
 
 BUILTINS = {

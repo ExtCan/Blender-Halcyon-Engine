@@ -6,7 +6,8 @@ below was reproduced headless before it was fixed and is pinned in
 `tests/test_r253_review.py` (registered in `run_all`); the Coded
 Shader's name resolution is pinned in `tests/test_shaders.py` as well,
 and its matrices, indexed writes, array fields, integer division, a
-matrix with a scalar and two matrices compared there alone.
+matrix with a scalar, two matrices compared and `mul()` with a scalar
+there alone.
 
 ## CHANGELOG
 
@@ -2832,8 +2833,9 @@ matrix with a scalar and two matrices compared there alone.
   `_mul_rule` types it a vector; the operator (`m * 2.0`, in either
   dialect) is what is fixed, because the builtin's type rule reads types
   alone and cannot tell `mul(m, 2.0)` from `mul(m, pow(2.0, v))`, which
-  runs. What the language does not have for a matrix still does what it
-  did: `m + v`, `m % 2.0`, `m == 2.0` and `mix(m, k, 0.5)` raise at four
+  runs -- closed since, in the next entry: the call is the operator. What
+  the language does not have for a matrix still does what it did: `m +
+  v`, `m % 2.0`, `m == 2.0` and `mix(m, k, 0.5)` raise at four
   lanes and answer something at one and at three, `m < k` in an `if` runs
   at every count on the first column's rows, and two matrices of
   different shapes raise from NumPy. `m * true` runs, as `m * 1.0`: a
@@ -2869,6 +2871,237 @@ matrix with a scalar and two matrices compared there alone.
   and the three things left as they were). Run against the unchanged
   front-end, every one of those checks fails or raises but the three that
   hold what was left.
+- **The Coded Shader's `mul()` with a scalar.** HLSL's `mul` of a matrix
+  and a scalar -- and, through the same line, of a vector and a scalar --
+  went through `shaders/compiler.try_compile` with error `None` and
+  raised in `prog.run`, or at the one lane count that fitted answered
+  along the wrong axis without a word. It is the first thing the entry
+  above lists under *Seen and left*: that entry fixed the operator (`m *
+  2.0`, in either dialect) and left the call. Reproduced headless first
+  (`try_compile(src, 'HLSL')`, then `prog.run({}, {}, n)`) on
+  `claude-cloud` at `f959f6d` with the entry above merged onto it
+  (`2a2d993`: this stands on its `rt.mat_scalar` and its
+  `gtypes.matrix_and_scalar`, which `claude-cloud` did not hold yet).
+  *The reported shader.* `float4 main() : SV_Target { float3x3 m =
+  float3x3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0); float3x3 k =
+  mul(m, 2.0); return float4(mul(k, float3(1.0, 1.0, 1.0)), 1.0); }`
+  raised `ValueError: operands could not be broadcast together with
+  shapes (4,3,3) (4,)` at four lanes, and at seven; at one lane and at
+  three it answered (2, 4, 6, 1). With a scalar that differs by lane --
+  `mul(m, vPosition.x)`, 1, 2, 3 on three lanes -- each of the three
+  answered (1, 4, 9), where lane 0 is (1, 2, 3), lane 1 (2, 4, 6) and
+  lane 2 (3, 6, 9): lane r's scalar on row r of every lane. *The root, in
+  two places.* `rt.mul` (`shaders/builtins.py`) chooses among the three
+  linear products by its operands' shapes and multiplies what is left as
+  it stands: (lanes, columns, rows) by a bare (lanes,), NumPy's last axis
+  against the lanes. And `_mul_rule` types a matrix with anything but a
+  matrix as a vector, so the product was a `vec3` to everything after it:
+  `mul(m, 2.0)[1].xyz` was refused at compile time (`swizzle 'xyz' out of
+  range for float`: a column of it was a float), and at the one lane
+  where the run got through, `mul(m, 2.0)[1][1]` answered 0 for the 4
+  asked for (component 0 of the column, the one component a float has)
+  and `mul(m, 2.0) * v` multiplied a matrix by a vector component by
+  component. *Found by the same root, reproduced the same way*: `mul(2.0,
+  m)`; a scalar of another base (`mul(m, 2)` and `mul(2u, m)` raised the
+  same and, where they ran, carried the matrix into float64); and a
+  VECTOR with a scalar, which is that same last line of `rt.mul` --
+  `float3 r = mul(v, 2.0);` raised `operands could not be broadcast
+  together with shapes (4,3) (4,)` at four lanes, ran at one and at
+  three, and at three lanes of a `float3` put lane r's scalar on
+  component r of every lane ((1, 4, 9) on each of the three for `mul(v,
+  vPosition.x)` of `v` = (1, 2, 3)); `mul(2.0, v)` the same. And one by
+  that line at EVERY lane count: a vector read out of a uniform array
+  (`uniform float3 U[2];`) arrives bare, (components,) with no lane axis,
+  whichever way the caller hands the array over. The operator has always
+  taken it (`U[1] * x`); `mul(U[1], x)` multiplied its components by the
+  lanes -- (6, 1, 0, 0) at ONE lane for the (4, 5, 6, 1) asked for. *Why
+  a rule of types could not fix it* -- what the entry above left it for.
+  A builtin is typed by a rule that reads its arguments' TYPES, asked
+  after the runtime function has been called with the values
+  (`Interpreter.call`), and the name check asks the same rule
+  (`NameCheck.call`). A type here can be looser than its value: `pow(2.0,
+  v)` is typed float, by its first argument, and holds a vector, so
+  `mul(m, pow(2.0, v))` is typed a matrix and a float and has always run
+  -- as matrix * vector, (2, 8, 24) for the `m` above and `v` = (1, 2,
+  3). A rule that answered the matrix for a matrix and a float would type
+  that vector a matrix, and `mul(m, pow(2.0, v)) * 0.5`, which runs,
+  would raise from the linear product; a runtime that scaled whatever is
+  one number a lane, by shape alone, would take the float a `uniform
+  float3x3` is handed (below) for a scalar against a real matrix, where a
+  use of it raises. *The fix: the call is the operator.* `mul(m, s)` is
+  `m * s` and `mul(v, s)` is `v * s` in the language, and the operator is
+  what the entry above put right; so the call has no road of its own for
+  that pair any more. `builtins.AS_OPERATOR` names the builtin and its
+  operator (`{'mul': '*'}`), and the two places that read a call each ask
+  what the operator's own code asks, of what they hold.
+  `Interpreter.call` evaluates the arguments once, as it did, and asks
+  whether they are a matrix or a vector with a scalar by VALUE as well as
+  by type: for a matrix `Interpreter.scaled`, the question `binary` asked
+  inline and now shares with the call (the matrix the one (lanes,
+  columns, rows) array, the scalar one number a lane); for a vector
+  `gtypes.vector_and_scalar` and the scalar one number a lane (the vector
+  by its type alone, which is what takes the bare one in). Where they
+  are, the two values go to `Interpreter.binary` itself as operands
+  already in hand (`held` nodes: nothing is evaluated twice, and `mul(m,
+  s++)` moves `s` once), so the product is made by the lines the
+  operator's is -- `rt.mat_scalar` against the lane axis, float32, typed
+  the matrix; for a vector, `promote` and the conversion that widens the
+  scalar. Where they are not, the call goes to `rt.mul` and `_mul_rule`
+  as every call did: neither changed by a line. `NameCheck.call` asks
+  `gtypes.matrix_and_scalar` of the types and hands the pair to
+  `NameCheck.binary`: the matrix, marked loose and not judged where the
+  width says the scalar may hold a vector, exactly as `m * pow(2.0, v)`
+  is. (A vector with a scalar needed nothing there: the rule already
+  answered the type the operator's lines do.) *What changes*, by intent.
+  At compile time: a swizzle of a column of the product compiles (`mul(m,
+  2.0)[1].xyz`) where it was refused, and `.x` or `.xyz` taken straight
+  from the product of a matrix and a known scalar is refused (`mul(m,
+  2.0).xyz` is `line N: 'xyz' of mat3: a matrix is indexed first`) where
+  it compiled -- and raised when a lane reached it, or in a branch no
+  lane takes ran, as an undeclared name there once did. In value,
+  wherever `mul` with a scalar ran: at the lane count equal to the
+  matrix's rows or the vector's width with a scalar that DIFFERS BY LANE
+  (the wrong axis, above); with an int or a uint for the scalar, float32
+  where it was float64 (the same number to within an ulp of float32);
+  what was computed from the matrix's product as the vector it was typed
+  (`mul(m, s)[1][1]`, `mul(m, s) * v`, `v * mul(m, s)`); and a vector out
+  of a uniform array, at every count. With one float on every lane, at
+  one lane or at the count that fitted, `float3x3 k = mul(m, 2.0);` and
+  `float3 r = mul(v, 2.0);` answer the bits they did. *Nothing that
+  compiled and ran correctly is refused, and nothing else moved.* Held
+  four ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head (`a5f8601`, the merge above) and on the changed tree,
+  the checks compared line by line: 13763 checks pass and 32 FAIL lines
+  are printed before (each the `halcyon-1.89.0.zip` no fresh container
+  has beside the package), 13793 pass and the same 32 lines are printed
+  after, character for character and in the same order; no check is lost
+  and the 30 more are the new ones (the other lines that differ print a
+  timing, a thread id, a temporary path or a set in its own order after
+  the check's name, and differ in that alone). `mul(` occurs in no shader
+  text outside `tests/test_shaders.py` -- none under `gpu/`, `core/` or
+  `nodes/`, in no preset and no template, and the deferred pass refuses
+  the name (`CODE_HLSL_NAMES`) -- so only a Coded Shader's source reaches
+  the call. Every other shader reaches two changed lines: `binary`'s
+  question, moved into a method word for word and still asked only where
+  a type has rows, and one lookup of a builtin's name in a table of one,
+  which finds nothing. 12000 seeded programs around `mul()` -- 32
+  pairings of a matrix, a vector, an int vector, a float, an int, a uint,
+  a bool, a float that holds a vector, a vector out of a uniform array,
+  an array and a struct, nested, in `mat2`, `mat3` and `mat4`, half in
+  each dialect, the product used 43 ways (assigned, indexed, swizzled,
+  multiplied on, compared, passed to a function, handed to another
+  `mul`), in a live line and in a branch no lane takes -- were compiled
+  by the unchanged front-end and by the changed one and run at 1, 2, 3, 4
+  and 7 lanes. 6000 are ONE statement, so that no error stands behind
+  another statement's. 1820 of those hold no `mul` of a matrix or a
+  vector with a value typed one number, and are the same in every
+  respect: 13 refused in both in the same words, and of the other 1807
+  the 9035 runs return the same arrays (values, shapes, dtypes) and
+  discard mask (6292) or raise the same error in the same words (2743).
+  Of the 4180 that hold one, 4094 compile in both, 65 that were refused
+  compile (each the column's swizzle: 285 of their 325 runs run, and the
+  40 that raise index a product whose scalar holds a vector), 17 are
+  newly refused (each `.x` or `.xy` straight from a matrix's product) and
+  4 are refused in both in the same words. Of the 20470 runs of the 4094:
+  9023 return the same arrays, 1205 raise the same error in the same
+  words, 6843 raised and run, 963 raise in both in other words (a
+  statement that is not the language's -- a matrix stored in a vector, an
+  array or a struct for an operand -- or one of the pairs left below: the
+  error has moved from the `mul` to what follows it) and 2436 answer
+  otherwise: 1485 another value at the lane count equal to the rows or
+  the width, 3 another value at one lane (two a vector out of a uniform
+  array, one a determinant of what was float64), 330 another shape (the
+  product that was typed a vector) and 618 the same numbers to an ulp of
+  float32 (612 of them float32 where they were float64). In none of the
+  30000 does a run that succeeded before raise now. The other 6000, of
+  one to three statements with some under a branch some lanes take, the
+  same way: the 676 without such a `mul` the same in every respect (3340
+  runs); of the 5324 with one, 5125 compile in both, 128 that were
+  refused compile, 32 are newly refused and 39 are refused in both (two
+  of them in the new refusal's words); of the 25625 runs 11464 are the
+  same, 7225 raised and run, 3261 raise in both in other words, 3675
+  answer otherwise (2036 at the lane count that fitted, 4 at one lane,
+  636 another shape, 999 to an ulp) and none that succeeded raises. And
+  against the operator itself: each of the 12000 was also written with
+  every `mul()` of a matrix or a vector and a value typed one number
+  spelled `(a * b)`, and that text run by the UNCHANGED front-end. What
+  the changed front-end answers for the `mul` spelling is what the
+  unchanged one answers for the operator spelling -- the same compile
+  error in the same words, the same warnings, and at every lane count the
+  same arrays and discard mask or the same error -- in 11925 of the
+  12000. The other 75 each hold a pair that is no scalar against a matrix
+  or a vector by VALUE, which the call leaves to `rt.mul` as it did while
+  the operator goes its own way: 63 an array or a struct among the
+  operands, 5 a float that holds a vector against an int vector (float64
+  as it was, where the operator converts) and 7 a vector out of a uniform
+  array against a MATRIX (below). The operator spelling itself answers
+  the same in both front-ends, in all 9504 programs that have one. And 23
+  of 26 mutations of the fix each fail the tests (the table emptied or
+  naming another operator; the run not asking, asking of the types alone,
+  or evaluating the arguments again; either half of `scaled` dropped; the
+  matrix pair or the vector pair alone; the vector asked for a lane axis;
+  the name check not asking, typing every `mul` by the operator, or
+  answering the matrix never loose, always loose or unknown; `rt.mul`
+  scaling by shape; `_mul_rule` answering the matrix). The three that do
+  not change nothing a test should hold: the vector's scalar not asked to
+  be one number a lane moves only a float that holds a vector against an
+  int vector (float32 for float64), and `vector_and_scalar` taking any
+  type for the scalar, or an array of vectors for the vector, only the
+  words of an error. *Seen and left* (each reproduced; none is this
+  entry's). Two VECTORS: `mul(v, v)` is the product component by
+  component, (1, 4, 9) for `v` = (1, 2, 3), typed a vector; HLSL's is the
+  dot product, 14, a float -- the two dialects part on the answer, as
+  they do on `v == v` in the entry above, and it is left as a decision. A
+  matrix is filled by COLUMNS in both dialects: `float3x3 m =
+  float3x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);` gives `mul(m,
+  float3(1.0, 0.0, 0.0))` = (1, 2, 3) and `mul(float3(1.0, 0.0, 0.0), m)`
+  = (1, 4, 7), where HLSL, which fills by rows, answers them the other
+  way round (`m[1]` is (4, 5, 6) in both): the HLSL dialect is this
+  front-end's GLSL under other names, and what its matrices should mean
+  is a decision too. A vector out of a uniform array against a MATRIX
+  raises at every lane count, as it did -- `mul(m, U[1])`, `mul(U[1],
+  m)`, and the operator's `m * U[1]` and `U[1] * m`: the linear products
+  take (lanes, components), and so does one copied into a local (`float3
+  u = U[1];`). A MATRIX out of a uniform array (`uniform float3x3 A[2];`)
+  arrives bare the same way, (columns, rows): `A[1] * 2.0` raises, and
+  `mul(A[1], 2.0)` runs along the wrong axes at one lane and at three
+  (three rows where one lane was asked for) and raises at four -- it is
+  not the one array `scaled` asks for, so both do what they did. (Such a
+  bare value reaches a shader from a caller that hands `prog.run` a real
+  array, as the tests do. On the node a uniform array is given ONE socket
+  of its element's kind -- `compiler.socket_kind` reads the element's
+  width and not the array's size: read in the code, not probed.) Two
+  scalars keep `rt.mul`'s last line: `mul(x, 3)` of a float and an int is
+  float64 where `x * 3` is float32, and `mul(pow(2.0, v), int3(1, 2, 3))`
+  likewise. `pow(2.0, v) * x` -- a float that holds a vector with a real
+  scalar, by the operator -- raises at four lanes and at three puts lane
+  r's scalar on component r, (2, 8, 24) on every lane for `v` = (1, 2,
+  3), and `mul(pow(2.0, v), x)` does with it: the looseness of `pow`'s
+  type itself, typed by its first argument alone, and the same misfit one
+  step earlier than this entry reaches. `out ivec3 Q; ... Q = ivec3(1, 2,
+  3);` is float64: a declared int vector starts as a float32 array of
+  zeros (`Interpreter.zero`) and the select against ints widens it. And a
+  float handed in for a `uniform float3x3` (the node's socket, the entry
+  above) is not taken for a matrix by the call either: `float3x3 k =
+  mul(M, 2.0);` runs as it did and a use of `k` raises as it did. Pinned
+  in `tests/test_shaders.py` (two tests, 30 checks: the reported shader,
+  `mul(2.0, m)` and `mul(v, 2.0)` at 1, 3, 4 and 7 lanes; `mat2`, `mat3`
+  and `mat4` with a scalar, a matrix and a vector that all differ by
+  lane, in each dialect, `mul(m, s)`, `mul(s, m)`, `mul(v, s)` and
+  `mul(s, v)`, nested and under a branch, bit for bit at 1, 2, 3, 4 and 7
+  lanes against one lane at a time and against the operator's own answer
+  in the same run; a float, an int, a uint and a bool on either side; an
+  `ivec3` by an int; the call in a function, on a struct field, in a
+  loop, with `s++` for the scalar; a scalar a builtin computes from
+  vectors; the swizzle that was refused and the one that is; one lane of
+  matrix against five of scalar; a vector out of a uniform array handed
+  over three ways. And what was left: `mul(m, pow(2.0, v))` and that
+  product halved, `mul(pow(2.0, v), m)`, the three linear products of a
+  matrix symmetric nowhere, two vectors and two scalars, a matrix with an
+  array typed as it was, a shader's own `mul`, and the float handed in
+  for a matrix uniform). Run against the unchanged front-end, the 22
+  checks of the first test fail and the 8 of the second, which hold what
+  was left, pass.
 - **Findings judged and left.** The review also named: the cel converters
   landing an Emission shader's colour twice (paint plus self-illumination)
   and the Cartoon era presets overwriting the flat-paint extras; the Toon
@@ -3051,6 +3284,18 @@ matrix with a scalar and two matrices compared there alone.
   k` answer -- the frame the CPU road should now match. And a `uniform
   mat3` on a node in a live file: the float socket it is given, and the
   error a use of it raises, are as they were.
+- `mul()` with a scalar in a coded shader of a live file (proven against
+  the headless evaluator alone): a node set to HLSL whose source builds a
+  `float3x3`, scales it by a varying (`mul(m, vUV.x)`, `mul(1.0 + vUV.y,
+  m)`), scales a `float3` the same way and multiplies a normal by the
+  result, shading an F12 frame on the CPU road, where `prog.run` raised;
+  and `mul(m, 2.0).xyz` drawing `line N: 'xyz' of mat3: a matrix is
+  indexed first` in the box under the Compile button (the name is GLSL's,
+  `mat3`, whichever dialect the node is set to). No driver is asked: the
+  deferred pass refuses an HLSL node by name (`HALCYON_CodeNode HLSL
+  needs translating first`) and a GLSL node that calls `mul` by name
+  (`HLSL-flavoured GLSL (mul)`), so every such frame is the CPU's, on
+  either device.
 - The release machine itself, where the zips are (the cloud-container
   fix was proven on the container's one Xeon, with the kernel varied by
   `OPENBLAS_CORETYPE` and the previous engine stood in for by this
