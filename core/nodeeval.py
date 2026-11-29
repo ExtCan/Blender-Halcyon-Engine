@@ -4059,12 +4059,32 @@ ANIME_RAMP_W = 256
 ANIME_RAMP_H = 16
 
 
-def _anime_ramp_sig(graph, images):
+def _programs_sig(programs):
+    """R253 (review): the compiled Coded Shader programs a bake was
+    handed, as a key: (graph id, language, source) of each, sorted. ()
+    for none -- None and an empty dict alike, which is also what a spec
+    baked before the key existed reads as."""
+    return tuple(sorted(
+        (str(k), str(getattr(p, 'lang', '')), str(getattr(p, 'source', '')))
+        for k, p in (programs or {}).items()))
+
+
+def _anime_ramp_sig(graph, images, programs=None):
     """A cheap fingerprint of everything that can change the baked
-    ramp: the graph's nodes (arrays summarized) and the pixels of any
-    image the graph names. Over-invalidation is harmless -- the bake
-    is 4096 samples."""
-    bits = []
+    ramp: the graph's nodes (arrays summarized), the pixels of any
+    image the graph names and (R253 review) the Coded Shader programs
+    the bake runs. Over-invalidation is harmless -- the bake is 4096
+    samples.
+
+    The programs are in it because the graph alone does not say what a
+    Coded Shader of the chain reads: without its program the node reads
+    zeros (n_halcyon_code), so a bake made by a caller that had none is
+    a table of zeros, and under a graph-only key it was served to every
+    later caller that had them. The node loop below also stops at the
+    material's own tree -- a group node's inner nodes are not walked --
+    while a program's key is its node's whole path, so a Coded Shader
+    inside a group is in the fingerprint through its program."""
+    bits = [('programs', _programs_sig(programs))]
     for nid in sorted((graph.get('nodes') or {})):
         nd = graph['nodes'][nid]
         props = []
@@ -4178,17 +4198,20 @@ def face_frame(scene, mat_index, fwd_axis, up_axis):
     return (fwd, up2, rgt)
 
 
-def bake_face_sdf(graph, images, settings=None):
+def bake_face_sdf(graph, images, settings=None, programs=None):
     """R239: the SDF face shadow's bake, on the ramp road's own
     pattern. Whatever feeds the Anime Shader's 'Face Shadow (SDF)'
     input -- the game's own face map, a gradient chain, anything -- is
     resolved ONCE into a (256,256) float LUT by sweeping UV across it
     (the red channel is the field), cached on the graph and keyed on
-    the chain and its image pixels. The CPU lamp loop samples it, the
-    GPU uploads the SAME texels.
+    the chain, its image pixels and its programs. The CPU lamp loop
+    samples it, the GPU uploads the SAME texels.
 
-    Returns the {'lut', 'sig'} spec, or None (and clears the cache)
-    when no Anime Shader has a linked Face Shadow (SDF).
+    `programs` are the material's compiled Coded Shader programs, by
+    graph id (R253 review: see bake_anime_ramp).
+
+    Returns the {'lut', 'sig', 'programs'} spec, or None (and clears
+    the cache) when no Anime Shader has a linked Face Shadow (SDF).
     """
     nodes = (graph or {}).get('nodes') or {}
     target = None
@@ -4205,9 +4228,11 @@ def bake_face_sdf(graph, images, settings=None):
             graph.pop('__face_sdf_lut', None)
         return None
     cached = graph.get('__face_sdf_lut')
-    if not images and isinstance(cached, dict):
+    psig = _programs_sig(programs)
+    if not images and isinstance(cached, dict) and \
+            cached.get('programs', ()) == psig:
         return cached
-    sig = _anime_ramp_sig(graph, images or {})
+    sig = _anime_ramp_sig(graph, images or {}, programs)
     if isinstance(cached, dict) and cached.get('sig') == sig:
         return cached
     n = FACE_SDF_N * FACE_SDF_N
@@ -4222,27 +4247,39 @@ def bake_face_sdf(graph, images, settings=None):
     ctx.generated[:, 0] = uu
     ctx.generated[:, 1] = vv
     ctx.settings = settings
-    sub = GraphEvaluator(graph, ctx, images=images or {})
+    # R253 (review): the material's programs (bake_anime_ramp says why)
+    sub = GraphEvaluator(graph, ctx, images=images or {},
+                         programs=programs)
     col = coerce(sub.input(target, 'Face Shadow (SDF)', RGBA), RGBA, n)
     lut = np.ascontiguousarray(
         col[:, 0].reshape(FACE_SDF_N, FACE_SDF_N).astype(np.float32))
-    spec = {'lut': lut, 'sig': sig}
+    spec = {'lut': lut, 'sig': sig, 'programs': psig}
     graph['__face_sdf_lut'] = spec
     return spec
 
 
-def bake_anime_ramp(graph, images, settings=None):
+def bake_anime_ramp(graph, images, settings=None, programs=None):
     """R221: the ramp shading road's bake. Whatever feeds the Anime
     Shader's Shadow Ramp input -- an image of the game's own ramp
     texture, a ColorRamp, any chain -- is resolved ONCE into a
     (16,256,3) LUT by sweeping UV across it: u is the light term the
     lamp loop will look up, v the row. The LUT is cached on the graph
-    and keyed on the chain and its image pixels, the CPU lamp loop
-    samples it, and the GPU uploads the SAME texels -- the cookie
-    doctrine applied to shading.
+    and keyed on the chain, its image pixels and its programs, the CPU
+    lamp loop samples it, and the GPU uploads the SAME texels -- the
+    cookie doctrine applied to shading.
 
-    Returns the {'lut', 'sig'} spec, or None (and clears the cache)
-    when no Anime Shader has a linked Shadow Ramp.
+    `programs` are the material's compiled Coded Shader programs, by
+    graph id (`Material.programs`, or the evaluator's own inside a
+    shading pass). R253 (review): the bake's evaluator was built with
+    none, and n_halcyon_code answers zeros for a node with no program
+    -- a Coded Shader feeding the socket baked a table of zeros. Its
+    inputs read the bake's context: the sweep as vUV (and as vUV2 and
+    the xy of vObject), and ShadeContext's defaults for everything a
+    table has none of -- no position, no normal, no ray, no pixel, the
+    clock at frame 1.
+
+    Returns the {'lut', 'sig', 'programs'} spec, or None (and clears
+    the cache) when no Anime Shader has a linked Shadow Ramp.
     """
     nodes = (graph or {}).get('nodes') or {}
     target = None
@@ -4259,12 +4296,16 @@ def bake_anime_ramp(graph, images, settings=None):
             graph.pop('__anime_ramp_lut', None)
         return None
     cached = graph.get('__anime_ramp_lut')
-    if not images and isinstance(cached, dict):
+    psig = _programs_sig(programs)
+    if not images and isinstance(cached, dict) and \
+            cached.get('programs', ()) == psig:
         # a caller with no image dict (a bare plan road) must never
         # clobber a bake made with the real pixels -- the cached LUT is
-        # the shared-texels contract between the devices
+        # the shared-texels contract between the devices. R253 (review):
+        # as long as it was baked over the SAME programs; a table baked
+        # over others (or over none: zeros) is not this caller's table
         return cached
-    sig = _anime_ramp_sig(graph, images or {})
+    sig = _anime_ramp_sig(graph, images or {}, programs)
     if isinstance(cached, dict) and cached.get('sig') == sig:
         return cached
     n = ANIME_RAMP_W * ANIME_RAMP_H
@@ -4288,12 +4329,13 @@ def bake_anime_ramp(graph, images, settings=None):
     ctx.generated[:, 0] = uu
     ctx.generated[:, 1] = vv
     ctx.settings = settings
-    sub = GraphEvaluator(graph, ctx, images=images or {})
+    sub = GraphEvaluator(graph, ctx, images=images or {},
+                         programs=programs)
     col = coerce(sub.input(target, 'Shadow Ramp', RGBA), RGBA, n)
     lut = np.ascontiguousarray(
         col[:, :3].reshape(ANIME_RAMP_H, ANIME_RAMP_W, 3)
         .astype(np.float32))
-    spec = {'lut': lut, 'sig': sig}
+    spec = {'lut': lut, 'sig': sig, 'programs': psig}
     graph['__anime_ramp_lut'] = spec
     return spec
 
@@ -4436,7 +4478,8 @@ def n_anime_shader(ev, node):
     face_spec = None
     if ev.has_link(node, 'Face Shadow (SDF)'):
         face_spec = bake_face_sdf(ev.graph, ev.images,
-                                  getattr(ev.ctx, 'settings', None))
+                                  getattr(ev.ctx, 'settings', None),
+                                  ev.programs)
     if face_spec is not None:
         lut_f = face_spec['lut']
         uu_f = np.clip(ev.ctx.uv[:, 0], 0.0, 1.0)
@@ -4455,7 +4498,8 @@ def n_anime_shader(ev, node):
     row = None
     if ev.has_link(node, 'Shadow Ramp'):
         ramp_spec = bake_anime_ramp(ev.graph, ev.images,
-                                    getattr(ev.ctx, 'settings', None))
+                                    getattr(ev.ctx, 'settings', None),
+                                    ev.programs)
     if ramp_spec is not None:
         if ev.has_link(node, 'Ramp Row'):
             row = ev.input(node, 'Ramp Row', VALUE)
@@ -4869,7 +4913,12 @@ def n_halcyon_code(ev, node):
                 tri=c.tri, filt=getattr(c.settings, 'tex_filter', 'NEAREST'),
                 wrap='REPEAT',
                 # R251 (B0.4): a coded shader's image sees the same dials
-                opts=_sample_opts(c.settings) if c.settings is not None else None)
+                opts=_sample_opts(c.settings) if c.settings is not None else None,
+                # R253 (review): a volume march's samples are no pixel
+                # grid to difference across (shaders.builtins.Ctx.grid):
+                # dFdx / dFdy / fwidth read zero in a volume chain, and
+                # every pixel's march stays a function of its own ray
+                grid=not getattr(c, 'is_volume', False))
     res, discard = prog.run(uniforms, inputs, c.n, ctx=sctx)
     for o in node.get('outputs', []):
         key_ = o.get('key') or o.get('name')

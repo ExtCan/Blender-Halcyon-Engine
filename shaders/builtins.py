@@ -28,9 +28,19 @@ class Ctx:
     """Per-invocation state that some builtins need (derivatives, samplers)."""
 
     def __init__(self, n=1, px=None, py=None, width=0, height=0, tri=None,
-                 samplers=None, filt='NEAREST', wrap='REPEAT', opts=None):
+                 samplers=None, filt='NEAREST', wrap='REPEAT', opts=None,
+                 grid=True):
         self.n = n
         self.opts = opts             # R251: the texture pack's sample-time dials
+        #: R253 (review): whether the lanes are the pixels of ONE surface,
+        #: which is what dFdx / dFdy difference across. False for a volume
+        #: march's samples: each lane is a ray's own point in a medium,
+        #: the lane one pixel over is another ray's point at another
+        #: depth, and which rays share the batch depends on the band, the
+        #: region and the early-out -- a difference across them made a
+        #: pixel's march depend on its neighbours'. Derivatives read zero
+        #: there; the pixel itself (px, py: dither4x4) is the ray's
+        self.grid = grid
         self.px = px
         self.py = py
         self.width = width
@@ -620,7 +630,7 @@ def _scatter_diff(v, axis):
     """True screen-space derivative via the pixel coordinates in the context."""
     c = ctx()
     a = np.asarray(v, F32)
-    if c.px is None or c.width <= 0:
+    if c.px is None or c.width <= 0 or not getattr(c, 'grid', True):
         return np.zeros_like(a)
     if a.ndim == 1:
         a2 = a[:, None]

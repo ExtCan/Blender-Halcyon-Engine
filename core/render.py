@@ -5400,7 +5400,10 @@ def render(scene, settings=None, progress=None, band=None):
         g = getattr(_m, 'graph', None)
         if g and 'HALCYON_AnimeShaderNode' in str(g.get('nodes', {})):
             try:
-                bake_anime_ramp(g, textures, st)
+                # R253 (review): over the material's own programs -- a
+                # Coded Shader feeding the ramp baked zeros without them
+                bake_anime_ramp(g, textures, st,
+                                getattr(_m, 'programs', None))
             except Exception:                                   # noqa: BLE001
                 pass
 
