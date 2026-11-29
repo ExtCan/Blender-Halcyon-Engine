@@ -553,3 +553,27 @@ integrator runs it after the merge).
   and still returns a whole, self-contained text for one lamp; `owner` is
   only passed by the assembler.
 - tests/run_all.py: add `test_r254_shader_size` (under a minute).
+
+## The independent check (added at the merge)
+
+A second engineer re-checked the package before the release and every claim
+held (66 simulator frames bitwise against the fork point on both value roads;
+the sharing rule on a dozen cases chosen to break it). That check also ran the
+passes on Blender's Vulkan backend over Mesa's software driver (lavapipe),
+which this write-up says did not exist on the machine: the cold first draw of
+a sized Area lamp 179.3 s -> 0.63 s, a sized Point lamp 0.61 s, eight Point
+lamps at Samples 16 in 3.4 s, frames within one 8-bit code of the CPU device.
+The release hardware named in README.md runs Blender's Vulkan backend on an
+NVIDIA card; that vendor's compiler has not seen this text. The risks that
+could not be proven here, and what would show each on hardware:
+
+- the driver unrolls the loops despite their runtime start: the first F12
+  with one sized Point lamp under Shadow Maps is slow; the console line
+  `[Halcyon GPU] shade split: ... draw+read N ms ...; shader compile` shows
+  both numbers (they should be well under a second);
+- a fault in constant arrays indexed by a loop counter (new to this GPU
+  road): a GPU frame differs from Device CPU only inside the penumbrae of
+  sized lamps while hard shadows match. The fallback would be to carry the
+  unit taps as texels of `hal_lights`;
+- warm-frame speed: the taps are real loops now; compare the second F12's
+  draw+read with 1.91.
