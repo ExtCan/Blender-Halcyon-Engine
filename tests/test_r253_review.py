@@ -209,6 +209,17 @@ pinned where it bit.
     every other node there does; its derivatives read zero in a volume,
     where a difference across the batch made a pixel's march depend on
     its band.
+(28) A Gouraud or Flat master INSIDE a node group shaded per pixel. The
+    shading rate is dispatched by the model a material names, and
+    `core/render.material_model` read it off the nodes of the material's
+    own tree: a grouped master left the material at its default while the
+    evaluator's closure said Gouraud. The wire carve, the provoking
+    vertex and the period combines read the same answer, and a Console
+    node's Rate menu and combine options a second lookup with the same
+    blind spot. `core/nodeeval.first_in_trees` asks the tree's own nodes
+    as before and then the node groups its surface is fed from;
+    `material_model`, `material_wire_size` and `console.console_node` ask
+    through it.
 """
 import io
 import os
@@ -7139,6 +7150,421 @@ def test_code_node_in_the_anime_bakes():
           'the bar here is 1e-3: the map before the edit is 0.3 and more off)',
           same(lut_a[::5, ::7], lut_b[::5, ::7]) and not same(lut_a, lut_b) and max(worst) <= 1e-3 and gap > 0.3,
           f'{worst} gap {gap}')
+
+
+def _into_group(graph, name='Group'):
+    """An exported graph with everything but its Material Output moved
+    into ONE node group, as serialize_tree writes a group: the nodes under
+    the group node's path, a Group Output taking what the Material Output
+    took, the group node handing it on socket for socket. The same nodes,
+    so the picture must not change."""
+    import copy
+    out_id, path = graph['output'], name + '/'
+    inner = {}
+    for nid, node in graph['nodes'].items():
+        if nid == out_id:
+            continue
+        node = copy.deepcopy(node)
+        node['id'] = path + nid
+        for s in node['inputs']:
+            if s.get('link'):
+                s['link'] = [path + s['link'][0], s['link'][1]]
+        inner[node['id']] = node
+    out = copy.deepcopy(graph['nodes'][out_id])
+    handed, taken = [], []
+    for s in out['inputs']:
+        if s.get('link'):
+            taken.append(_sk(s['name'], s.get('type', 'SHADER'), s.get('default'),
+                             [path + s['link'][0], s['link'][1]]))
+            handed.append({'name': s['name'], 'type': s.get('type', 'SHADER')})
+            s['link'] = [name, len(handed) - 1]
+    inner[path + 'Group Output'] = {'id': path + 'Group Output', 'bl_idname': 'NodeGroupOutput', 'props': {},
+                                    'inputs': taken, 'outputs': []}
+    node = {'id': name, 'bl_idname': 'ShaderNodeGroup', 'props': {}, 'inputs': [], 'outputs': handed,
+            'group': {'nodes': inner, 'output': None, 'group_output': path + 'Group Output'}}
+    return dict(graph, nodes={name: node, out_id: out})
+
+
+def test_master_inside_a_group_names_the_model_and_the_rate():
+    """A Gouraud or Flat master INSIDE a node group shaded per pixel.
+    Gouraud and Flat are shading RATES: core/render._shade_all dispatches
+    each material's fragments to the vertex, face or pixel road by the
+    model the material names, and material_model read that model off the
+    nodes of the material's OWN tree. A grouped master was not found, the
+    material answered its default (Phong) and the floor shaded per pixel,
+    while the evaluator -- which does shade a group's tree -- handed the
+    light loop a closure that said Gouraud: 0.64 off the same master at the
+    top level over 4848 pixels of a 128x96 floor, 1.09 for Flat. Every
+    other decision made from the model went with it: 28 of the menu's 59
+    models draw another picture inside a group at the pixel scene rate (a
+    Wireframe master a flat fill with no edges, the period machines their
+    combine), and a Console Emulation Shader 628 of its 660 machine / type
+    / rate pairs. nodeeval.first_in_trees asks the material's own tree as
+    before and, when no node of it answers, the node groups its surface is
+    fed from; material_model, material_wire_size and console.console_node
+    ask through it."""
+    import ast
+    import importlib
+    import inspect
+    import textwrap
+    from . import fakebpy, fakedevice
+    fakebpy.install()
+    EX = importlib.import_module('halcyon.export')
+    from ..core import combine as CB
+    from ..core import nodeeval as NE
+    from ..core import shading as SH
+    from ..core.scene import Material
+    from ..gpu import shade as GSH
+    small, tiny = (128, 96), (64, 48)
+    shader = (('NodeSocketShader', 'Surface'),)
+
+    def tree_of(name):
+        return types.SimpleNamespace(name=name, nodes=_CodeNodes(), links=_CodeLinks())
+
+    def material(make):
+        """A material whose Material Output takes the Surface of what
+        `make(tree)` returns."""
+        tree = tree_of('Floor')
+        out = _code_plain(tree, 'Material Output', 'ShaderNodeOutputMaterial',
+                          ins=shader + (('NodeSocketShader', 'Volume'),))
+        tree.links.new(make(tree).outputs[0], out.inputs['Surface'])
+        return types.SimpleNamespace(name='Floor', use_nodes=True, node_tree=tree)
+
+    def master(tree, model, name='Halcyon', **attrs):
+        """A master in `tree` shading `model`, nothing linked; `attrs` are
+        more of the node's properties."""
+        hal = _bump_master(tree, linked=False, name=name)
+        hal.model = model
+        for key, value in attrs.items():
+            setattr(hal, key, value)
+        return hal
+
+    def group_tree(make, socket='Surface'):
+        """A node group's tree: what `make(tree)` returns -> Group Output,
+        on a socket named `socket`."""
+        tree = tree_of('Master Group')
+        gout = _code_plain(tree, 'Group Output', 'NodeGroupOutput', ins=(('NodeSocketShader', socket),),
+                           is_active_output=True)
+        tree.links.new(make(tree).outputs[0], gout.inputs[socket])
+        return tree
+
+    def group(tree, inner, name='Group', socket='Surface'):
+        return _code_plain(tree, name, 'ShaderNodeGroup', outs=(('NodeSocketShader', socket),), node_tree=inner)
+
+    def diffuse(tree, name='Diffuse BSDF'):
+        """A surface that names no model: a Diffuse BSDF."""
+        node = _code_plain(tree, name, 'ShaderNodeBsdfDiffuse', ins=(('NodeSocketColor', 'Color'),
+                           ('NodeSocketFloat', 'Roughness')), outs=(('NodeSocketShader', 'BSDF'),))
+        node.inputs['Color'].default_value = (0.55, 0.55, 0.6, 1.0)
+        return node
+
+    def mix(tree, first, second, fac=0.25):
+        node = _code_plain(tree, 'Mix Shader', 'ShaderNodeMixShader', ins=(('NodeSocketFloat', 'Fac'),
+                           ('NodeSocketShader', 'Shader'), ('NodeSocketShader', 'Shader')),
+                           outs=(('NodeSocketShader', 'Shader'),))
+        node.inputs[0].default_value = fac
+        tree.links.new(first.outputs[0], node.inputs[1])
+        tree.links.new(second.outputs[0], node.inputs[2])
+        return node
+
+    # the reported pair: the master in the material's own tree, and inside a group (or a group in a group)
+    def top(model, **attrs):
+        return material(lambda tree: master(tree, model, **attrs))
+
+    def grouped(model, nested=False, **attrs):
+        def make(tree):
+            inner = group_tree(lambda t: master(t, model, **attrs))
+            if nested:
+                return group(tree, group_tree(lambda t: group(t, inner, 'Inner'), 'Shader'), 'Outer', 'Shader')
+            return group(tree, inner)
+        return material(make)
+
+    def exported(mat):
+        """The Material the floor wears, through the real exporter."""
+        graph, programs, _warnings = _code_exported(mat)
+        made = Material(name='Coded', index=0, graph=graph)
+        made.programs = programs
+        return made
+
+    def frame(mat, size=small, rate='PIXEL', band=None, device='CPU', graphs=None):
+        """(frame, printed) of the demo floor wearing `mat`'s export at the
+        scene rate `rate` -- or of the demo scene with its Ball and Box
+        wearing the hand-written `graphs`."""
+        if graphs is None:
+            made = exported(mat)
+            sc, st = _code_floor(made.graph, made.programs, size)
+        else:
+            st = base_settings(size[0], size[1], shadows=False)
+            sc = demo_scene(st)
+            for lamp in sc.lights:
+                lamp.energy = float(lamp.energy) * 0.45
+            sc.materials[1].graph, sc.materials[2].graph = graphs
+        st.shading_rate, st.render_device = rate, device
+        said = io.StringIO()
+        with redirect_stdout(said):
+            img = np.asarray(R.render(sc, st, band=band))
+        return img, said.getvalue()
+
+    def shot(mat, **kw):
+        return frame(mat, **kw)[0]
+
+    def same(a, b):
+        return bool(np.array_equal(a, b))
+
+    def off(a, b):
+        """(max difference, the pixels holding one)."""
+        d = np.abs(a.astype(np.float64) - b.astype(np.float64)).max(axis=-1)
+        return round(float(d.max()), 4), int((d > 0).sum())
+
+    st = base_settings(*small)
+
+    def model(mat):
+        """What material_model answers for a stand-in material's export."""
+        return R.material_model(exported(mat), st)
+
+    @contextmanager
+    def own_tree_only():
+        """The three questions asked of the material's own tree alone, as
+        they were: no group is in sight of the walk."""
+        real = NE.first_in_trees
+        NE.first_in_trees = lambda graph, pick, *args: real(dict(graph or {}, output=None), pick)
+        try:
+            yield
+        finally:
+            NE.first_in_trees = real
+
+    def as_it_was(mat, **kw):
+        with own_tree_only():
+            return shot(mat, **kw)
+
+    # ---- the reported pair: Gouraud and Flat are rates, and the grouped master lost its own
+    for name, least in (('GOURAUD', 0.5), ('FLAT', 0.9)):
+        want = 'VERTEX' if name == 'GOURAUD' else 'FACE'
+        at_top, in_grp = shot(top(name)), shot(grouped(name))
+        before = as_it_was(grouped(name))
+        seen, pixels = off(before, at_top)
+        check(f'a {name} master in the material\'s own tree names its model, so the floor shades at its rate '
+              f'({want}); with the group\'s tree out of material_model\'s sight the grouped one answered the '
+              f'default and shaded per pixel, more than {least} off over thousands of pixels (these frames can tell)',
+              model(top(name)) == name and R.RATE_FOR_MODEL[name] == want and seen > least and pixels > 3000
+              and same(as_it_was(top(name)), at_top), f'{model(top(name))} {seen} {pixels}')
+        check(f'the {name} master inside a group names it too, and the frame is the top-level frame, bit for bit',
+              model(grouped(name)) == name and same(in_grp, at_top), f'{model(grouped(name))} {off(in_grp, at_top)}')
+        check('...at any depth (a group in a group, the outer one handing it on through a socket named Shader), and '
+              'at 320x240 where the floor is shaded in several batches',
+              model(grouped(name, nested=True)) == name and same(shot(grouped(name, nested=True)), at_top)
+              and same(shot(grouped(name), size=(320, 240)), shot(top(name), size=(320, 240))),
+              str(off(shot(grouped(name, nested=True)), at_top)))
+    bands = [(0, 30), (30, 61), (61, 96)]
+    joined = np.concatenate([shot(grouped('GOURAUD'), band=band) for band in bands], axis=0)
+    check('three bands of the grouped Gouraud frame, joined, are the whole frame\'s rows, bit for bit',
+          same(joined, shot(top('GOURAUD'))), str(off(joined, shot(top('GOURAUD')))))
+
+    # ---- every model of the menu, at every scene rate
+    names = [item[0] for item in SH.MODEL_ITEMS]
+    apart, wrong, told = [], [], 0
+    for rate in ('PIXEL', 'VERTEX', 'FACE'):
+        for name in names:
+            at_top, in_grp = shot(top(name), size=tiny, rate=rate), shot(grouped(name), size=tiny, rate=rate)
+            if not same(in_grp, at_top):
+                apart.append(f'{rate} {name} {off(in_grp, at_top)}')
+            if rate == 'PIXEL':
+                told += not same(as_it_was(grouped(name), size=tiny), at_top)
+                if model(grouped(name)) != name:
+                    wrong.append(name)
+    check(f'all {len(names)} models of the master\'s menu, inside a group, at the three scene rates: {3 * len(names)} '
+          'frames, each the top-level frame bit for bit, and material_model answers the model itself',
+          len(names) >= 59 and not apart and not wrong, f'{apart[:6]} {wrong[:6]}')
+    check('...where, with the group\'s tree out of sight, more than twenty of them drew another picture at the '
+          'pixel scene rate (the rates, the wire carve, the period machines\' combines)', told > 20, str(told))
+
+    # ---- the wire carve, and the size it is carved at
+    wide, thin = shot(grouped('WIREFRAME', wire_size=4.0)), shot(grouped('WIREFRAME', wire_size=1.0))
+    check('a Wireframe master inside a group is carved into wires at ITS node\'s Wire Size: the top-level frame at '
+          '4.0, another picture than at 1.0, and material_wire_size reads the grouped node',
+          same(wide, shot(top('WIREFRAME', wire_size=4.0))) and off(wide, thin)[1] > 100
+          and R.material_wire_size(exported(grouped('WIREFRAME', wire_size=4.0))) == 4.0
+          and R.material_wire_size(exported(top('WIREFRAME', wire_size=4.0))) == 4.0
+          and R.material_wire_size(exported(grouped('WIREFRAME', nested=True, wire_size=2.5))) == 2.5,
+          f'{off(wide, shot(top("WIREFRAME", wire_size=4.0)))} {off(wide, thin)}')
+
+    # ---- which node answers: the tree's own first, then the groups its surface is fed from
+    def beside(first, second, wired):
+        """Two nodes in ONE tree, made in that order; the output takes
+        `wired` (0 or 1), or both through a Mix Shader ('mix')."""
+        def make(tree):
+            made = [first(tree), second(tree)]
+            return mix(tree, *made) if wired == 'mix' else made[wired]
+        return make
+
+    def holding(name, group_name='Group'):
+        return lambda tree: group(tree, group_tree(lambda t: master(t, name)), group_name)
+
+    def own(name, node_name='Halcyon'):
+        return lambda tree: master(tree, name, node_name)
+
+    plain = shot(material(diffuse))
+    left_over = material(beside(diffuse, holding('FLAT'), 0))
+    check('a group nothing wires to the surface is never asked: a Flat master in a group left over beside a Diffuse '
+          'BSDF leaves the material its answer and its frame, bit for bit (it must not start shading per face)',
+          model(left_over) == model(material(diffuse)) != 'FLAT' and same(shot(left_over), plain),
+          f'{model(left_over)} {off(shot(left_over), plain)}')
+    carved = material(beside(diffuse, holding('WIREFRAME'), 0))
+    check('...nor carving it into wires (a Wireframe master in the left-over group)',
+          model(carved) != 'WIREFRAME' and same(shot(carved), plain), f'{model(carved)} {off(shot(carved), plain)}')
+    mixed = material(beside(diffuse, holding('GOURAUD'), 'mix'))
+    flat_mix = material(beside(diffuse, own('GOURAUD'), 'mix'))
+    check('a group that reaches the surface THROUGH another node (a Mix Shader with a Diffuse BSDF) is asked: the '
+          'frame of the same master ungrouped in that mix, bit for bit',
+          model(mixed) == model(flat_mix) == 'GOURAUD' and same(shot(mixed), shot(flat_mix))
+          and off(as_it_was(mixed), shot(flat_mix))[1] > 3000, f'{model(mixed)} {off(shot(mixed), shot(flat_mix))}')
+    hollow = material(beside(lambda tree: group(tree, group_tree(diffuse)), holding('GOURAUD', 'Group.001'), 'mix'))
+    check('a group that is asked and holds no master passes the question on to the next one that feeds the surface '
+          '(the Diffuse BSDF in a group of its own, mixed with the group holding the master): the same frame again',
+          model(hollow) == 'GOURAUD' and same(shot(hollow), shot(flat_mix)), f'{model(hollow)} '
+          f'{off(shot(hollow), shot(flat_mix))}')
+    two = material(beside(holding('FLAT', 'Group'), holding('GOURAUD', 'Group.001'), 'mix'))
+    two_flat = material(beside(own('FLAT'), own('GOURAUD', 'Halcyon.001'), 'mix'))
+    check('two groups mixed into the surface: the first in node order names the model, as the first of two masters '
+          'in one tree always did -- the same nodes ungrouped, bit for bit',
+          model(two) == model(two_flat) == 'FLAT' and same(shot(two), shot(two_flat)),
+          f'{model(two)} {model(two_flat)} {off(shot(two), shot(two_flat))}')
+    ahead = material(beside(holding('FLAT'), own('GOURAUD'), 0))
+    check('a master of the material\'s own tree answers before any group, wired or not -- the old question and its '
+          'old answer (the output takes a group holding a Flat master; a Gouraud master sits unwired beside it)',
+          model(ahead) == 'GOURAUD', str(model(ahead)))
+    inside = material(lambda tree: group(tree, group_tree(beside(own('FLAT'), own('GOURAUD', 'Halcyon.001'), 1))))
+    outside = material(beside(own('FLAT'), own('GOURAUD', 'Halcyon.001'), 1))
+    check('a group\'s tree is asked the way the material\'s is: its first master in node order, so two masters '
+          'moved into a group together answer as they did before the move',
+          model(inside) == model(outside) == 'FLAT' and same(shot(inside), shot(outside)),
+          f'{model(inside)} {model(outside)}')
+
+    def to_volume(tree):
+        grp = holding('FLAT')(tree)
+        tree.links.new(grp.outputs[0], tree.nodes.get('Material Output').inputs['Volume'])
+        return diffuse(tree)
+
+    renamed = material(lambda tree: group(tree, group_tree(lambda t: master(t, 'FLAT'), 'Shader'), 'Group', 'Shader'))
+    check('the Material Output is followed from its Surface alone (a group on its Volume is not asked); a Group '
+          'Output from every socket, whatever the group calls it',
+          model(material(to_volume)) != 'FLAT' and same(shot(material(to_volume)), plain)
+          and model(renamed) == 'FLAT' and same(shot(renamed), shot(top('FLAT'))),
+          f'{model(material(to_volume))} {model(renamed)}')
+    graph = exported(grouped('FLAT')).graph
+    empty = {key: value for key, value in graph['nodes']['Group'].items() if key != 'group'}
+    check('a graph that names no output asks no group; a group node that carries no tree (the exporter writes it '
+          'without one) answers nothing; and the walk reads the links, never the node order alone',
+          R.model_node(dict(graph, output=None)) is None and R.model_node(graph)['id'] == 'Group/Halcyon'
+          and R.model_node({'nodes': {'Group': empty, 'Material Output': graph['nodes']['Material Output']},
+                            'output': 'Material Output'}) is None
+          and NE._feeders(graph['nodes'], 'Material Output', 'Surface') == {'Group'}
+          and NE._feeders(graph['nodes'], 'Material Output', 'Volume') == set())
+
+    # ---- the other masters: the Console node's model, its Rate menu and its combine; 3ds Max's Wire
+    def pair(props, rate='PIXEL', make=console_graph):
+        made = [make(dict(props)), make(dict(props), diffuse=(0.2, 0.45, 0.85))]
+        return (frame(None, size=tiny, rate=rate, graphs=made)[0],
+                frame(None, size=tiny, rate=rate, graphs=[_into_group(g) for g in made])[0])
+
+    apart, pairs, told = [], 0, 0
+    for con, _label, _tip in CON.CONSOLE_ITEMS:
+        panel = CON.PANEL.get(con, ())
+        types_of = next((items for prop, items, _d in CON.ENUM_PROPS if panel and prop == panel[0]), ((None,),))
+        for item in types_of:
+            props = dict({'console': con}, **({panel[0]: item[0]} if item[0] else {}))
+            at_top, in_grp = pair(props)
+            pairs += 1
+            if not same(in_grp, at_top):
+                apart.append(f'{con}/{item[0]} {off(in_grp, at_top)}')
+            made = _into_group(console_graph(dict(props)))
+            if R.material_model(Material(name='m', graph=made), st) != CON.model_of(props) \
+                    or CON.console_node(made) is not made['nodes']['Group']['group']['nodes']['Group/bsdf']:
+                apart.append(f'{con}/{item[0]} model')
+            with own_tree_only():
+                told += not same(pair(props)[1], at_top)
+    check(f'a Console Emulation Shader inside a group, every machine and type ({pairs} pairs): the model it names, '
+          'the node console_node hands the combine, and the frame of the same node in the material\'s own tree, '
+          'bit for bit', pairs >= 50 and not apart, str(apart[:6]))
+    check('...where most of them drew another picture with the group out of sight', told > pairs // 2,
+          f'{told} of {pairs}')
+    apart = []
+    for menu in ('SCENE', 'VERTEX', 'FACE'):
+        for rate in ('PIXEL', 'VERTEX', 'FACE'):
+            props = {'console': 'PS1', 'rate': menu}
+            at_top, in_grp = pair(props, rate)
+            made = Material(name='m', graph=_into_group(console_graph(dict(props))))
+            if not same(in_grp, at_top) or CB.console_rate(made) != CON.rate_of(props):
+                apart.append(f'{menu} at {rate} {off(in_grp, at_top)} {CB.console_rate(made)}')
+    check('the grouped Console node\'s own Rate menu decides as it does ungrouped (Scene, Vertex and Face on a '
+          'PlayStation, at the three scene rates: nine frames, bit for bit)', not apart, str(apart))
+    saturn = {'console': 'SATURN', 'sat_type': 'MESH'}
+    check('...and a type that pins the opacity (the Saturn mesh) is see-through evidence inside a group too: the '
+          'classifier reads the same node', CON.pinned_alpha_reason(console_graph(dict(saturn))) is not None
+          and CON.pinned_alpha_reason(_into_group(console_graph(dict(saturn))))
+          == CON.pinned_alpha_reason(console_graph(dict(saturn))))
+
+    def one(node, **props):
+        """A hand-written graph of one master, as the exporter carries it."""
+        return {'output': 'out', 'nodes': {
+            'bsdf': {'id': 'bsdf', 'bl_idname': node, 'props': props, 'inputs': [],
+                     'outputs': [{'name': 'Surface', 'type': 'SHADER'}]},
+            'out': {'id': 'out', 'bl_idname': 'ShaderNodeOutputMaterial', 'props': {},
+                    'inputs': [_sk('Surface', 'SHADER', None, ['bsdf', 0])], 'outputs': []}}}
+
+    def answer(graph):
+        return R.material_model(Material(name='m', graph=graph), st)
+
+    answers = {}
+    for node in ('HALCYON_MaxStandardNode', 'HALCYON_MaxRaytraceNode'):
+        for wire in (True, False):
+            flat = one(node, shader_type='METAL', wire=wire)
+            made = _into_group(flat)
+            answers[node, wire] = (answer(made), answer(flat),
+                                   same(*(frame(None, size=tiny, graphs=[g, g])[0] for g in (made, flat))))
+    check('the two 3ds Max masters inside a group: Wire is the wireframe road and the shader type its model, the '
+          'answer and the frame of the same node in the material\'s own tree',
+          all(a == b and ok and (a == 'WIREFRAME') == wire for (_n, wire), (a, b, ok) in answers.items())
+          and len({a for a, _b, _ok in answers.values()}) == 2, str(answers))
+    bi = one('HALCYON_BIMaterialNode', diffuse_shader='MINNAERT', spec_shader='WARDISO')
+    check('...and a BI Material node inside a group names its diffuse / specular pair as it does ungrouped',
+          answer(_into_group(bi)) == answer(bi) == R.bi_matrix_model(bi['nodes']['bsdf']['props'])
+          and answer(bi).startswith('BI_MATRIX_') and answer(bi) != answer(one('HALCYON_BIMaterialNode')),
+          f'{answer(_into_group(bi))} {answer(bi)}')
+
+    # ---- the GPU device: nothing emits a group's tree, so the CPU shades the frame -- at the master's rate
+    R._GBUF_CACHE.clear()
+    GSH._PLAN_CACHE.clear()
+    with fakedevice.installed():
+        on_gpu, said = frame(grouped('GOURAUD'), device='GPU')
+    R._GBUF_CACHE.clear()
+    GSH._PLAN_CACHE.clear()
+    lines = [line for line in said.splitlines() if 'shading on the CPU' in line]
+    check('on the GPU device the grouped Gouraud material is refused by name (a node group has no emitter) and the '
+          'CPU shades the frame at the vertex rate: the CPU device\'s frame, bit for bit',
+          len(lines) == 1 and 'no GLSL emitter for ShaderNodeGroup' in lines[0]
+          and same(on_gpu, shot(grouped('GOURAUD'))), f'{lines} {off(on_gpu, shot(top("GOURAUD")))}')
+
+    # ---- the rule, read from the code itself
+    def calls(f):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
+        return {ast.unparse(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
+
+    def loops_over_nodes(f):
+        return ".get('nodes'" in inspect.getsource(f) or "['nodes']" in inspect.getsource(f)
+
+    check('ONE walk answers the three questions asked of a graph without evaluating it (first_in_trees): the model '
+          '(material_model through model_node), the wire size and the Console node -- none of them loops over a '
+          'tree\'s nodes itself', 'model_node' in calls(R.material_model) and 'first_in_trees' in calls(R.model_node)
+          and 'first_in_trees' in calls(R.material_wire_size) and 'first_in_trees' in calls(CON.console_node)
+          and not any(loops_over_nodes(f) for f in (R.material_model, R.model_node, R.material_wire_size,
+                                                    CON.console_node))
+          and {'first_in_trees', '_feeders'} <= calls(NE.first_in_trees))
+    check('the rate, the wire carve, the provoking vertex and the Console combine all read the model through '
+          'material_model, and the Console\'s options through console_node',
+          'material_model' in calls(R._shade_all) and 'material_model' in calls(R.apply_wireframe)
+          and 'material_model' in calls(CB._models_of) and 'CON.console_node' in calls(CB.console_opts)
+          and 'CON.console_node' in calls(CB.console_rate) and 'console_node' in calls(CON.pinned_alpha_reason))
 
 
 def main():

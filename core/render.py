@@ -7727,11 +7727,35 @@ def _edge_smooth(img, gbuf, st, depth_m=None):
     return out.astype(np.float32)
 
 
+#: the master nodes that name a material's shading model outright
+MODEL_NODES = ('HALCYON_ShaderNode', 'HALCYON_ConsoleShaderNode',
+               'HALCYON_BIMaterialNode', 'HALCYON_MaxStandardNode',
+               'HALCYON_MaxRaytraceNode')
+
+
+def model_node(graph):
+    """The master node that names a graph's shading model, or None: the
+    first of the material's own tree, as it always was; in a tree that
+    holds none, the first inside the node groups its surface is fed from
+    (`nodeeval.first_in_trees`, which states the order)."""
+    from .nodeeval import first_in_trees
+    return first_in_trees(graph, lambda node: node if node.get(
+        'bl_idname') in MODEL_NODES else None)
+
+
 def material_model(mat, settings):
     """The model a material will resolve to, without evaluating its graph.
 
     Only needs to be right for materials that name a model explicitly; graphs
     whose model falls out of a closure fall back to the scene shading rate.
+
+    R253 (review): a master INSIDE a node group names it too. The master
+    was looked for among the nodes of the material's own tree, so a
+    grouped one left the material at its default model: the closure the
+    evaluator built said Gouraud (or Flat, or Wireframe, or a console's
+    combine) and everything decided here -- the shading rate `_shade_all`
+    dispatches by, the wire carve, the provoking vertex, the combine --
+    was decided for Phong. `model_node` finds it.
     """
     if settings.force_model != 'NONE':
         return settings.force_model
@@ -7744,26 +7768,26 @@ def material_model(mat, settings):
     if getattr(mat, 'use_override', False) and getattr(mat, 'model', None):
         return mat.model
     if getattr(mat, 'graph', None):
-        for node in mat.graph.get('nodes', {}).values():
-            if node.get('bl_idname') == 'HALCYON_ShaderNode':
-                return node.get('props', {}).get('model', settings.default_model)
-            if node.get('bl_idname') == 'HALCYON_ConsoleShaderNode':
-                # R252: the Console Emulation Shader resolves its machine
-                # and shader type to an engine model
-                from .console import model_of
-                return model_of(node.get('props', {}))
-            if node.get('bl_idname') == 'HALCYON_BIMaterialNode':
-                return bi_matrix_model(node.get('props', {}))
-            if node.get('bl_idname') in ('HALCYON_MaxStandardNode',
-                                         'HALCYON_MaxRaytraceNode'):
-                # R243: Max's material nodes name their model by shader
-                # type (Wire takes the wireframe road)
-                from ..nodes.max_nodes import MAX_MODEL_FOR
-                pr = node.get('props', {})
-                if pr.get('wire'):
-                    return 'WIREFRAME'
-                return MAX_MODEL_FOR.get(str(pr.get('shader_type', 'BLINN')),
-                                         'MAX_BLINN')
+        node = model_node(mat.graph)
+        idn = node.get('bl_idname') if node is not None else None
+        if idn == 'HALCYON_ShaderNode':
+            return node.get('props', {}).get('model', settings.default_model)
+        if idn == 'HALCYON_ConsoleShaderNode':
+            # R252: the Console Emulation Shader resolves its machine
+            # and shader type to an engine model
+            from .console import model_of
+            return model_of(node.get('props', {}))
+        if idn == 'HALCYON_BIMaterialNode':
+            return bi_matrix_model(node.get('props', {}))
+        if idn in ('HALCYON_MaxStandardNode', 'HALCYON_MaxRaytraceNode'):
+            # R243: Max's material nodes name their model by shader
+            # type (Wire takes the wireframe road)
+            from ..nodes.max_nodes import MAX_MODEL_FOR
+            pr = node.get('props', {})
+            if pr.get('wire'):
+                return 'WIREFRAME'
+            return MAX_MODEL_FOR.get(str(pr.get('shader_type', 'BLINN')),
+                                     'MAX_BLINN')
         return getattr(mat, 'model', None) if getattr(mat, 'model', None) else None
     return getattr(mat, 'model', None) or settings.default_model
 
@@ -7795,11 +7819,15 @@ def material_wire_size(mat, default=1.0):
         return default
     graph = getattr(mat, 'graph', None)
     if graph:
-        for node in graph.get('nodes', {}).values():
-            if node.get('bl_idname') == 'HALCYON_ShaderNode':
-                v = node.get('props', {}).get('wire_size')
-                if v is not None:
-                    return max(float(v), 0.05)
+        # the first Halcyon Shader that carries a size: of the material's
+        # own tree, else of the node groups its surface is fed from --
+        # where `material_model` finds a grouped Wireframe master
+        from .nodeeval import first_in_trees
+        v = first_in_trees(graph, lambda node: node.get('props', {}).get(
+            'wire_size') if node.get('bl_idname') == 'HALCYON_ShaderNode'
+            else None)
+        if v is not None:
+            return max(float(v), 0.05)
     return max(float(getattr(mat, 'wire_size', default) or default), 0.05)
 
 

@@ -857,13 +857,17 @@ def combine_opts(props):
 
 
 def console_node(graph):
-    """The Console Emulation Shader node of an exported graph, or None."""
+    """The Console Emulation Shader node of an exported graph, or None:
+    the first of the material's own tree, else the first inside the node
+    groups its surface is fed from (`nodeeval.first_in_trees`) -- the
+    node `render.material_model` reads the model from, so the Rate menu
+    and the combine options a grouped node carries are the ones of the
+    model it names."""
     if not graph:
         return None
-    for node in (graph.get('nodes') or {}).values():
-        if node.get('bl_idname') == 'HALCYON_ConsoleShaderNode':
-            return node
-    return None
+    from .nodeeval import first_in_trees
+    return first_in_trees(graph, lambda node: node if node.get(
+        'bl_idname') == 'HALCYON_ConsoleShaderNode' else None)
 
 
 def pinned_alpha_reason(graph):

@@ -7086,6 +7086,116 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   GLSL's `<` of two vectors and its comparison typed one bool, a `bvec3`
   under GLSL's `&&` and ternary, a side wider than its type left to the
   run).
+- **A master shader inside a node group shades at its own rate (a
+  Gouraud or Flat master in a group shaded per pixel).** Gouraud and
+  Flat are shading RATES: `core/render._shade_all` sends each material's
+  fragments down the vertex, the face or the pixel road by the model the
+  material names, and `material_model` read that model off
+  `graph['nodes']`, the material's OWN tree. A master inside a group was
+  not found, so the material answered its default (Phong) and shaded per
+  pixel -- while the evaluator, which does shade a group's tree, handed
+  the light loop a closure that said Gouraud. The Bump Height entry
+  above saw it from its probes and left it for its own fix. *Wrong
+  picture or fallback: the wrong picture*, and a quiet one. The probe
+  (the demo floor through the real `serialize_tree`, `R.render` on the
+  CPU, 128x96) put ONE master once in the material's own tree and once
+  inside a group whose Surface output feeds the Material Output: 0.64
+  apart over 4848 pixels for Gouraud -- every pixel of the floor -- and
+  1.09 for Flat. The model is read for more than the rate, and all of it
+  went the same way. Of the master's 59 models at the three scene rates
+  (177 pairs) 81 drew two pictures: at the pixel scene rate the two
+  rates, the Wireframe road (0.47: a flat fill with no edge carved --
+  `apply_wireframe` asks the same function), the two provoking-vertex
+  flats and every period machine whose rate or combine is keyed on the
+  model, 28 models in all. A Console Emulation Shader in a group drew
+  another picture in 628 of its 660 machine / type / Rate-menu pairs at
+  the three scene rates, a 3ds Max master with Wire on in all 30 of its
+  own; the BI Material node in none (its models shade per pixel either
+  way). (1) *One walk.* `core/nodeeval.first_in_trees(graph, pick)`
+  answers a question asked of a graph without evaluating it: the first
+  node `pick` has an answer for. A tree's own nodes are asked first, in
+  node order, wired or not -- the old question and its old answer, so no
+  material with a master in its own tree answers differently. Only a
+  tree in which NONE answers asks its node groups, each group's tree the
+  same way, to any depth. (2) *Only the groups the surface is fed from.*
+  A group is asked when the tree's output reaches it through the links
+  (`_feeders`: what the Material Output's Surface names, then every
+  input of that, and on; any socket of a group's own Group Output), in
+  node order. Nothing asked groups before, so a group left over in a
+  tree -- unwired, beside a Diffuse or Principled BSDF -- must not start
+  shading that material per face or carving it into wires: it is not
+  asked, and such a material keeps its answer and its frame bit for bit.
+  A group that reaches the surface through a Mix Shader is asked; one
+  that holds no master passes the question on to the next; two groups
+  mixed answer in node order, as two masters in one tree always did. The
+  same nodes, grouped or not, give one answer. (3) *Three questions
+  through it.* `render.material_model` (through `model_node`: the five
+  masters that name a model), `render.material_wire_size` (the first
+  Halcyon Shader that carries a size, so a grouped Wireframe master is
+  carved at ITS node's width) and `console.console_node`. The last had
+  to move with the first. With the model alone found, a grouped Console
+  node took its machine's model and left its Rate menu and its combine
+  options behind -- `combine.console_rate` and `console_opts` read them
+  through `console_node` -- and 176 of the 660 pairs still drew two
+  pictures, two of them pairs that had agreed. Through one walk the
+  three read ONE node. `pinned_alpha_reason` reads through
+  `console_node` as well, so a grouped Saturn mesh is see-through
+  evidence as it is ungrouped. *The GPU device*: nothing emits a group's
+  tree, so such a material is refused as before ("no GLSL emitter for
+  ShaderNodeGroup") and the CPU shades the frame -- at the master's rate
+  now. *Pictures that change*: a material whose master sits inside a
+  node group that feeds its surface, where the master names more than a
+  per-pixel reflectance -- Gouraud, Flat, Wireframe, a provoking-vertex
+  flat, a period machine's combine, a Console node, a 3ds Max node with
+  Wire on. It draws the frame the same node draws in the material's own
+  tree: none of the 177 pairs differs now, and none of the other
+  masters' 750 (Console 660, Max 60, BI 30). Nothing else moves: the 313
+  rows of the feature matrix render bit for bit as they did, as built
+  and with every material's nodes moved into a group. Pinned in
+  `test_master_inside_a_group_names_the_model_and_the_rate` (28 checks),
+  through the real `serialize_tree` for the Halcyon Shader and through
+  hand-written graphs moved into a group (`_into_group`) for the other
+  masters: Gouraud and Flat inside a group against the top level bit for
+  bit, with the group's tree put out of the walk's sight drawing the
+  reported frames (more than 0.5 and 0.9 off, so the frames can tell); a
+  group in a group; 320x240; three bands joined; all 59 models at the
+  three scene rates (177 frames, more than twenty of them another
+  picture with the group out of sight); the Wireframe carve at the
+  grouped node's own Wire Size; a left-over group holding a Flat master,
+  and one holding a Wireframe master, beside a Diffuse BSDF (the
+  material's answer and frame untouched); a group reaching the surface
+  through a Mix Shader; a group without a master passing the question
+  on; two groups mixed; a master of the material's own tree answering
+  before any group; two masters moved into a group together; a group on
+  the output's Volume socket not asked, and a Group Output followed
+  whatever its socket is called; a graph with no output and a group node
+  with no tree; the Console node at every machine and type (55 pairs:
+  the model, the node `console_node` hands the combine, the frame) and
+  its Rate menu at the three scene rates; the grouped Saturn mesh as
+  alpha evidence; the two 3ds Max masters with Wire on and off; the BI
+  node; the GPU device on the stand-in driver (refused by name, the CPU
+  device's frame bit for bit); and the rule read from the code (one
+  walk, three askers, none of them looping over a tree's nodes itself).
+  Nineteen mutations each fail it: the walk not entering groups; a
+  tree's groups asked before its own nodes; every group asked, wired or
+  not; only a group linked straight to the output asked; the Material
+  Output followed from every socket; a Group Output followed from a
+  socket named Surface alone; one level only; the first group asked
+  ending the question; the groups asked in reverse order; the last node
+  that answers winning; a group node without a tree asked;
+  `material_model`, `material_wire_size` or `console_node` reading the
+  material's own tree only; a grouped Console, Max or BI node not naming
+  the model; the wire size read off any master; and the Console lookup
+  answering with any master. *Seen from the same probes and left for
+  their own fix*: a see-through master inside a group is exported
+  opaque. `export._alpha_reason` gathers its alpha evidence from the
+  material's own tree, so a grouped master at Opacity 0.6 is not
+  flagged, stays in the opaque pass and draws 0.49 off the same master
+  at the top level over 4848 pixels; `scene.clip_socket` names the same
+  blind spot ("its surface is ShaderNodeGroup"), which is the one row of
+  the feature matrix that draws two pictures when its nodes are moved
+  into a group (alpha CLIP_BLEND, 1.06 over 175 pixels, before and after
+  this entry). NOT verified: a real Blender, a real GPU.
 - **Findings judged and left.** The review also named: the cel converters
   landing an Emission shader's colour twice (paint plus self-illumination)
   and the Cartoon era presets overwriting the flat-paint extras; the Toon
@@ -7720,6 +7830,19 @@ What headless cannot prove, per feature (the fakebpy / fakeblender stubs validat
   the console line when a graph will not evaluate at the triangle
   centroids (each batch then votes for itself); a Principled BSDF at
   Metallic 0.5 beside EEVEE.
+- A Gouraud or Flat master inside a node group in a real file. The fix
+  is proven headless alone (stand-in trees through the real
+  `serialize_tree` for the Halcyon Shader, hand-written graphs moved
+  into a group for the Console, 3ds Max and BI nodes; CPU frames; the
+  GPU device on the stand-in driver) -- never in Blender and never on a
+  GPU. Open there: an F12 of a material whose Halcyon Shader sits in a
+  real node group at Gouraud, at Flat and at Wireframe with a Wire Size
+  of its own, against the same node ungrouped; a real Console Emulation
+  Shader node in a group with its Rate menu off Machine; a group left
+  unwired in a Principled material's tree leaving that material as it
+  was; a group whose interface has two shader outputs with one of them
+  wired; a muted group node; and the viewport of such a material on the
+  GPU device printing its refusal and drawing the CPU's frame.
 
 ---
 
