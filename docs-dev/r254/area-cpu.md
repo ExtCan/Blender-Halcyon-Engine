@@ -352,8 +352,29 @@ digest, no Light Limit check and no other module's printed value moved.
   `lights.area_corners` / `area_lit_sides` / `area_emit_area`, the tail of
   `area_inp`, any signature. `area_inp(light, P, N, want_back=False)`
   returns what it returned.
-- `tests/run_all.py` needs the new module registered.
+- `tests/run_all.py` needs the new module registered (done since: see "At
+  the merge").
 - New public name: `lights.area_stokes`.
+
+## At the merge (1.92)
+
+The brief left CHANGELOG.md and `tests/run_all.py` to the integrator. On
+2026-11-29 the user decided the package ships in 1.92 and told this session
+to finish it itself, so on the branch:
+
+- `origin/claude-cloud` at 0459e6b (shader-size, old-files, the light audit's
+  changelog and README text) is merged in: no conflict, nothing merged by
+  hand (`tests/test_render.py` changed on both sides, in different places).
+- `tests/run_all.py` runs the module last, as "R254 AREA CPU".
+- CHANGELOG.md, the 1.92.0 entry: the item "A small or distant Area lamp on
+  the CPU device" in the second review's list, after the GPU one, and a line
+  under "What changes when you update". The version is unchanged. The
+  fragment below is the longer text it was cut from.
+- On the merged tree: `test_r254_area_cpu` 68, `test_r254_area_contour` 74,
+  `test_r254_integration` 29 and `test_r253_review` 748 checks, none
+  failing; one full `run_all` (2273 s, alone on the machine): 14 427 checks
+  pass and 32 fail, the same 32 lines as on 2eeb421, every one the missing
+  1.89.0 zip. The new module ran inside it and passed.
 
 ## CHANGELOG fragment
 
