@@ -194,6 +194,21 @@ pinned where it bit.
     the normal's carrier, the extras -- was named by the heaviest lobe
     over the BATCH: `ShadeJob.lobe_rank` casts that vote once per
     material, over the material's own surface.
+(27) The three evaluators (23) left: a Coded Shader upstream of a VOLUME
+    node, or feeding the Anime Shader's Shadow Ramp or Face Shadow (SDF),
+    read zeros -- an empty container, two tables of zeros, no warning.
+    `core/volume._sample_volume` and the two bakes
+    (`core/nodeeval.bake_anime_ramp`, `bake_face_sdf`) each built their
+    evaluator with no programs. The march hands its samples the container
+    material's, and the bakes take the material's from all four callers.
+    The bakes' tables are cached on the graph under a fingerprint that
+    now holds the programs, and the device's two atlases are keyed on
+    their texels (a rounded sum over a sample of a table kept the old
+    texels under any edit of the same sum). A coded shader's inputs read
+    the sample's context in a volume chain and the sweep in a bake, as
+    every other node there does; its derivatives read zero in a volume,
+    where a difference across the batch made a pixel's march depend on
+    its band.
 """
 import io
 import os
@@ -5809,11 +5824,13 @@ _SKY_NOTHING = {
 }
 
 
-def _sky_reads(name, gtype):
-    """A coded shader that writes the input `name` as its colour."""
+def _sky_reads(name, gtype, sign=''):
+    """A coded shader that writes the input `name` as its colour (`sign`
+    '-': its negative, for a reader that keeps the positive part alone)."""
     kind = 'int' if gtype.base == 'int' else ('float', 'vec2', 'vec3', 'vec4')[gtype.n - 1]
-    value = {'int': f'vec4(vec3(float({name})), 1.0)', 'float': f'vec4(vec3({name}), 1.0)',
-             'vec2': f'vec4({name}, 0.0, 1.0)', 'vec3': f'vec4({name}, 1.0)', 'vec4': f'vec4({name}.xyz, 1.0)'}[kind]
+    value = {'int': f'vec4(vec3({sign}float({name})), 1.0)', 'float': f'vec4(vec3({sign}{name}), 1.0)',
+             'vec2': f'vec4({sign}{name}, 0.0, 1.0)', 'vec3': f'vec4({sign}{name}, 1.0)',
+             'vec4': f'vec4({sign}{name}.xyz, 1.0)'}[kind]
     declared = '' if name == 'gl_FragCoord' else f'in {kind} {name};\n'
     return f'{declared}out vec4 Color;\n\nvoid main() {{\n    Color = {value};\n}}\n'
 
@@ -6226,6 +6243,902 @@ def test_code_node_in_the_world_tree():
     check('...on ONE deferred plan: the plan\'s signature holds whether the world has a graph, not the graph (the '
           'sky and the environment term are evaluated per frame, never baked into a pass)',
           len(plan_keys) == 1 and set(GSH._PLAN_CACHE) == plan_keys, f'{len(plan_keys)} {len(GSH._PLAN_CACHE)}')
+
+
+# ------------------- (27) the volume march's and the Anime bakes' programs
+
+
+#: the reported density: a coded shader that writes one number
+_CODE_DENSITY = 'out float Value;\n\nvoid main() {\n    Value = 0.5;\n}\n'
+
+#: a density off the box coordinate, in the arithmetic two Math nodes do in
+#: the same order (Multiply, then Add)
+_CODE_SLOPE = 'in vec3 vObject;\nout float Value;\n\nvoid main() {\n    Value = vObject.z * 0.8 + 0.1;\n}\n'
+
+#: a density that reads all a march sample has of its pixel: the fragment
+#: coordinate, the ordered dither, and the three derivatives (which have
+#: nothing to difference in a volume)
+_CODE_OF_THE_PIXEL = ('in vec3 vObject;\nout float Value;\n\nvoid main() {\n'
+                      '    float d = fwidth(vObject.x) + abs(dFdx(vObject.y)) + abs(dFdy(vObject.z));\n'
+                      '    Value = 40.0 * d + 0.5 * dither4x4(vObject.z) + fract(gl_FragCoord.x * 0.125)'
+                      ' * fract(gl_FragCoord.y * 0.25);\n}\n')
+
+#: a coded shader that fails when it RUNS (a sampler no socket binds: the
+#: world entry's finding), where one that fails to COMPILE files no program
+_CODE_UNBOUND = ('uniform sampler2D tex;\nin vec2 vUV;\nout float Value;\n\nvoid main() {\n'
+                 '    Value = texture(tex, vUV).r;\n}\n')
+
+#: the input sockets of Blender's own volume nodes as far as the march
+#: reads them (core/volume._sample_volume), at Blender's defaults
+_VOLUME_SOCKETS = {
+    'ShaderNodeVolumeAbsorption': (('NodeSocketColor', 'Color', (0.8, 0.8, 0.8, 1.0)),
+                                   ('NodeSocketFloat', 'Density', 1.0)),
+    'ShaderNodeVolumeScatter': (('NodeSocketColor', 'Color', (0.8, 0.8, 0.8, 1.0)), ('NodeSocketFloat', 'Density', 1.0),
+                                ('NodeSocketFloat', 'Anisotropy', 0.0)),
+    'ShaderNodeVolumePrincipled': (('NodeSocketColor', 'Color', (0.5, 0.5, 0.5, 1.0)),
+                                   ('NodeSocketFloat', 'Density', 1.0), ('NodeSocketFloat', 'Anisotropy', 0.0),
+                                   ('NodeSocketFloat', 'Emission Strength', 0.0),
+                                   ('NodeSocketColor', 'Emission Color', (1.0, 1.0, 1.0, 1.0))),
+}
+
+#: the Coded Shader inputs with NO stock node of the same field at a volume
+#: sample (the rest are held to _SKY_INPUTS' stock outputs there too): each
+#: is held to the value the test works out from the sample itself
+_VOL_BY_HAND = ('vScreenUV', 'vUV2', 'vBitangent', 'vCamera', 'gl_FragCoord', 'iResolution')
+
+#: what a point in a medium has none of: each reads exactly this there
+_VOL_NOTHING = {
+    'vNormal': 0.0, 'N': 0.0, 'normal': 0.0, 'vGeoNormal': 0.0, 'vTangent': 0.0, 'vBitangent': 0.0, 'vDepth': 0.0,
+    'vBackfacing': 0.0, 'vRandom': 0.0, 'vUV2': 0.0, 'vColor': 1.0,
+}
+
+#: the GPU device's frame against the CPU's on the demo scene: the shading
+#: twin's rounding (3.8e-6 at most on the frames below)
+_TWIN = 1e-5
+
+#: what a baked table has none of (everything but the sweep): each reads
+#: exactly this in the Shadow Ramp and the Face Shadow (SDF) bake
+_BAKE_NOTHING = {
+    'I': 0.0, 'vPosition': 0.0, 'P': 0.0, 'worldPos': 0.0, 'vNormal': 0.0, 'N': 0.0, 'normal': 0.0, 'vGeoNormal': 0.0,
+    'vTangent': 0.0, 'vBitangent': 0.0, 'vView': 0.0, 'V': 0.0, 'vDepth': 0.0, 'vBackfacing': 0.0, 'vRandom': 0.0,
+    'vScreenUV': 0.0, 'vCamera': 0.0, 'gl_FragCoord': 0.0, 'iTime': 0.0, 'time': 0.0, 'iFrame': 1.0, 'vColor': 1.0,
+}
+
+
+def _halcyon_node(SN, tree, cls_name, name, **props):
+    """A REAL Halcyon node class run against stand-in sockets, appended to
+    `tree` and built by its own `init`: its properties at their declared
+    defaults (Blender materialises those; the stub leaves the declarations)
+    unless `props` says otherwise."""
+    cls = getattr(SN, cls_name)
+    node = cls()
+    node.name, node.id_data = name, tree
+    node.inputs, node.outputs = _CodeSockets(node), _CodeSockets(node)
+    for key, prop in getattr(cls, '__annotations__', {}).items():
+        kw = getattr(prop, 'kw', {})
+        default = kw.get('default')
+        if default is None and kw.get('items') is not None and not callable(kw['items']):
+            default = kw['items'][0][0]
+        setattr(node, key, default)
+    for key, value in props.items():
+        setattr(node, key, value)
+    tree.nodes.append(node)
+    node.init(None)
+    return node
+
+
+def _coded_feed(SN, source, name='Coded Shader', gain=None, language='GLSL'):
+    """feed: a Coded Shader named `name` built from `source` (a Text), its
+    Gain linked to a Value node reading `gain`: its first output."""
+    def feed(tree):
+        node = _code_coded(SN, tree, name, _code_text(name, source) if language == 'GLSL' else None)
+        if language != 'GLSL':
+            node.language, node.source = language, _code_text(name, source)
+            node.compile_source()
+        if gain is not None:
+            tree.links.new(_sky_value(tree, gain, f'Value of {name}'), node.inputs['Gain'])
+        return node.outputs[0]
+    return feed
+
+
+def _stock_feed(idname, stype, output, name='Stock'):
+    """feed: a stock node of that type handing on that output."""
+    def feed(tree):
+        return _code_plain(tree, name, idname, outs=((stype, output),)).outputs[output]
+    return feed
+
+
+def _math_node(tree, operation, sock, value, name):
+    """`sock` (operation) `value` through a Math node of `tree`: its Value."""
+    node = _code_plain(tree, name, 'ShaderNodeMath', ins=(('NodeSocketFloat', 'Value'),) * 3,
+                       outs=(('NodeSocketFloat', 'Value'),), operation=operation, use_clamp=False)
+    tree.links.new(sock, node.inputs[0])
+    node.inputs[1].default_value = value
+    return node.outputs['Value']
+
+
+def _slope_feed(feed, component, times, plus):
+    """feed: one component of `feed`'s vector, times `times`, plus `plus`:
+    Separate XYZ and two Math nodes, Multiply then Add."""
+    def chain(tree):
+        sep = _code_plain(tree, 'Separate XYZ', 'ShaderNodeSeparateXYZ', ins=(('NodeSocketVector', 'Vector'),),
+                          outs=(('NodeSocketFloat', 'X'), ('NodeSocketFloat', 'Y'), ('NodeSocketFloat', 'Z')))
+        tree.links.new(feed(tree), sep.inputs['Vector'])
+        return _math_node(tree, 'ADD', _math_node(tree, 'MULTIPLY', sep.outputs[component], times, 'Math'), plus,
+                          'Math.001')
+    return chain
+
+
+def _negated_feed(feed):
+    """feed: `feed`'s output times -1 (a Vector Math node at Scale)."""
+    def chain(tree):
+        node = _code_plain(tree, 'Vector Math', 'ShaderNodeVectorMath',
+                           ins=(('NodeSocketVector', 'Vector'),) * 3 + (('NodeSocketFloat', 'Scale'),),
+                           outs=(('NodeSocketVector', 'Vector'), ('NodeSocketFloat', 'Value')), operation='SCALE')
+        node.inputs['Scale'].default_value = -1.0
+        tree.links.new(feed(tree), node.inputs[0])
+        return node.outputs['Vector']
+    return chain
+
+
+def _vol_tree(SN, feeds, kind='ShaderNodeVolumeAbsorption', sockets=None, **props):
+    """A volume material: each `feeds[socket](tree)` -> the volume node
+    (`socket`) -> Material Output (Volume). `kind` is one of Blender's three
+    (stand-ins) or the Halcyon Volume (the real class, `props` its
+    properties); `sockets` sets unlinked sockets by name."""
+    tree = types.SimpleNamespace(name='Fog', nodes=_CodeNodes(), links=_CodeLinks())
+    out = _code_plain(tree, 'Material Output', 'ShaderNodeOutputMaterial',
+                      ins=(('NodeSocketShader', 'Surface'), ('NodeSocketShader', 'Volume')), is_active_output=True)
+    if kind == 'HALCYON_VolumeNode':
+        vol = _halcyon_node(SN, tree, kind, 'Volume', **props)
+    else:
+        vol = _code_plain(tree, 'Volume', kind, outs=(('NodeSocketShader', 'Volume'),))
+        for stype, name, default in _VOLUME_SOCKETS[kind]:
+            vol.inputs.new(stype, name).default_value = default
+    for name, value in (sockets or {}).items():
+        vol.inputs[name].default_value = value
+    for name, feed in feeds.items():
+        tree.links.new(feed(tree), vol.inputs[name])
+    tree.links.new(vol.outputs['Volume'], out.inputs['Volume'])
+    return types.SimpleNamespace(name='Fog', use_nodes=True, node_tree=tree)
+
+
+def _vol_scene(graph=None, programs=None, size=(96, 72), device='CPU'):
+    """The demo scene under one sun, with a fog box wearing that exported
+    volume material (none: no container at all): (scene, settings)."""
+    from ..core.scene import Light
+    from .test_render import _with_volume
+    st = base_settings(size[0], size[1], shadows=False)
+    st.render_device = device
+    sc = demo_scene(st, with_texture=False)
+    sc.lights = [Light(type='SUN', direction=(-0.4, 0.35, -0.85), energy=3.0, shadow='NONE')]
+    if graph is not None:
+        sc = _with_volume(sc, graph)
+        sc.materials[-1].programs = programs
+    return sc, st
+
+
+def _vol_frame(graph=None, programs=None, **kw):
+    """The CPU's frame of that scene and what the console said of it."""
+    sc, st = _vol_scene(graph, programs, **kw)
+    said = io.StringIO()
+    with redirect_stdout(said):
+        img = np.asarray(R.render(sc, st))
+    return img, said.getvalue()
+
+
+def _anime_tree(SN, feeds, sockets=None, **props):
+    """An Anime Shader material: the REAL node class on stand-in sockets,
+    each `feeds[socket](tree)` wired into it, -> Material Output (Surface).
+    The highlight is off (Specular Level 0): the tone bands are the picture."""
+    tree = types.SimpleNamespace(name='Anime', nodes=_CodeNodes(), links=_CodeLinks())
+    out = _code_plain(tree, 'Material Output', 'ShaderNodeOutputMaterial', ins=(('NodeSocketShader', 'Surface'),),
+                      is_active_output=True)
+    node = _halcyon_node(SN, tree, 'HALCYON_AnimeShaderNode', 'Anime Shader', **props)
+    node.inputs['Specular Level'].default_value = 0.0
+    for name, value in (sockets or {}).items():
+        node.inputs[name].default_value = value
+    for name, feed in feeds.items():
+        tree.links.new(feed(tree), node.inputs[name])
+    tree.links.new(node.outputs['Surface'], out.inputs['Surface'])
+    return types.SimpleNamespace(name='Anime', use_nodes=True, node_tree=tree)
+
+
+def _anime_scene(graph, programs, size=(96, 72), device='CPU', theta=0.5):
+    """The demo scene with its Ball wearing that exported material under one
+    sun `theta` round the vertical: (scene, settings)."""
+    from ..core.scene import Light, Material
+    st = base_settings(size[0], size[1])
+    st.transparency, st.render_device = 'NONE', device
+    sc = demo_scene(st, with_texture=False)
+    sc.lights = [Light(type='SUN', name='Key', direction=(-float(np.sin(theta)), float(np.cos(theta)), -0.4),
+                       color=(1.0, 1.0, 1.0), energy=3.0, shadow='NONE')]
+    mat = Material(name='Anime', index=1, graph=graph)
+    mat.programs = programs
+    sc.materials[1] = mat
+    return sc, st
+
+
+def _anime_frame(graph, programs, band=None, **kw):
+    """The CPU's frame of that scene (or one band of it)."""
+    sc, st = _anime_scene(graph, programs, **kw)
+    with redirect_stdout(io.StringIO()):
+        return np.asarray(R.render(sc, st) if band is None else R.render(sc, st, band=band))
+
+
+def _device_frame(sc, st, clear=True):
+    """That scene's frame on the GPU device (the stand-in driver): (frame,
+    the pass's timings, the verdict, the console)."""
+    from . import fakedevice
+    from ..gpu import shade as GSH
+    st.render_device = 'GPU'
+    if clear:
+        R._GBUF_CACHE.clear()
+        GSH._PLAN_CACHE.clear()
+    said = io.StringIO()
+    with redirect_stdout(said), fakedevice.installed():
+        img = np.asarray(R.render(sc, st))
+    return img, dict(GSH.LAST_TIMINGS), dict(R.LAST_GPU_VERDICT), said.getvalue()
+
+
+def test_code_node_in_a_volume_chain():
+    """A Coded Shader upstream of a volume node read zeros: the container
+    was not there. core/volume._sample_volume builds the evaluator every
+    march sample is read through, and built it with no programs --
+    n_halcyon_code answers zeros for a node with none -- so a coded Density
+    marched an empty box, and nothing said so (a zero is a value: the
+    march's `problems` stayed empty). The march hands every sample's
+    evaluator the container material's programs now. The shader's inputs
+    read the sample's context, as every other node of a volume chain does:
+    the point, its box coordinate, the ray, the ray's pixel, the eye and the
+    clock, and the context's defaults for what a point in a medium has none
+    of. Derivatives read zero there: a march's samples are no pixel grid,
+    and a difference across them made a pixel's march depend on which rays
+    shared its batch (a band's edge)."""
+    import importlib
+    import pickle
+    from . import fakebpy
+    fakebpy.install()
+    SN = importlib.import_module('halcyon.nodes.shader_nodes')
+    from ..core import mathx as MX
+    from ..core import nodeeval as NE
+    from ..core import volume as VOL
+    from ..gpu import shade as GSH
+    from ..shaders import builtins as SB
+    from ..shaders.codegen import VARYINGS
+
+    f3 = lambda rgb: np.asarray(rgb, f32)                       # noqa: E731
+    same = lambda a, b: bool(np.array_equal(a, b))              # noqa: E731
+
+    def coded(source, **kw):
+        return _coded_feed(SN, source, **kw)
+
+    def value(v):
+        return lambda tree: _sky_value(tree, v)
+
+    def rgb(colour):
+        return lambda tree: _sky_rgb(tree, colour)
+
+    def vol(feeds, **kw):
+        """(graph, programs, warnings): a volume material through the real
+        exporter."""
+        return _code_exported(_vol_tree(SN, feeds, **kw))
+
+    def frame(exported=None, **kw):
+        return _vol_frame(*(exported[:2] if exported is not None else (None, None)), **kw)
+
+    def says_volume(said):
+        return [line for line in said.splitlines() if 'volume' in line]
+
+    # ---- the probe: Volume Absorption, Color 0.2, Density from a node reading 2.5
+    lo, hi = f3((-1.5, -1.5, -1.0)), f3((1.5, 1.5, 2.0))
+    rng = np.random.default_rng(27)
+    P = (lo + rng.random((64, 3)).astype(f32) * (hi - lo)).astype(f32)
+    st0 = base_settings(96, 72)
+    grey = {'Color': (0.2, 0.2, 0.2, 1.0)}
+
+    def sample(exported, programs='its own', **kw):
+        graph, progs, _warns = exported
+        return VOL._sample_volume(VOL.volume_output(graph), graph, {}, st0, P, lo, hi,
+                                  programs=progs if programs == 'its own' else programs, **kw)
+
+    two5 = vol({'Density': coded(_CODE_DENSITY.replace('0.5', '2.5'))}, sockets=grey)
+    check('the reported volume: the export keeps the program its Coded Shader compiles, under the node\'s graph id, '
+          'and the node hands on the float it writes', sorted(two5[1]) == ['Coded Shader'] and not two5[2]
+          and [(o['name'], o['key'], o['type']) for o in two5[0]['nodes']['Coded Shader']['outputs']]
+          == [('Value', 'Value', 'VALUE')], f'{sorted(two5[1])} {two5[2]}')
+    got = sample(two5)
+    ref = sample(vol({'Density': value(2.5)}, sockets=grey))
+    check('a coded Density of 2.5 under Color 0.2 is extinction (2, 2, 2) at every sample, bit for bit the Value '
+          'node\'s, where the march read (0, 0, 0)', bool((got['sigma'] == f32(2.0)).all())
+          and same(got['sigma'], ref['sigma']) and not got['problems'], f'{got["sigma"][0]} {sorted(got["problems"])}')
+    old = sample(two5, programs=None)
+    check('...and the sampler handed no programs (the 1.92.0 call) reads zero and reports nothing: a zero is a '
+          'value, not a failure', bool((old['sigma'] == 0.0).all()) and not old['problems'], str(old['sigma'][0]))
+
+    # ---- the picture: the container is there
+    base, said = frame()
+    plain, _said = frame(vol({'Density': value(0.5)}))
+    half = vol({'Density': coded(_CODE_DENSITY)})
+    fog, said = frame(half)
+    box = np.abs(plain - base).max(axis=2) > 1e-6
+    n_box = int(box.sum())
+    check(f'a coded Density draws the container: the frame is the frame of a Value node at that density, bit for '
+          f'bit ({n_box} of the 96x72 frame\'s pixels are fogged)', n_box > 1000 and same(fog, plain)
+          and not says_volume(said), f'{n_box} px, max {_dmax(fog, plain)}')
+    gone, said = frame((half[0], {}))
+    check('the same material with no programs handed down (the 1.92.0 march) is the frame of no container at all, '
+          'bit for bit, with nothing on the console (these frames can tell)',
+          same(gone, base) and not same(gone, fog) and not says_volume(said), f'{_dmax(gone, base)}')
+
+    # ---- a chain of arithmetic, and the sockets
+    slope, _said = frame(vol({'Density': coded(_CODE_SLOPE)}))
+    stock = _stock_feed('ShaderNodeTexCoord', 'NodeSocketVector', 'Generated')
+    check('a density written from the box coordinate (vObject.z * 0.8 + 0.1) is the frame of Texture Coordinate > '
+          'Separate XYZ > Multiply > Add, bit for bit',
+          same(slope, frame(vol({'Density': _slope_feed(stock, 'Z', 0.8, 0.1)}))[0]) and not same(slope, plain))
+    gained = coded('uniform float gain = 1.0;\nout float Value;\n\nvoid main() {\n    Value = gain;\n}\n', gain=0.7)
+    check('a linked uniform reaches the program at every sample: Gain from a Value node at 0.7 is the Value node\'s '
+          'frame', same(frame(vol({'Density': gained}))[0], frame(vol({'Density': value(0.7)}))[0]))
+
+    # ---- every node that can end a volume chain, and its colour sockets
+    wrong = []
+    for kind, socket, feeds, sockets in (
+            ('ShaderNodeVolumeScatter', 'Density', (coded(_CODE_DENSITY), value(0.5)), None),
+            ('ShaderNodeVolumePrincipled', 'Density', (coded(_CODE_DENSITY), value(0.5)), None),
+            ('HALCYON_VolumeNode', 'Density', (coded(_CODE_DENSITY), value(0.5)), None),
+            ('ShaderNodeVolumeAbsorption', 'Color', (coded(_CODE_SKY), rgb(_SKY_RGB)), None),
+            ('ShaderNodeVolumeScatter', 'Color', (coded(_CODE_SKY), rgb(_SKY_RGB)), None),
+            ('ShaderNodeVolumePrincipled', 'Emission Color', (coded(_CODE_SKY), rgb(_SKY_RGB)),
+             {'Emission Strength': 1.0}),
+            ('HALCYON_VolumeNode', 'Emission Color', (coded(_CODE_SKY), rgb(_SKY_RGB)), {'Emission Strength': 1.0})):
+        a = frame(vol({socket: feeds[0]}, kind=kind, sockets=sockets))[0]
+        b = frame(vol({socket: feeds[1]}, kind=kind, sockets=sockets))[0]
+        if not same(a, b) or same(a, base) or same(a, frame((vol({socket: feeds[0]}, kind=kind, sockets=sockets)[0],
+                                                              {}))[0]):
+            wrong.append(f'{kind}.{socket}')
+    check('Volume Scatter, Principled Volume and the Halcyon Volume march a coded Density, and a coded Color and '
+          'Emission Color, as they march the Value and the RGB node (bit for bit; none is the frame without the '
+          'programs)', not wrong, ', '.join(wrong))
+
+    # ---- inside a node group: the program is found by its path
+    inner = _code_group_tree(SN, _code_text('blue', _CODE_BLUE))
+    grouped = vol({'Color': lambda tree: _code_group_node(tree, 'Group', inner, 0.6).outputs['Color']})
+    check('a Coded Shader inside a node group of a volume chain runs the program kept under its path: the frame of '
+          'the RGB node (the group\'s Gain, 0.6, through the Group Input)', sorted(grouped[1]) == ['Group/Coded Shader']
+          and not grouped[2] and same(frame(grouped)[0], frame(vol({'Color': rgb((0.05, 0.05, 0.6))}))[0])
+          and not same(frame(grouped)[0], frame((grouped[0], {}))[0]), f'{sorted(grouped[1])} {grouped[2]}')
+    pair = vol({'Density': coded(_CODE_DENSITY),
+                'Color': lambda tree: _code_group_node(tree, 'Group', _code_group_tree(
+                    SN, _code_text('blue', _CODE_BLUE)), 0.6).outputs['Color']})
+    check('the material\'s Coded Shader (Density) beside a group\'s (Color), both under the default name: two '
+          'programs, each its own', sorted(pair[1]) == ['Coded Shader', 'Group/Coded Shader'] and not pair[2]
+          and pair[1]['Coded Shader'].source == _CODE_DENSITY and pair[1]['Group/Coded Shader'].source == _CODE_BLUE
+          and same(frame(pair)[0], frame(vol({'Density': value(0.5), 'Color': rgb((0.05, 0.05, 0.6))}))[0]),
+          f'{sorted(pair[1])} {pair[2]}')
+
+    # ---- a source that does not compile, and a program that fails when it runs
+    broken = vol({'Density': coded(_CODE_DENSITY.replace('0.5', 'nothing'))})
+    none, said = frame(broken)
+    check('a Coded Shader that does not compile files no program, the export warns by the node\'s id, and the '
+          'container marches the zeros a node without a program reads on every road (no container)',
+          broken[1] == {} and len(broken[2]) == 1 and broken[2][0].startswith('Coded Shader: line ')
+          and "undeclared identifier 'nothing'" in broken[2][0] and same(none, base) and not says_volume(said),
+          f'{broken[2]} {says_volume(said)}')
+    unbound = vol({'Density': coded(_CODE_UNBOUND)})
+    none, said = frame(unbound)
+    told = says_volume(said)
+    check('a program that raises when it runs is told by name, once a frame, by the march (the chain\'s problems): '
+          'the volume is not silently empty', sorted(unbound[1]) == ['Coded Shader'] and not unbound[2]
+          and len(told) == 1 and told[0].startswith("[Halcyon] volume 'Fog': its chain has problems -- "
+                                                    "HALCYON_CodeNode: "), str(told))
+
+    # ---- the inputs: what the sample's context gives every other node of the chain, or the
+    # context's defaults -- and nothing raises (STRICT lets no node error be swallowed)
+    check('every input the Coded Shader binds is accounted for below',
+          set(_VOL_BY_HAND) <= set(VARYINGS) and set(_VOL_NOTHING) <= set(VARYINGS)
+          and all(isinstance(_SKY_INPUTS[k][0], str) for k in set(VARYINGS) - set(_VOL_BY_HAND)))
+    W, H = 96, 72
+    pix = rng.choice(W * H, 64, replace=False).astype(np.int64)
+    px, py = (pix % W).astype(f32), (pix // W).astype(f32)
+    eye = f3((4.5, -5.5, 3.2))
+    vframe = VOL.VolumeFrame(eye=eye, width=W, height=H, time=2.5, frame=61, obj=None,
+                             view_matrix=np.eye(4, dtype=f32))
+    glow = {'Emission Strength': 1.0}
+
+    def reads(feed, negative):
+        """What `feed` hands the march, read through a Principled Volume's
+        Emission Color at Strength 1 (the march keeps a colour's positive
+        part, so the negative part is read from `negative`, the same feed
+        negated)."""
+        parts = []
+        for one in (feed, negative):
+            sm = sample(vol({'Emission Color': one}, kind='ShaderNodeVolumePrincipled', sockets=glow), frame=vframe,
+                        pix=pix)
+            if sm['problems']:
+                raise RuntimeError('; '.join(sorted(sm['problems'])))
+            parts.append(sm['emission'])
+        return parts[0] - parts[1]
+
+    strict = NE.STRICT
+    NE.STRICT = True
+    got, raised, differs = {}, [], []
+    try:
+        for name in sorted(VARYINGS):
+            gtype = VARYINGS[name][1]
+            try:
+                got[name] = reads(coded(_sky_reads(name, gtype)), coded(_sky_reads(name, gtype, '-')))
+                if name not in _VOL_BY_HAND:
+                    want = _stock_feed(*_SKY_INPUTS[name])
+                    if not same(got[name], reads(want, _negated_feed(want))):
+                        differs.append(name)
+            except Exception as exc:                            # noqa: BLE001
+                raised.append(f'{name}: {type(exc).__name__}: {exc}')
+        extra = {
+            'pixel': ('in vec3 vObject;\nout vec4 Color;\n\nvoid main() {\n'
+                      '    vec3 d = dFdx(vObject) + dFdy(vObject) + fwidth(vObject);\n'
+                      '    Color = vec4(d.xy + vec2(1.0), dither4x4(0.25), 1.0);\n}\n'),
+            'fourth': 'in vec4 vColor;\nout vec4 Color;\n\nvoid main() {\n'
+                      '    Color = vec4(gl_FragCoord.w, vColor.a, gl_FragCoord.z + 1.0, 1.0);\n}\n',
+            'left': 'in vec3 vObject;\nout vec4 Color;\n\nvoid main() {\n    Color = vec4(0.25, 0.25, 0.25, 1.0);\n'
+                    '    if (vObject.z > 0.5) discard;\n    Color = vec4(0.75, 0.75, 0.75, 1.0);\n}\n'}
+        for name, source in extra.items():
+            try:
+                got[name] = reads(coded(source), value(0.0))
+            except Exception as exc:                            # noqa: BLE001
+                raised.append(f'{name}: {type(exc).__name__}: {exc}')
+    finally:
+        NE.STRICT = strict
+    check(f'all {len(VARYINGS)} inputs compile, export and run at a volume sample and none raises', not raised
+          and len(got) == len(VARYINGS) + len(extra), '; '.join(raised[:3]))
+    check('each reads what the stock node of the same field reads there (Texture Coordinate, Geometry, Camera Data, '
+          'Color Attribute, Screen Info), negative components included, bit for bit', not differs and not raised,
+          ', '.join(differs))
+    gen = ((P - lo) / (hi - lo)).astype(f32)
+    ray = MX.normalize(P - eye)
+    flat = lambda xy: np.concatenate([xy, np.zeros((64, 1), f32)], axis=1)        # noqa: E731
+    check('the sample: vPosition is the point, vObject its coordinate in the container\'s box, vUV that '
+          'coordinate\'s xy', raised or (same(got['vPosition'], P) and same(got['vObject'], gen)
+                                         and same(got['vUV'], flat(gen[:, :2]))))
+    check('the ray: I runs from the eye to the sample, vView back along it, vCamera is the eye',
+          raised or (same(got['I'], MX.normalize(ray)) and same(got['vView'], -MX.normalize(ray))
+                     and same(got['vCamera'], np.broadcast_to(eye, (64, 3)))))
+    frag = np.stack([px + f32(0.5), py + f32(0.5)], axis=1)
+    check('the ray\'s pixel: gl_FragCoord is its centre (depth 0), vScreenUV that over the frame\'s WIDTH (the '
+          'surface road\'s own rule: its x is Texture Coordinate > Window\'s), iResolution the frame',
+          raised or (same(got['gl_FragCoord'], flat(frag)) and same(got['vScreenUV'], flat(frag / f32(W)))
+                     and same(got['iResolution'], np.broadcast_to(f3((W, H, 1.0)), (64, 3)))
+                     and same(got['vScreenUV'][:, 0], reads(_stock_feed('ShaderNodeTexCoord', 'NodeSocketVector',
+                                                                        'Window'), value(0.0))[:, 0])))
+    check('the clock is the scene\'s: iTime 2.5 and iFrame 61 (the march carries them down)',
+          raised or (bool((got['iTime'] == f32(2.5)).all()) and bool((got['iFrame'] == f32(61.0)).all())))
+    wrong = [k for k, v in _VOL_NOTHING.items() if k in got and not bool((got[k] == f32(v)).all())]
+    check('what a point in a medium has none of reads zeros (the three normals, the tangent and bitangent, depth, '
+          'backfacing, random, the second UV) and the vertex colour white', not wrong and not raised, ', '.join(wrong))
+    bayer = (f32(0.25) > SB.BAYER4[pix // W & 3, pix % W & 3]).astype(f32)
+    check('the pixel\'s builtins: derivatives read ZERO (a march\'s samples are no pixel grid) and the ordered '
+          'dither is the ray\'s pixel\'s', raised or (bool((got['pixel'][:, :2] == f32(1.0)).all())
+                                                     and same(got['pixel'][:, 2], bayer) and 0 < bayer.sum() < 64),
+          str(None if raised else got['pixel'][0]))
+    check('the fourth components: gl_FragCoord.w is 1, its z (the depth) 0, the vertex colour\'s alpha 1',
+          raised or bool((got['fourth'] == f32(1.0)).all()), str(None if raised else got['fourth'][0]))
+    check('discard is not read (a density has no alpha to cut): a lane that left at it hands on what it had '
+          'written', raised or same(got['left'][:, 0], np.where(gen[:, 2] > 0.5, f32(0.25), f32(0.75))),
+          str(None if raised else got['left'][:4, 0]))
+    ctx = NE.ShadeContext(12)
+    ctx.px, ctx.py, ctx.width, ctx.height = np.arange(12) % 4, np.arange(12) // 4, 4, 3
+    ctx.generated[:, 0] = ctx.px * 0.25
+    graph, progs, _warns = vol({'Color': coded(
+        'in vec3 vObject;\nout vec4 Color;\n\nvoid main() {\n    Color = vec4(vec3(dFdx(vObject.x)), 1.0);\n}\n')})
+    lanes = NE.GraphEvaluator(graph, ctx, {}, progs).eval_node(graph['nodes']['Coded Shader'])['Color'][:, 0]
+    ctx.is_volume = True
+    in_volume = NE.GraphEvaluator(graph, ctx, {}, progs).eval_node(graph['nodes']['Coded Shader'])['Color'][:, 0]
+    check('...where a SURFACE batch still differences its pixel grid (the node itself on a 4x3 grid of pixels: 0.25 '
+          'a pixel, 0 in the last column; the same grid marked a volume\'s: 0)',
+          same(lanes, np.where(ctx.px < 3, f32(0.25), f32(0.0))) and bool((in_volume == 0.0).all()), str(lanes[:4]))
+
+    # ---- the frame's other roads: voxels, bands, a worker's copy, the clock
+    vox = dict(kind='HALCYON_VolumeNode', voxels=6)
+    blocky = frame(vol({'Density': coded(_CODE_SLOPE)}, **vox))[0]
+    check('under Voxels the coded chain reads the voxel\'s centre, as the stock chain does: bit for bit, and not '
+          'the continuous frame', same(blocky, frame(vol({'Density': _slope_feed(stock, 'Z', 0.8, 0.1)}, **vox))[0])
+          and not same(blocky, frame(vol({'Density': coded(_CODE_SLOPE)}, kind='HALCYON_VolumeNode'))[0]))
+    of_pixel = vol({'Density': coded(_CODE_OF_THE_PIXEL)})
+    sc_b, st_b = _vol_scene(*of_pixel[:2])
+    with redirect_stdout(io.StringIO()):
+        whole = np.asarray(R.render(sc_b, st_b))
+        bands = [np.asarray(R.render(sc_b, st_b, band=b)) for b in ((0, 25), (25, 50), (50, 72))]
+    check('a density that reads its pixel (the fragment coordinate, the dither, the derivatives), rendered in three '
+          'bands as the worker pool does: the whole frame, bit for bit', not of_pixel[2]
+          and same(np.concatenate(bands, axis=0), whole) and not same(whole, base) and not same(whole, plain),
+          f'{of_pixel[2]} max {_dmax(np.concatenate(bands, axis=0), whole)}')
+    sc_w, st_w = _vol_scene(*half[:2])
+    sc_w.materials[-1] = pickle.loads(pickle.dumps(sc_w.materials[-1]))
+    with redirect_stdout(io.StringIO()):
+        shipped = np.asarray(R.render(sc_w, st_w))
+    check('the material as a worker receives it (pickled: the program recompiles on arrival) marches the same frame',
+          sc_w.materials[-1].programs['Coded Shader'] is not half[1]['Coded Shader'] and same(shipped, fog))
+    ticking = vol({'Density': coded(
+        'in float iTime;\nout float Value;\n\nvoid main() {\n    Value = iTime * 0.2;\n}\n')})
+    sc_t, st_t = _vol_scene(*ticking[:2])
+    sc_t.time, sc_t.frame = 2.5, 61
+    with redirect_stdout(io.StringIO()):
+        at_25 = np.asarray(R.render(sc_t, st_t))
+    check('a density written from iTime animates: at 2.5 seconds it is the Value node\'s frame at 0.5, at 0 seconds '
+          'no container', same(at_25, plain) and same(frame(ticking)[0], base))
+
+    # ---- the GPU device: the march is the CPU's on both devices, over the device's frame
+    gpu, _LT, verdict, said = _device_frame(*_vol_scene(*half[:2]))
+    gpu_plain = _device_frame(*_vol_scene(*vol({'Density': value(0.5)})[:2]))[0]
+    d = float(np.abs(gpu[:, :, :3] - fog[:, :, :3]).max())
+    check('the GPU device shades the surfaces and marches the coded container on the CPU, as it marches every '
+          'container: its frame is its frame of the Value node bit for bit, within the shading twin\'s rounding of '
+          'the CPU\'s, and nothing is refused', verdict.get('engaged') is True and same(gpu, gpu_plain) and d <= _TWIN
+          and float(np.abs(gpu - _device_frame(*_vol_scene())[0])[box].max()) > 0.05
+          and not [line for line in said.splitlines() if 'shading on the CPU' in line],
+          f'{verdict.get("engaged")} max {d}')
+
+    # ---- an edit of the source: nothing caches a volume chain, so nothing has to follow it
+    thick = vol({'Density': coded(_CODE_DENSITY.replace('0.5', '1.5'))})
+    _device_frame(*_vol_scene(*half[:2]))
+    gpu_e = _device_frame(*_vol_scene(*thick[:2]), clear=False)[0]
+    cpu_e = frame(thick)[0]
+    check('the source edited and exported again, every cache left warm from the frame before the edit: the '
+          'container follows on both devices (the Value node\'s frame at the new density)',
+          same(cpu_e, frame(vol({'Density': value(1.5)}))[0]) and not same(cpu_e, fog)
+          and float(np.abs(gpu_e[:, :, :3] - cpu_e[:, :, :3]).max()) <= _TWIN
+          and float(np.abs(gpu_e - gpu)[box].max()) > 0.01, f'{len(GSH._PLAN_CACHE)} plan(s)')
+
+
+def test_code_node_in_the_anime_bakes():
+    """A Coded Shader feeding the Anime Shader's Shadow Ramp or its Face
+    Shadow (SDF) baked a table of zeros. Both sockets are resolved once into
+    a table the lamp loop samples (core/nodeeval.bake_anime_ramp and
+    bake_face_sdf), each bake builds its own evaluator over the material's
+    graph, and each built it with no programs. The bakes take the
+    material's programs now, from all four callers (the frame's pre-bake,
+    the shader's own evaluation, and the two the deferred plan makes for
+    its atlases). The tables are cached on the graph under a fingerprint
+    that held the graph and its image pixels alone: it holds the programs
+    too, so a table baked without them is never served to a caller that has
+    them. The GPU device needs no refusal: it samples the texels the CPU
+    baked. Its atlases were keyed on a rounded SUM of a sample of each
+    table, so an edit that kept the sum kept the old texels on the device;
+    they are keyed on the texels."""
+    import importlib
+    import pickle
+    from . import fakebpy
+    from . import fakedevice
+    fakebpy.install()
+    SN = importlib.import_module('halcyon.nodes.shader_nodes')
+    from ..core import nodeeval as NE
+    from ..gpu import shade as GSH
+    from ..shaders.codegen import VARYINGS
+
+    f3 = lambda rgb: np.asarray(rgb, f32)                       # noqa: E731
+    same = lambda a, b: bool(np.array_equal(a, b))              # noqa: E731
+    RAMP, FACE = 'Shadow Ramp', 'Face Shadow (SDF)'
+    KEY = {RAMP: '__anime_ramp_lut', FACE: '__face_sdf_lut'}
+    BAKE = {RAMP: NE.bake_anime_ramp, FACE: NE.bake_face_sdf}
+    uv = _stock_feed('ShaderNodeTexCoord', 'NodeSocketVector', 'UV')
+    reads_uv = 'in vec2 vUV;\nout vec4 Color;\n\nvoid main() {\n    Color = vec4(vUV, 0.0, 1.0);\n}\n'
+
+    def coded(source, **kw):
+        return _coded_feed(SN, source, **kw)
+
+    def rgb(colour):
+        return lambda tree: _sky_rgb(tree, colour)
+
+    def flat(colour):
+        """A coded shader that writes that colour."""
+        return 'out vec4 Color;\n\nvoid main() {\n    Color = vec4(%s, 1.0);\n}\n' % ', '.join(str(c) for c in colour)
+
+    def anime(feeds, **kw):
+        """(graph, programs, warnings): an Anime Shader material through
+        the real exporter."""
+        return _code_exported(_anime_tree(SN, feeds, **kw))
+
+    def frame(exported, **kw):
+        return _anime_frame(exported[0], exported[1], **kw)
+
+    def table(exported, socket=RAMP, programs='its own', images=None):
+        graph, progs, _warns = exported
+        spec = BAKE[socket](graph, images or {}, None, progs if programs == 'its own' else programs)
+        return None if spec is None else spec['lut']
+
+    def unbaked(exported):
+        """The same export with no table cached on its graph yet."""
+        graph = dict(exported[0])
+        for key in KEY.values():
+            graph.pop(key, None)
+        return (graph,) + tuple(exported[1:])
+
+    unlinked = frame(anime({}))
+    sc0, _st0 = _anime_scene(None, None)
+    from ..core import raster as CR
+    _view, _proj, vp, _eye = R.camera_matrices(sc0.camera, 96, 72)
+    g0 = CR.GBuffer(96, 72)
+    CR.rasterize(sc0.mesh.verts, sc0.mesh.tris, vp, 96, 72, gbuf=g0)
+    ball = (g0.tri >= 0) & (sc0.mesh.mat_index[np.maximum(g0.tri, 0)] == 1)
+    n_ball = int(ball.sum())
+
+    # ---- the Shadow Ramp: Coded Shader (Color) -> Anime Shader (Shadow Ramp)
+    ramp = anime({RAMP: coded(reads_uv)})
+    lut = table(ramp)
+    ref = table(anime({RAMP: uv}))
+    check('the reported ramp: the export keeps the program, and the bake over it is the table of Texture '
+          'Coordinate > UV in the node\'s place, bit for bit: the sweep in red, the row in green',
+          sorted(ramp[1]) == ['Coded Shader'] and not ramp[2] and lut.shape == (NE.ANIME_RAMP_H, NE.ANIME_RAMP_W, 3)
+          and same(lut, ref) and same(lut[3, :, 0], np.linspace(0.0, 1.0, NE.ANIME_RAMP_W, dtype=f32))
+          and bool((lut[3, :, 1] == f32(3.5) / f32(NE.ANIME_RAMP_H)).all()), f'{sorted(ramp[1])} {ramp[2]}')
+    check('...where the bake handed no programs (the 1.92.0 call) is a table of zeros',
+          bool((table(unbaked(ramp), programs=None) == 0.0).all()))
+    ramped = frame(unbaked(ramp))
+    stock = frame(anime({RAMP: uv}))
+    moved = int((np.abs(stock - unlinked).max(axis=2) > 1e-6).sum())
+    check(f'the picture: the Ball under the coded ramp is the Ball under the stock node\'s, the whole frame bit for '
+          f'bit (the ramp tints {moved} of the Ball\'s {n_ball} pixels)', n_ball > 250 and moved > 0.9 * n_ball
+          and same(ramped, stock) and not same(ramped, unlinked), f'{moved}/{n_ball} max {_dmax(ramped, stock)}')
+    old = frame((unbaked(ramp)[0], {}))
+    off = int((np.abs(old - ramped).max(axis=2) > 1e-6).sum())
+    check('the same material with no programs handed down drew the zero table\'s tones over the whole Ball (these '
+          'frames can tell)', off > 0.9 * n_ball and bool((unbaked(ramp)[0] is not ramp[0])), f'{off}/{n_ball}')
+    sloped = 'in vec2 vUV;\nout vec4 Color;\n\nvoid main() {\n    Color = vec4(vec3(vUV.x * 0.8 + 0.2), 1.0);\n}\n'
+    check('a ramp written as arithmetic (vUV.x * 0.8 + 0.2) is the table and the frame of Texture Coordinate > '
+          'Separate XYZ > Multiply > Add, bit for bit', same(table(anime({RAMP: coded(sloped)})),
+                                                             table(anime({RAMP: _slope_feed(uv, 'X', 0.8, 0.2)})))
+          and same(frame(anime({RAMP: coded(sloped)})), frame(anime({RAMP: _slope_feed(uv, 'X', 0.8, 0.2)}))))
+    check('a linked uniform reaches the bake: Gain from a Value node at 0.7 is the RGB node\'s table',
+          same(table(anime({RAMP: coded(_CODE_BLUE, gain=0.7)})), table(anime({RAMP: rgb((0.05, 0.05, 0.7))})))
+          and bool((table(anime({RAMP: coded(_CODE_BLUE, gain=0.7)})) == f3((0.05, 0.05, 0.7))).all()))
+    spark = dict(compat='SPARKING')
+    check('under Sparking! ZERO the bake sweeps the light term down v, and the coded ramp follows it as the stock '
+          'node does', same(table(anime({RAMP: coded(reads_uv)}, **spark)), table(anime({RAMP: uv}, **spark)))
+          and not same(table(anime({RAMP: coded(reads_uv)}, **spark)), lut))
+
+    # ---- the Face Shadow (SDF): Coded Shader (Color) -> Anime Shader (Face Shadow (SDF))
+    face = anime({FACE: coded(reads_uv)})
+    flut = table(face, FACE)
+    check('the reported face map: the bake over the program is the stock node\'s table, bit for bit (the red '
+          'channel: the sweep across u)', sorted(face[1]) == ['Coded Shader'] and not face[2]
+          and flut.shape == (NE.FACE_SDF_N, NE.FACE_SDF_N) and same(flut, table(anime({FACE: uv}), FACE))
+          and same(flut[7], np.linspace(0.0, 1.0, NE.FACE_SDF_N, dtype=f32)))
+    check('...where the bake handed no programs is a table of zeros',
+          bool((table(unbaked(face), FACE, programs=None) == 0.0).all()))
+    turn = dict(theta=2.2)
+    faced = frame(unbaked(face), **turn)
+    f_stock = frame(anime({FACE: uv}), **turn)
+    f_old = frame((unbaked(face)[0], {}), **turn)
+    moved = int((np.abs(f_stock - frame(anime({}), **turn)).max(axis=2) > 1e-6).sum())
+    off = int((np.abs(f_old - faced).max(axis=2) > 1e-6).sum())
+    check(f'the picture: the face under the coded map is the face under the stock node\'s, bit for bit ({moved} '
+          f'pixels of the Ball take their terminator from the map; {off} were wrong without the programs)',
+          moved > 40 and off > 40 and same(faced, f_stock), f'{moved} moved, {off} off, max {_dmax(faced, f_stock)}')
+
+    # ---- both at once, a node group, and the bake the shader makes for itself
+    both = anime({RAMP: coded(flat((0.9, 0.4, 0.2)), name='Ramp'), FACE: coded(reads_uv, name='Face')})
+    check('a ramp and a face map on one node, each from its own Coded Shader: two programs, each table its own',
+          sorted(both[1]) == ['Face', 'Ramp'] and bool((table(both) == f3((0.9, 0.4, 0.2))).all())
+          and same(table(both, FACE), flut)
+          and same(frame(both, **turn), frame(anime({RAMP: rgb((0.9, 0.4, 0.2)), FACE: uv}), **turn)))
+    inner = _code_group_tree(SN, _code_text('blue', _CODE_BLUE))
+    in_group = anime({RAMP: lambda tree: _code_group_node(tree, 'Group', inner, 0.6).outputs['Color']})
+    check('a Coded Shader inside a node group feeding the ramp: the bake finds the program by its path',
+          sorted(in_group[1]) == ['Group/Coded Shader'] and not in_group[2]
+          and bool((table(in_group) == f3((0.05, 0.05, 0.6))).all())
+          and bool((table(unbaked(in_group), programs=None) == 0.0).all()), f'{sorted(in_group[1])} {in_group[2]}')
+    fresh = unbaked(both)
+    NE.GraphEvaluator(fresh[0], NE.ShadeContext(4), {}, fresh[1]).evaluate_surface()
+    check('the node bakes for itself when it is shaded (the face map has no other bake on the CPU road): the '
+          'evaluator that shades it hands its own programs to both bakes',
+          same(fresh[0][KEY[RAMP]]['lut'], table(both)) and same(fresh[0][KEY[FACE]]['lut'], flut))
+    sc_2, st_2 = _anime_scene(*unbaked(both)[:2], **turn)
+    with redirect_stdout(io.StringIO()):
+        R.render(sc_2, st_2)
+        kept = [sc_2.materials[1].graph[KEY[k]] for k in (RAMP, FACE)]
+        R.render(sc_2, st_2)
+    check('a second frame of the scene bakes nothing: every caller hands the same programs, so the tables on the '
+          'graph are the first frame\'s (a caller without them would re-bake zeros under the others each frame)',
+          all(sc_2.materials[1].graph[KEY[k]] is kept[i] for i, k in enumerate((RAMP, FACE)))
+          and same(kept[0]['lut'], table(both)) and same(kept[1]['lut'], flut))
+
+    # ---- the tables' cache: keyed on the programs as on the graph and the image pixels
+    held = anime({RAMP: coded(reads_uv)})
+    first = BAKE[RAMP](held[0], {}, None, held[1])
+    check('a table is baked once: the same graph over the same programs is a cache hit',
+          BAKE[RAMP](held[0], {}, None, held[1]) is first and BAKE[RAMP](held[0], {}, None, dict(held[1])) is first)
+    without = BAKE[RAMP](held[0], {}, None, None)
+    again = BAKE[RAMP](held[0], {}, None, held[1])
+    check('...and a caller with no programs is not handed that table, nor a caller with them the zeros it left '
+          '(the key holds the programs; with no image in the scene the cached table used to be served whatever '
+          'it was)', without is not first and bool((without['lut'] == 0.0).all()) and same(again['lut'], lut))
+    pixels = {'unrelated': np.zeros((2, 2, 4), f32)}
+    with_px = BAKE[RAMP](held[0], pixels, None, held[1])
+    check('...the same with images in the scene (the fingerprint road)', same(with_px['lut'], lut)
+          and BAKE[RAMP](held[0], pixels, None, held[1]) is with_px
+          and bool((BAKE[RAMP](held[0], pixels, None, None)['lut'] == 0.0).all())
+          and same(BAKE[RAMP](held[0], pixels, None, held[1])['lut'], lut))
+    edited = types.SimpleNamespace(source=flat((0.2, 0.4, 0.9)), lang='GLSL',
+                                   run=lambda uniforms, inputs, n, ctx=None: (
+                                       {'Color': np.broadcast_to(np.asarray((0.2, 0.4, 0.9, 1.0), f32), (n, 4))}, None))
+    relang = types.SimpleNamespace(source=held[1]['Coded Shader'].source, lang='HLSL', run=edited.run)
+    check('...another program under the same node (another source; the same source in the other language) is '
+          'another table, on the graph as it stands', all(
+              bool((BAKE[RAMP](held[0], {}, None, {'Coded Shader': p})['lut'] == f3((0.2, 0.4, 0.9))).all())
+              and same(BAKE[RAMP](held[0], {}, None, held[1])['lut'], lut) for p in (edited, relang)))
+    swapped = BAKE[RAMP](both[0], {}, None, {'Ramp': both[1]['Face'], 'Face': both[1]['Ramp']})['lut']
+    check('...and two programs swapped between two nodes are another table (the key holds each program under its '
+          'node)', same(swapped, lut) and bool((BAKE[RAMP](both[0], {}, None, both[1])['lut']
+                                               == f3((0.9, 0.4, 0.2))).all()))
+    g_held = anime({RAMP: lambda tree: _code_group_node(tree, 'Group', _code_group_tree(
+        SN, _code_text('blue', _CODE_BLUE)), 0.6).outputs['Color']})
+    before = BAKE[RAMP](g_held[0], {}, None, g_held[1])['lut']
+    after = BAKE[RAMP](g_held[0], {}, None, {'Group/Coded Shader': edited})['lut']
+    check('...inside a group as well, where the fingerprint\'s node loop does not reach: the program is what '
+          'tells', bool((before == f3((0.05, 0.05, 0.6))).all()) and bool((after == f3((0.2, 0.4, 0.9))).all()))
+    f_held = anime({FACE: coded(reads_uv)})
+    f_first = BAKE[FACE](f_held[0], {}, None, f_held[1])
+    check('the face map\'s cache holds the programs the same way', BAKE[FACE](f_held[0], {}, None, f_held[1]) is f_first
+          and bool((BAKE[FACE](f_held[0], {}, None, None)['lut'] == 0.0).all())
+          and same(BAKE[FACE](f_held[0], {}, None, f_held[1])['lut'], flut))
+    plain = anime({RAMP: uv})
+    p_first = BAKE[RAMP](plain[0], {}, None, plain[1])
+    check('a graph with no Coded Shader bakes and caches as it did: {} and None are the same (no) programs, and an '
+          'imageless caller still cannot clobber a bake', BAKE[RAMP](plain[0], {}, None, None) is p_first
+          and BAKE[RAMP](plain[0], None, None, {}) is p_first and NE._programs_sig(None) == NE._programs_sig({}) == ())
+
+    # ---- a source that does not compile
+    broken = anime({RAMP: coded(flat(('nothing', 0.4, 0.2)))})
+    check('a Coded Shader that does not compile files no program, the export warns by the node\'s id, and the ramp '
+          'is the zeros a node without a program reads on every road', broken[1] == {} and len(broken[2]) == 1
+          and broken[2][0].startswith('Coded Shader: line ') and bool((table(broken) == 0.0).all()), str(broken[2]))
+
+    # ---- the inputs: the bake's context (the sweep), or its defaults -- and nothing raises
+    check('every input the Coded Shader binds is accounted for below', set(_BAKE_NOTHING) <= set(VARYINGS))
+    strict = NE.STRICT
+    NE.STRICT = True
+    got, raised, differs = {}, [], []
+    try:
+        for name in sorted(VARYINGS):
+            source = _sky_reads(name, VARYINGS[name][1])
+            try:
+                got[name] = table(anime({RAMP: coded(source)}))
+                on_face = table(anime({FACE: coded(source)}), FACE)
+                want = _SKY_INPUTS[name]
+                if isinstance(want[0], str) and not (
+                        same(got[name], table(anime({RAMP: _stock_feed(*want)})))
+                        and same(on_face, table(anime({FACE: _stock_feed(*want)}), FACE))):
+                    differs.append(name)
+                if not same(on_face, got[name][7:8, :, 0].repeat(NE.FACE_SDF_N, axis=0)) and name not in (
+                        'vUV', 'uv', 'vUv', 'texCoord', 'vUV2', 'vObject'):
+                    differs.append(name + ' (face)')
+            except Exception as exc:                            # noqa: BLE001
+                raised.append(f'{name}: {type(exc).__name__}: {exc}')
+        try:
+            got['pixel'] = table(anime({RAMP: coded(
+                'in vec2 vUV;\nout vec4 Color;\n\nvoid main() {\n'
+                '    Color = vec4(dFdx(vUV.x) + fwidth(vUV.y), dither4x4(0.25), 0.5, 1.0);\n}\n')}))
+        except Exception as exc:                                # noqa: BLE001
+            raised.append(f'pixel: {type(exc).__name__}: {exc}')
+    finally:
+        NE.STRICT = strict
+    check(f'all {len(VARYINGS)} inputs compile, export and run in both bakes and none raises', not raised
+          and len(got) == len(VARYINGS) + 1, '; '.join(raised[:3]))
+    check('each reads what the stock node of the same field reads in the bake (Texture Coordinate, Geometry, Camera '
+          'Data, Color Attribute, Screen Info), bit for bit, in the ramp\'s table and the face map\'s', not differs,
+          ', '.join(differs))
+    sweep = np.zeros((NE.ANIME_RAMP_H, NE.ANIME_RAMP_W, 3), f32)
+    sweep[:, :, 0] = np.linspace(0.0, 1.0, NE.ANIME_RAMP_W, dtype=f32)[None, :]
+    sweep[:, :, 1] = ((np.arange(NE.ANIME_RAMP_H, dtype=f32) + f32(0.5)) / f32(NE.ANIME_RAMP_H))[:, None]
+    check('the sweep is all a table has: vUV (under each of its names), vUV2 and the xy of vObject read it',
+          raised or all(same(got[k], sweep) for k in ('vUV', 'uv', 'vUv', 'texCoord', 'vUV2', 'vObject')))
+    wrong = [k for k, v in _BAKE_NOTHING.items() if k in got and not bool((got[k] == f32(v)).all())]
+    check('everything else reads the context\'s default: zeros (no position, no normal, no ray, no pixel, no eye; '
+          'the clock at 0 seconds), frame 1, the vertex colour white, iResolution (0, 0, 1)', not wrong and not raised
+          and (raised or bool((got['iResolution'] == f3((0.0, 0.0, 1.0))).all()))
+          and set(_BAKE_NOTHING) | {'vUV', 'uv', 'vUv', 'texCoord', 'vUV2', 'vObject', 'iResolution'} == set(VARYINGS),
+          ', '.join(wrong))
+    check('the pixel\'s builtins stand down: derivatives read zero and the ordered dither hands its value on',
+          raised or bool((got['pixel'] == f3((0.0, 0.25, 0.5))).all()), str(None if raised else got['pixel'][0, 0]))
+
+    # ---- the frame's other roads: bands, a worker's copy
+    bands = [frame(ramp, band=b) for b in ((0, 25), (25, 50), (50, 72))]
+    check('rendered in three bands, as the worker pool does, the frame is the whole frame bit for bit',
+          same(np.concatenate(bands, axis=0), ramped))
+    sc_w, st_w = _anime_scene(*unbaked(ramp)[:2])
+    sc_w.materials[1] = pickle.loads(pickle.dumps(sc_w.materials[1]))
+    with redirect_stdout(io.StringIO()):
+        shipped = np.asarray(R.render(sc_w, st_w))
+    check('the material as a worker receives it (pickled: the program recompiles on arrival, and its table with '
+          'it) draws the same frame', sc_w.materials[1].programs['Coded Shader'] is not ramp[1]['Coded Shader']
+          and same(shipped, ramped) and same(sc_w.materials[1].graph[KEY[RAMP]]['lut'], lut))
+
+    # ---- the GPU device: the lamp loop samples the texels the CPU baked; nothing is refused
+    def plan(exported, **kw):
+        """The deferred plan of that material's frame: (the Anime pass's
+        text, the plan's atlases, why it was refused)."""
+        sc, st = _anime_scene(exported[0], exported[1], **kw)
+        with redirect_stdout(io.StringIO()):
+            g, job = _job_for(sc, st)
+            GSH._PLAN_CACHE.clear()
+            passes, why, atlases = GSH.plan_frame(job, g)
+        if passes is None:
+            return None, None, str(why)
+        return next(ps[2] for ps in passes if ps[1] == 'Anime'), atlases, None
+
+    src, atlases, why = plan(unbaked(ramp))
+    texels = None if why else atlases['hal_animeramp'][1]()
+    check('the deferred plan takes the Anime material and uploads the CPU\'s table as its ramp atlas, texel for '
+          'texel', why is None and same(texels[:, :, :3], lut) and bool((texels[:, :, 3] == 1.0).all())
+          and 'hal_animeramp' in src, str(why))
+    on_colour, _atl, why_c = plan(anime({'Diffuse Color': coded(reads_uv)}))
+    check('...and its pass holds none of the shader\'s text (the chain behind the socket is never emitted), where '
+          'the same node into Diffuse Color is inlined in it', why is None and '_cnCoded_Shader' not in src
+          and why_c is None and '_cnCoded_Shader' in on_colour, str(why_c))
+    hlsl = ('float4 PSMain(float2 uv : TEXCOORD0) : SV_Target\n{\n    return float4(uv, 0.0, 1.0);\n}\n')
+    in_hlsl = anime({RAMP: coded(hlsl, language='HLSL')})
+    src_h, atl_h, why_h = plan(in_hlsl)
+    _src, _atl, why_d = plan(anime({'Diffuse Color': coded(hlsl, language='HLSL')}))
+    check('so a ramp written in HLSL bakes and plans as well (the same table, the same atlas), where the pass '
+          'refuses that node BY NAME as a colour and the CPU draws the material', not in_hlsl[2]
+          and why_h is None and same(atl_h['hal_animeramp'][1]()[:, :, :3], lut) and '_cnCoded_Shader' not in src_h
+          and why_d is not None and 'HALCYON_CodeNode HLSL needs translating first' in why_d,
+          f'{in_hlsl[2]} {why_h} / {why_d}')
+    gpu, LT, verdict, said = _device_frame(*_anime_scene(*unbaked(ramp)[:2]))
+    gpu_stock = _device_frame(*_anime_scene(*anime({RAMP: uv})[:2]))[0]
+    d = float(np.abs(gpu[:, :, :3] - ramped[:, :, :3]).max())
+    check('the GPU device draws the coded ramp: its frame is its frame of the stock node bit for bit, within the '
+          'shading twin\'s rounding of the CPU\'s, on three material passes with nothing refused',
+          verdict.get('engaged') is True and LT.get('passes') == 3 and same(gpu, gpu_stock) and d <= _TWIN
+          and not [line for line in said.splitlines() if 'shading on the CPU' in line],
+          f'{verdict.get("engaged")} {LT.get("passes")} max {d}')
+    _src, atl_f, why_f = plan(unbaked(face), **turn)
+    gpu_f, _LT, verdict, _said = _device_frame(*_anime_scene(*unbaked(face)[:2], **turn))
+    d = float(np.abs(gpu_f[:, :, :3] - faced[:, :, :3]).max())
+    check('...and the coded face map: the face atlas is the CPU\'s table in red, and the device\'s frame within '
+          'that rounding of the CPU\'s', why_f is None and same(atl_f['hal_facesdf'][1]()[:, :, 0], flut)
+          and verdict.get('engaged') is True and d <= _TWIN, f'{why_f} max {d}')
+
+    # ---- an edit of the source: the device's atlases are keyed on the texels
+    def followed(make, device_frames=None, **kw):
+        """Each of those materials rendered in turn on ONE device, every
+        cache left warm: the worst difference from the CPU's frame."""
+        R._GBUF_CACHE.clear()
+        GSH._PLAN_CACHE.clear()
+        worst = []
+        with fakedevice.installed():
+            for exported in make:
+                cpu = frame(exported, **kw)
+                sc, st = _anime_scene(exported[0], exported[1], device='GPU', **kw)
+                with redirect_stdout(io.StringIO()):
+                    img = np.asarray(R.render(sc, st))
+                worst.append(float(np.abs(img[:, :, :3] - cpu[:, :, :3]).max()))
+        return worst
+
+    a_rgb, b_rgb = (0.9, 0.4, 0.2), (0.2, 0.4, 0.9)
+    key_of = lambda exported: plan(exported)[1]['hal_animeramp'][0]             # noqa: E731
+    check('two ramps whose texels differ and whose sums agree (red and blue swapped) are two atlas keys (the key '
+          'was a rounded sum over a sample of the table: one key)',
+          key_of(anime({RAMP: coded(flat(a_rgb))})) != key_of(anime({RAMP: coded(flat(b_rgb))}))
+          and key_of(anime({RAMP: coded(flat(a_rgb))})) == key_of(anime({RAMP: rgb(a_rgb)})))
+    worst = followed([anime({RAMP: coded(flat(a_rgb))}), anime({RAMP: coded(flat(b_rgb))}),
+                      anime({RAMP: rgb(a_rgb)}), anime({RAMP: rgb(b_rgb)})])
+    gap = _dmax(frame(anime({RAMP: rgb(a_rgb)})), frame(anime({RAMP: rgb(b_rgb)})))
+    check('the ramp\'s source edited that way and exported again, every cache left warm: the device follows each '
+          'edit, a Coded Shader\'s and an RGB node\'s alike (it drew the ramp before the edit, 0.53 off)',
+          max(worst) <= _TWIN and gap > 0.5, f'{worst} gap {gap}')
+    # two face maps that differ off the old key's sample lattice alone (every seventh column was read)
+    off_lattice = ('in vec2 vUV;\nout vec4 Color;\n\nvoid main() {\n    float c = floor(vUV.x * 255.0 + 0.5);\n'
+                   '    Color = vec4(vec3(vUV.x * 0.5 + 0.4 * step(0.5, mod(c, 7.0))), 1.0);\n}\n')
+    on_lattice = 'in vec2 vUV;\nout vec4 Color;\n\nvoid main() {\n    Color = vec4(vec3(vUV.x * 0.5), 1.0);\n}\n'
+    lut_a, lut_b = table(anime({FACE: coded(on_lattice)}), FACE), table(anime({FACE: coded(off_lattice)}), FACE)
+    worst = followed([anime({FACE: coded(on_lattice)}), anime({FACE: coded(off_lattice)})], **turn)
+    gap = _dmax(frame(anime({FACE: coded(on_lattice)}), **turn), frame(anime({FACE: coded(off_lattice)}), **turn))
+    check('...and the face map\'s atlas the same way: two maps that agree on every texel the old key read and '
+          'differ between them (a map that steps at every texel magnifies the twin\'s rounding of the lookup, so '
+          'the bar here is 1e-3: the map before the edit is 0.3 and more off)',
+          same(lut_a[::5, ::7], lut_b[::5, ::7]) and not same(lut_a, lut_b) and max(worst) <= 1e-3 and gap > 0.3,
+          f'{worst} gap {gap}')
 
 
 def main():

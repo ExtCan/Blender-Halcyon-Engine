@@ -1520,6 +1520,18 @@ def _pool_tag(tag, src, spec):
     return f'{tag}_P{h.hexdigest()}'
 
 
+def _texel_key(arr):
+    """R253 (review): a baked table as a part of its atlas's
+    cached-upload key: its shape and a digest of every texel, so two
+    tables share a key only when they are the same texels. A summary of
+    the values (a sum, a sample) is the same for different tables, and
+    the device hands back the texture it already holds for a key it has
+    seen."""
+    import hashlib
+    a = np.ascontiguousarray(arr, np.float32)
+    return (a.shape, hashlib.blake2b(a.tobytes(), digest_size=8).digest())
+
+
 _PLAN_CACHE = {}
 
 #: R254: how many plans the cache holds, least recently used out first.
@@ -1944,7 +1956,11 @@ def plan_frame(job, gbuf, use_cache=True):
                 g.get('nodes', {})):
             continue
         try:
-            spec = bake_anime_ramp(g, job.textures, job.settings)
+            # R253 (review): over the material's own programs, as the
+            # CPU bakes it (the table's key holds them: one baked without
+            # is not served here, and this call bakes no zeros of its own)
+            spec = bake_anime_ramp(g, job.textures, job.settings,
+                                   getattr(m, 'programs', None))
         except Exception:                                       # noqa: BLE001
             spec = None
         if spec is None:
@@ -1955,9 +1971,14 @@ def plan_frame(job, gbuf, use_cache=True):
                             'h': int(lut.shape[0])}
         ramp_luts.append(lut)
     if ramp_luts:
+        # R253 (review): keyed on the texels themselves (`_texel_key`).
+        # The key was a rounded SUM over a sample of each table, and the
+        # device's cached upload answers a key it has seen with the
+        # texture it holds: a ramp edited to another of the same sum
+        # (its red and blue swapped, in an RGB node or a Coded Shader's
+        # source) re-planned, re-baked, and drew the old ramp
         rkey = ('animeramp', len(ramp_luts),
-                tuple(round(float(l[::5, ::7].sum()), 4)
-                      for l in ramp_luts))
+                tuple(_texel_key(l) for l in ramp_luts))
 
         def build_ramps(_ls=tuple(ramp_luts)):
             stack = np.concatenate(_ls, axis=0)
@@ -1980,7 +2001,8 @@ def plan_frame(job, gbuf, use_cache=True):
                 g.get('nodes', {})):
             continue
         try:
-            fsp = bake_face_sdf(g, job.textures, job.settings)
+            fsp = bake_face_sdf(g, job.textures, job.settings,
+                                getattr(m, 'programs', None))
         except Exception:                                       # noqa: BLE001
             fsp = None
         if fsp is None:
@@ -2004,8 +2026,9 @@ def plan_frame(job, gbuf, use_cache=True):
         face_luts.append(lut_f)
     if face_luts:
         fkey = ('facesdf', len(face_luts),
-                tuple(round(float(l[::5, ::7].sum()), 4)
-                      for l in face_luts),
+                # R253 (review): the texels themselves, as the ramp
+                # atlas above
+                tuple(_texel_key(l) for l in face_luts),
                 tuple(sorted((k, sp['fwd'], sp['up'])
                              for k, sp in anime_faces.items())))
 
