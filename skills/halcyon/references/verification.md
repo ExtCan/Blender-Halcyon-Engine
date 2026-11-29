@@ -61,9 +61,10 @@ name raises in Blender). `check --loose` lists the remaining backticked
 identifiers; they were read by eye and are Blender's own names, Python
 or GLSL.
 
-**The repository's test suite**, once, with the skill folder in place,
-to confirm that a new top-level folder breaks none of the tests that
-walk the source tree (result in the delivery report).
+**From outside the add-on's repository.** The skill folder was copied
+to a directory with no Halcyon tree near it and every script was run
+from there with `HALCYON_REPO` (and `--repo`) naming a clone; with
+neither, each stops with a sentence saying how to point it at one.
 
 ## What was found by running, and is written into the guides
 

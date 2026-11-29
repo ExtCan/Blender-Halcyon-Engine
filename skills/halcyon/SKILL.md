@@ -24,10 +24,23 @@ run things.
 | No Blender, or a quick preview / batch / "what does this setting do" | pure Python + NumPy on the source tree | `references/headless.md` |
 | The user is at Blender's interface and wants guidance | explain with panel names, give the property paths | the feature file below |
 
-Both scripted roads need the add-on's source or an installed copy. If
-neither is present, clone `https://github.com/ExtCan/Blender-Halcyon-Engine`
-(the scripts find a clone through `--repo`, `HALCYON_REPO`, or by sitting
-inside or beside it). New to Halcyon, installing, or choosing CPU or GPU:
+This skill is separate from the add-on and carries no copy of it. Both
+scripted roads need Halcyon itself: the add-on enabled in the user's
+Blender, or its source tree on disk. Find the tree before running a
+script:
+
+1. Ask for, or look for, a clone of `ExtCan/Blender-Halcyon-Engine` or
+   the add-on folder Blender installed (`.../extensions/user_default/halcyon_render`
+   or `.../scripts/addons/halcyon`).
+2. If there is none, clone it:
+   `git clone --branch 1.92 https://github.com/ExtCan/Blender-Halcyon-Engine`
+   (1.92.0 is the version this skill was verified against).
+3. Pass it to every script as `--repo PATH`, or set `HALCYON_REPO=PATH`
+   once. The scripts never look round their own folder; with no path
+   they try the current directory, the folders above it and Blender's
+   install locations, and otherwise stop with a sentence saying so.
+
+New to Halcyon, installing, or choosing CPU or GPU:
 `references/orientation.md`.
 
 ## Reference files: read the one for the job before acting
@@ -55,8 +68,9 @@ inside or beside it). New to Halcyon, installing, or choosing CPU or GPU:
 
 ## Scripts
 
-All are in `scripts/`, need only Python and NumPy unless noted, and find
-the source tree by themselves (`--repo PATH` or `HALCYON_REPO` otherwise).
+All are in this skill's `scripts/` folder and need only Python and NumPy
+unless noted. Each takes `--repo PATH` (or reads `HALCYON_REPO`) for the
+Halcyon source tree, as described above.
 
 | Script | Use |
 | --- | --- |

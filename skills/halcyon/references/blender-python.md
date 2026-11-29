@@ -67,7 +67,8 @@ if not hasattr(bpy.types.Scene, 'halcyon'):
         if hasattr(bpy.types.Scene, 'halcyon'):
             break
 if not hasattr(bpy.types.Scene, 'halcyon'):
-    # not installed: register a source checkout (scripts/hboot.py finds it)
+    # not installed: register a clone of the add-on (HALCYON_REPO names it;
+    # HALCYON_SKILL_SCRIPTS is this skill's scripts folder)
     sys.path.insert(0, os.environ['HALCYON_SKILL_SCRIPTS'])
     import hboot
     hboot.load()

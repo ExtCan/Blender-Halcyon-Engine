@@ -26,10 +26,14 @@ The add-on uses relative imports, so its folder must be imported as a
 package named anything legal. A clone is usually called
 `Blender-Halcyon-Engine`, which is not. Two ways:
 
-- `scripts/hboot.py`: `hboot.load()` finds the tree (argument,
-  `HALCYON_REPO`, folders above the script or the current directory) and
-  registers it as `halcyon` with no symlink. All the skill's scripts use
-  it.
+- `scripts/hboot.py`: `hboot.load(path)` registers the tree as `halcyon`
+  with no symlink. Without a path it uses `HALCYON_REPO`, then the
+  current directory and the folders above it, then the add-on folder
+  Blender installed. All the skill's scripts use it and take `--repo
+  PATH`. This skill is not part of the add-on's repository: point the
+  scripts at a clone (`git clone --branch 1.92
+  https://github.com/ExtCan/Blender-Halcyon-Engine`) or at the installed
+  add-on folder.
 - The repository's own convention, used by its test suite and
   `docs-dev/readme-images/make_images.py`: a directory in which
   `halcyon` is the repository.
@@ -62,9 +66,9 @@ field, which carry the same names as `scene.halcyon.*`.
 ```python
 # recipe: headless-base
 import os, sys, tempfile
-sys.path.insert(0, os.environ.get('HALCYON_SKILL_SCRIPTS', 'scripts'))
+sys.path.insert(0, os.environ.get('HALCYON_SKILL_SCRIPTS', 'scripts'))   # this skill's scripts folder
 import hboot
-hboot.load()                                   # the tree becomes `halcyon`
+hboot.load()                                   # the tree named by HALCYON_REPO becomes `halcyon`
 
 import numpy as np
 import headless_render as HR                   # render_frame, to_bytes, write_png, tile

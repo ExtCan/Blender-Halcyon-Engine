@@ -22,8 +22,8 @@ sun), which is the quick check that the add-on works here.
 
 The add-on is used as installed (extension or legacy add-on) when it is
 enabled or can be enabled; otherwise the source tree is registered
-directly (found as hboot.py finds it: --repo, HALCYON_REPO, the folders
-above this file or the current one).
+directly (found as hboot.py finds it: --repo, HALCYON_REPO, the current
+folder or the ones above it).
 """
 import argparse
 import math
