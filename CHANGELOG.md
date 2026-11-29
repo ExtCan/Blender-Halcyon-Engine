@@ -857,9 +857,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   units are all within one code of the CPU device. No new texel and no
   signature change; an ordinary Area lamp moves by under 0.002 codes, a frame
   without an Area lamp is the same shader text and the same picture bitwise,
-  and CPU-device frames do not move. The simulator learned a driver's asin and
-  acos (`tests/fakedevice.driver_trig`, measured equal to llvmpipe's to
-  2.4e-7): the suite's Size 0 proof had passed with NumPy's exact asin and
+  and this change moves no CPU-device frame. The simulator learned a driver's
+  asin and acos (`tests/fakedevice.driver_trig`, measured equal to llvmpipe's
+  to 2.4e-7): the suite's Size 0 proof had passed with NumPy's exact asin and
   fails by 3.5% to 10% under a driver's on the old contour, and runs under
   both now (`tests/test_r254_area_contour.py`, `tests/test_r254_ray_road.py`
   test_f).
