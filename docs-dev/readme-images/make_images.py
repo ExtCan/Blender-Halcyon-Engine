@@ -101,19 +101,111 @@ def lighting():
 
 # ------------------------------------------------------------ consoles
 CONSOLES = (
-    ('SUPERFX', 'Star Fox\'s plot: one colour per polygon, a checkerboard of the nearest two of 16 entries'),
-    ('NAMCO_S22', 'Ridge Racer\'s board: one light per vertex, point-sampled perspective textures, 24-bit'),
-    ('NAOMI', 'the Dreamcast\'s PowerVR2 on the arcade board: 24-bit, no dither, the 128-entry fog table'),
-    ('PSP', 'a 5:6:5 framebuffer under a 4x4 dither, bilinear mipmaps, linear fog'),
-    ('RENDERWARE_PS2', 'Criterion\'s PS2 pipeline: the 16-bit dithered buffer, field-rendered, linear fog'),
-    ('GTA_PS2', 'the same with the CRTC blending in the previous frame (Trails) and a warm fog'),
-    ('RENDERWARE_GC', 'the GameCube pipeline: the deflicker copy filter, the 4:2:2 XFB, the RGBA6 EFB'),
-    ('RENDERWARE_XBOX', 'the Direct3D 8 pipeline: supersampled, trilinear with anisotropy, DXT1 textures'),
-    ('WII', 'GX\'s light unit per vertex, the deflicker copy, height fog, 1024 shadow maps'),
-    ('PSX', 'older, for comparison: affine texture warp, integer vertex snapping, 15-bit dither'),
-    ('N64', 'older, for comparison: three-point filtering, the RDP\'s dither, the VI\'s scan-out'),
-    ('DREAMCAST', 'older, for comparison: 16-bit with a 2x2 dither, supersampled, the fog table'),
+    ('SUPERFX', 'no textures: a flat colour per polygon, plotted as a checkerboard'),
+    ('NAMCO_S22', 'point-sampled texels; one light per vertex: no orange lamp'),
+    ('NAOMI', 'bilinear mipmaps into the fog table; a clean 24-bit wall'),
+    ('PSP', 'inset: the 4x4 dither of a 5:6:5 buffer on the dark wall'),
+    ('RENDERWARE_PS2', 'inset: the 16-bit buffer\'s dither; field-rendered'),
+    ('GTA_PS2', 'the same, mixed half with the frame before (Trails); warm fog'),
+    ('RENDERWARE_GC', 'softened by the deflicker copy; trilinear floor'),
+    ('RENDERWARE_XBOX', 'inset: supersampled edge; floor sharp far away'),
+    ('WII', 'the only one of the twelve with cast shadows; a 16:9 pixel'),
+    ('PSX', 'older: edges on whole pixels, 15-bit dither, near fog'),
+    ('N64', 'older: three-point filtered 64-pixel textures, VI blur, fog'),
+    ('DREAMCAST', 'older: the Naomi\'s chip at 16 bits, with a 2x2 dither (inset)'),
 )
+
+
+def console_texture(size=128):
+    """Strong colours and fine detail: teal and orange tiles, one-texel
+    white lines, a thin dark diagonal."""
+    yy, xx = np.mgrid[0:size, 0:size]
+    q = size // 4
+    on = ((xx // q + yy // q) % 2) == 0
+    img = np.ones((size, size, 4), np.float32)
+    img[..., :3] = np.where(on[..., None], (0.95, 0.45, 0.10), (0.05, 0.50, 0.55))
+    img[(xx % q == 0) | (yy % q == 0), :3] = (1.0, 1.0, 0.95)
+    img[np.abs((xx % (2 * q)) - (yy % (2 * q))) < 2, :3] = (0.10, 0.05, 0.25)
+    return img
+
+
+def box_part(centre, half, rot_y, mat, obj):
+    """A box of half-extents `half`, leaned `rot_y` radians about Y."""
+    V, N, UV, T, _m, _o = SB.cube(centre=(0, 0, 0), size=2.0)
+    c, s_ = np.cos(rot_y), np.sin(rot_y)
+    Rm = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]], np.float32)
+    V = (V * np.asarray(half, np.float32)) @ Rm.T + np.asarray(centre, np.float32)
+    return (V.astype(np.float32), (N @ Rm.T).astype(np.float32), UV, T, mat, obj)
+
+
+def console_scene(st):
+    """One scene for every machine: a long textured floor running into
+    the fog, a dark wall for a gradient, a white leaning bar for a
+    diagonal edge, the toy (textured body and box, glossy plain head)
+    under a white sun and an orange point lamp."""
+    floor = list(grid_floor(90.0, 45, 0.0, mat=0, obj=0, uv_tiles=18.0))
+    floor[0] = floor[0] + np.array([0, 36.0, 0], np.float32)
+    wall = list(grid_floor(14.0, 14, 0.0, mat=5, obj=5, uv_tiles=1.0))
+    wv = wall[0]
+    wall[0] = np.stack([wv[:, 0] - 8.5, np.full(len(wv), 5.0, np.float32),
+                        wv[:, 1] * (6.0 / 14.0) + 3.0], -1).astype(np.float32)
+    wall[1] = np.tile(np.array([[0, -1.0, 0]], np.float32), (len(wv), 1))
+    parts = [tuple(floor)] + toy_parts()[1:] + [
+        tuple(wall), box_part((-3.4, 3.2, 2.6), (0.16, 0.16, 3.0), 0.5, 6, 6)]
+    mats = toy_materials() + [
+        Material(name='Wall', index=5, diffuse=(0.10, 0.12, 0.34), specular_level=0.0),
+        Material(name='Bar', index=6, diffuse=(0.97, 0.97, 0.94), specular_level=0.0)]
+    mats[3].diffuse, mats[3].specular_level, mats[3].glossiness = (0.92, 0.90, 0.86), 0.9, 40.0
+    mats[2].diffuse = (0.85, 0.10, 0.25)
+    for m in mats:
+        m.model = None                  # no model of its own: the machine's
+    sun = Light(type='SUN', name='Sun', direction=(0.5, 0.45, -0.74),
+                color=(1.0, 0.98, 0.92), energy=2.4, shadow='MAP')
+    lamp = Light(type='POINT', name='Orange', position=(-2.6, -1.6, 3.2),
+                 color=(1.0, 0.35, 0.05), energy=2000.0, shadow='MAP',
+                 decay='INVERSE_SQUARE')
+    names = list(TOY_OBJECTS) + [('Wall', (-8.5, 5, 3)), ('Bar', (-3.4, 3.2, 2.6))]
+    sc = Scene(mesh=finish_mesh(parts), materials=mats, objects=objects(names),
+               lights=[sun, lamp], world=day_world(), settings=st,
+               camera=toy_camera(eye=(3.0, -8.2, 2.7), target=(-0.9, 0.5, 2.5), lens=30.0))
+    sc.images = {'tiles': ImageBuffer(name='tiles', pixels=console_texture())}
+    for i in (0, 1, 4):
+        mats[i].graph = image_graph('tiles')
+    return sc
+
+
+#: the inset is centred on this world point: the foot of the white bar,
+#: where the bar's edge, the dark wall and the floor's texture meet
+INSET_POINT = (-4.45, 3.2, 0.75)
+
+
+CONSOLE_TILE = (416, 312)
+
+
+def console_tile(frame, at):
+    """A machine's frame fitted into a tile on black (nearest when
+    enlarged, Lanczos when reduced), with a marked region of the native
+    frame repeated at an integer scale in the top right corner."""
+    tw, th = CONSOLE_TILE
+    w, h = frame.size
+    k = min(tw / w, th / h)
+    fw, fh = int(round(w * k)), int(round(h * k))
+    tile = Image.new('RGB', (tw, th), (0, 0, 0))
+    ox, oy = (tw - fw) // 2, (th - fh) // 2
+    tile.paste(frame.resize((fw, fh), Image.NEAREST if k >= 1 else Image.LANCZOS), (ox, oy))
+    n = max(w // 10, 24)
+    nh = n * 3 // 4
+    x0 = int(at[0] * w) - n // 2
+    y0 = int(at[1] * h) - nh // 2
+    z = max(int(round(128 / n)), 1)
+    inset = frame.crop((x0, y0, x0 + n, y0 + nh)).resize((n * z, nh * z), Image.NEAREST)
+    d = ImageDraw.Draw(tile)
+    d.rectangle((ox + x0 * k - 1, oy + y0 * k - 1, ox + (x0 + n) * k, oy + (y0 + nh) * k),
+                outline=(255, 255, 255))
+    ix, iy = tw - inset.width - 6, 6
+    tile.paste(inset, (ix, iy))
+    d.rectangle((ix - 1, iy - 1, ix + inset.width, iy + inset.height), outline=(255, 255, 255))
+    return tile, z
 
 
 @sheet_fn
@@ -125,27 +217,26 @@ def consoles():
     for key, desc in CONSOLES:
         st = RenderSettings()
         apply_preset(st, key)
-        low = st.resolution_y <= 300
-        st.resolution_x, st.resolution_y = (240, 180) if low else (480, 360)
-        st.pixel_aspect_x = st.pixel_aspect_y = 1.0
-        st.output_scale = 'NONE'
-        st.aa_samples = min(st.aa_samples, 4)
+        st.output_scale = 'NONE'        # the machine's own pixels, once each
         st.threads = 0
-        sc = textured_toy(st, camera=toy_camera(eye=(3.4, -7.6, 3.9), lens=36.0))
-        for m in sc.materials:
-            m.model = None          # no model of its own: the machine's
+        sc = console_scene(st)
         if st.crtc_blend == 'PREVIOUS_FRAME':
             # the Trails feedback blends each frame with the one before
             # it: render frame 0 first so that frame 1 has a predecessor
             sc.frame = 0
             shot(sc, st)
             sc.frame = 1
-        im = fit(shot(sc, st), 480, 360, nearest=True)
-        tiles.append((im, PRESETS[key]['label'], desc))
+        frame = shot(sc, st)
+        _v, _p, vp, _e = R.camera_matrices(sc.camera, st.resolution_x, st.resolution_y)
+        c = vp @ np.array(INSET_POINT + (1.0,), np.float32)
+        at = (float(c[0] / c[3]) * 0.5 + 0.5, 0.5 - float(c[1] / c[3]) * 0.5)
+        tile, z = console_tile(frame, at)
+        tiles.append((tile, f'{PRESETS[key]["label"]}, {st.resolution_x}x{st.resolution_y}, inset x{z}',
+                      desc))
     path = os.path.join(DOCS, 'halcyon_consoles.png')
-    size = sheet('HALCYON -- consoles and arcade boards: nine Render Presets new in 1.92, three older ones beside them',
-                 'one scene, one camera, one preset per tile, square pixels; machines of 300 lines or fewer are rendered at 240x180 and shown at 2x, the rest at 480x360',
-                 tiles, 3, path)
+    size = sheet('HALCYON -- consoles and arcade boards: nine Render Presets new in 1.92 (first three rows), three older ones (last row)',
+                 'one scene and camera, each preset at its own resolution and pixel shape; the white box is repeated in the corner in the frame\'s own pixels',
+                 tiles, 3, path, tile_wh=CONSOLE_TILE, colors=256)   # 1.1 MB as RGB
     t.done(path, size)
 
 
@@ -258,21 +349,22 @@ def worlds():
     tiles.append((frame(bryce_world('CLEAR_BLUE', sun_rotation=5.6, world_light=True)),
                   'No lamps, World Light on',
                   'the same sky: its sun is now a real light, with its direction, colour and shadow'))
-    tiles.append((frame(bryce_world('GOLDEN_HOUR', world_light=True)),
+    tiles.append((frame(bryce_world('GOLDEN_HOUR', sun_rotation=5.5, world_light=True)),
                   'World Light: Golden Hour',
-                  'the light comes from where the picture shows the sun'))
-    tiles.append((frame(bryce_world('MOONLIT', world_light=True, ambient=(0.09, 0.10, 0.15))),
+                  'a low sun behind the camera\'s shoulder: warm light on the toy, a long shadow'))
+    tiles.append((frame(bryce_world('MOONLIT', sun_rotation=5.75, world_light=True,
+                                     ambient=(0.09, 0.10, 0.15))),
                   'World Light: Moonlit Night',
-                  'the moon lights by its phase'))
+                  'the moon, behind the camera, lights by its phase at a quarter of the sun\'s strength'))
 
-    src = bryce_world('GOLDEN_HOUR')
+    src = bryce_world('GOLDEN_HOUR', sun_rotation=5.5)
     cube = World(mode='CUBEMAP', ambient=(0.20, 0.22, 0.28), cube_source='SINGLE',
-                 cube_layout='HSTRIP', cube_filter='NEAREST', world_light=True)
-    cube.env_image = ImageBuffer(name='skybox', pixels=bake_cube_strip(src, 64),
+                 cube_layout='HSTRIP', cube_filter='BILINEAR', world_light=True)
+    cube.env_image = ImageBuffer(name='skybox', pixels=bake_cube_strip(src, 256),
                                  colorspace='Linear')
     tiles.append((frame(cube),
                   'Cube Map world, World Light on',
-                  'Golden Hour baked to six 64-pixel faces, point-sampled; the light is found in the image'))
+                  'that Golden Hour sky baked to six 256-pixel faces: the light is found in the image'))
     w = World(mode='PAINTED', ambient=(0.3, 0.32, 0.36))
     from halcyon.core import sky as SKY
     SKY.apply_painted_look(w, 'GOUACHE_DAY')

@@ -1441,7 +1441,7 @@ the light limit, can throw light shafts, and renders the same on both
 devices. World types with no sun or moon say so. Off by default: no
 existing scene changes.
 
-![a toy with no lamps under a Bryce sky with World Light off and on, at Golden Hour, under the moon, under a Cube Map world, and a Painted sky lit by a Sun lamp](docs/halcyon_worlds.png)
+![a toy with no lamps under a Bryce sky with World Light off and on, lit by the Golden Hour sun, by the moon, and by a Cube Map world's own image, and a Painted sky lit by a Sun lamp](docs/halcyon_worlds.png)
 
 *No lamps in the first five tiles. The Cube Map's six faces were baked from the Golden Hour sky beside it, and its light is found in the image: the two shadows fall the same way.*
 
@@ -1609,9 +1609,9 @@ panel says "Game conversion: Sony PlayStation / Gouraud, textured", and a
 material to the preset's machine, shader type and light limit in one
 click. 121 render presets.
 
-![one scene through twelve Render Presets: Super FX, Namco System 22, Naomi, PSP, RenderWare on PS2, GTA-era PS2, RenderWare on GameCube and Xbox, Wii, and the older PlayStation, Nintendo 64 and Dreamcast](docs/halcyon_consoles.png)
+![one scene through twelve Render Presets, each at its own resolution with a magnified inset: Super FX, Namco System 22, Naomi, PSP, RenderWare on PS2, GTA-era PS2, RenderWare on GameCube and Xbox, Wii, and the older PlayStation, Nintendo 64 and Dreamcast](docs/halcyon_consoles.png)
 
-*One scene, one camera, one preset per tile, shown with square pixels: the nine new presets and three older ones for comparison.*
+*One scene and camera, each preset at its own resolution and pixel shape: the nine new presets, then three older ones. The white box on each frame is repeated in the corner in the frame's own pixels, where the dither, the filtering and the edge show.*
 
 **Render passes.** Beside Combined the engine writes, on request,
 Blender Internal's own pass set for the compositor's Render Layers node:

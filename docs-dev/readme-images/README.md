@@ -19,7 +19,7 @@ python3 halcyon/docs-dev/readme-images/make_images.py --list
 | name | file | shows |
 | --- | --- | --- |
 | `lighting` | `docs/halcyon_lighting.png` | a sized lamp at Samples 1 and 16, an Area lamp, traced shadows, Volumetric Lights, Caustics |
-| `consoles` | `docs/halcyon_consoles.png` | one scene through the nine console presets of 1.92 and three older ones |
+| `consoles` | `docs/halcyon_consoles.png` | one scene through the nine console presets of 1.92 and three older ones, each at its own resolution with a magnified inset; saved in 256 colours to stay under 700 KB |
 | `passes` | `docs/halcyon_passes.png` | one frame split into twelve passes |
 | `worlds` | `docs/halcyon_worlds.png` | World Light (sun, moon, cube map) and the Cube Map world |
 | `terrain` | `docs/halcyon_terrain.png` | the four landforms of 1.92 with the Water Plane, two older ones |
