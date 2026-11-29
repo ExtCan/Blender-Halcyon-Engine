@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 14,404-check test suite.
+without Blender for its 14,886-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 415 render settings, every one proven to change what it claims · a
-14,404-check suite that runs without Blender · about 128,000 lines
-of Python and NumPy (201,000 with the tests), no compiled dependencies.
+14,886-check suite that runs without Blender · about 154,000 lines
+of Python and NumPy (278,000 with the tests), no compiled dependencies.
 
 ---
 
