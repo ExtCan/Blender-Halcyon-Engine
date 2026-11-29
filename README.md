@@ -114,9 +114,10 @@ That is what CI runs, on Linux, Windows and macOS.
 every GPU twin bitwise accepts a text a driver rejects (a function defined
 twice, the 1.91.0 Modulate 4x crash). `tests/glsl_strict.py` compiles every
 material pass the deferred road plans (every engine model at every rate,
-every Console Emulation Shader type and option, the cel masters), the post
-stages, the sky pass and the rasteriser's fragment road with the Khronos
-front-end as desktop GLSL 4.30:
+every Console Emulation Shader type and option, the cel masters), the mapped
+and traced shadow functions of every lamp kind, the post stages, the sky pass
+and the rasteriser's fragment road with the Khronos front-end as desktop GLSL
+4.30:
 
     HALCYON_GLSLANG=/path/to/glslang python3 -m halcyon.tests.glsl_strict
 
@@ -170,7 +171,10 @@ for everything that loader drops:
   sphere clipping, spot blends in cosine space, the quadratic sliders —
   is applied from the file's own DNA, so a scene lit for Internal is not a
   washed-out or pitch-black surprise. Ray and buffer shadows both convert,
-  bias and softness included; pre-2.70 spot sizes convert their degrees.
+  bias and softness included; pre-2.70 spot sizes convert their degrees. An
+  Area lamp arrives on **Blender Internal power units** (Power times Distance
+  squared, 2.79's form factor), so it keeps its 2.79 brightness beside new
+  Area lamps, whose Power is Blender's watts.
 - **The world comes along**: horizon and zenith as a Halcyon gradient sky,
   ambient into the lighting, mist as fog with its falloff, exposure and
   range, and the file's own colour-management settings mapped onto the
@@ -1309,7 +1313,10 @@ trick behind glow-in-the-dark and light-reactive materials; a Timer,
 Oscillator, Counter, Pulse, Gate, Selector, Color Key, Measure, Step Ramp,
 Wobble, Frame Blend, Blackbody, Compare and On Frame. Light Meter reads the
 lamp list at shading time, so the GPU plan refuses it by name and that
-material shades on the CPU. And nineteen **Vector** nodes — among them
+material shades on the CPU. It reads what each lamp gives a diffuse surface: a
+Negative lamp counts as minus its light, an Only Shadow, Specular Only or
+Ambient Only lamp as nothing, a lamp over the Light Limit not at all, and a
+Light Style's flicker shows in it. And nineteen **Vector** nodes — among them
 **Array**, which lays a decal's UVs out along a line, grid, circle, square,
 polygon or star with per-copy jitter and rotation (made for stamping image
 decals; following seams, creases or sharp edges needs mesh edge flags the
@@ -1458,9 +1465,13 @@ on. All intersected analytically in the background pass, exactly as
 POV-Ray and Bryce provided one — and, unlike theirs, lit by the scene:
 every lamp's falloff, the hemi wrap, the area-lamp form factor, and
 **cast shadows from geometry**, ray-traced or shadow-mapped per lamp,
-with a Scene Lighting dial whose zero restores the self-lit flat look
-bit for bit. The self-luminous parts — lava heat, neon grout — keep
-burning inside shadows.
+with a Scene Lighting dial whose zero restores the self-lit flat look bit for
+bit. The ground is lit by the lamps the Light Limit keeps, never by an Ambient
+Only lamp, and since 1.92 it reads the lamp flags as a mesh lying on it does:
+a Negative lamp darkens it, an Only Shadow lamp takes light away where its
+shadow falls, a Specular Only lamp or one with Diffuse off adds nothing. (A
+plain lamp's Shadow Colour and a hemi's ground colour do not reach it.) The
+self-luminous parts — lava heat, neon grout — keep burning inside shadows.
 
 **Weather** — rain, snow, embers and ash as a screen-space particle
 field composited in front of the finished frame, layered for parallax,
@@ -1620,6 +1631,25 @@ you see is the picture F12 frames -- the frame's own corner is the pattern
 origin, as it is for an F12. A Ctrl+B box in camera view is honoured on
 top of it.
 
+**The rendered viewport follows what you change (1.92).** Hide a lamp, a mesh
+or a collection -- H, the outliner's eye, Local View, the viewport's own
+object-type filter -- and it leaves the rendered viewport; show it and it
+returns (F12 keeps its own rule, Disable in Renders). A Halcyon setting
+written from a script, a preset or one of the panel's own buttons arrives at
+once, as a drag in the panel does. Dragging a light slider re-exports the
+lamps and nothing else, and a scene-level dial such as Shadow Softness exports
+nothing at all. A keyframed lamp's Light Style and Caustics follow the
+timeline while you scrub; an Object Projection from a lamp follows the lamp; a
+gobo or any texture repainted in Blender, or rewritten on disk and reloaded,
+is read again; an F12 on a frame held by Shoot On twos renders again after an
+edit; and an F12 of a scene you did not touch reuses its cached meshes instead
+of reading every one again. A BI Material's Light Group lights the material
+with that collection's lamps only -- in Blender it had never resolved, and
+such a material took every lamp. Two things Blender does not report still wait
+for the next update of anything: pixels a script writes into an image, and a
+custom node's property a script sets. An image sequence does not advance in
+the viewport.
+
 **Generated coordinates are measured in the object's own box.** Every
 pattern node with an unlinked Vector, and Texture Coordinate ▸ Generated,
 reads the mesh's *texture space* as Blender defines it: the object-space
@@ -1686,7 +1716,12 @@ and across devices. That is a doctrine with machinery behind it, not a hope:
 
 - Every stochastic effect (soft shadows, AO, dither jitter) draws from an
   integer hash that is a pure function of (pixel, sample, stream, seed), and
-  angles come from a shared 256-entry table rather than anyone's `sin`.
+  angles come from a shared 256-entry table rather than anyone's `sin`. A soft
+  traced shadow draws two such hashes per pixel and lays its rays out from
+  them as one stratified pattern; inside a road that averages whole frames
+  (the Accumulation Buffer, Lens Passes, the motion-blur slices) the pass
+  index joins its salt, so sixteen passes trace sixteen patterns rather than
+  one pattern sixteen times.
 - Ties are **named rules, not races**. The rasteriser resolves coverage ties
   to the lowest triangle id; the ray tracer resolves equal-distance hits the
   same way — the answer is a function of the candidate set, never of
@@ -1735,12 +1770,61 @@ A-buffer's answer on hard-alpha scenes.
 ### Shadows
 
 Shadow maps are compared in **linear light-space distance**, not NDC z, so the
-bias is a world-space number that means something. Normal-offset biasing —
-stepping off the surface by a texel or so, scaled by how obliquely the light
-hits — removes acne without the detached shadows a large depth bias causes.
-Shadow maps and shadow rays agree to within 0.0015 mean difference on the test
-scene, which is the real evidence that both are right. Point lights get proper
-six-face cube maps, and the same depth images travel to the GPU as atlases.
+bias is a world-space number that means something (in a scene smaller than one
+unit across its radius it scales down with the scene, and the console says
+so). Normal-offset biasing — stepping off the surface by a texel or so, scaled
+by how obliquely the light hits — removes acne without the detached shadows a
+large depth bias causes. Shadow maps and shadow rays agree to within 0.0015
+mean difference on the test scene, which is the real evidence that both are
+right. Point and Area lamps get proper six-face cube maps, and so does a Spot
+whose cone is too wide for one perspective map (wider than 109.6 degrees; a
+Square cone 90.1, a GX Ring 2 cone 82.5), with the faces behind the cone left
+blank. The same depth images travel to the GPU as one atlas, a float per
+texel.
+
+**A lamp's size is a penumbra, and both methods measure it.** A point or spot
+lamp's Radius, a sun's Angle and an area lamp's Size say how large the source
+is. A traced lamp fires its Samples rays at points spread over that source —
+one stratified pattern per pixel, built on two hashes, so four rays land one
+in each of four equal-area rings instead of wherever four dice fall. A mapped
+lamp reads the same thing out of its depth map, at each receiver: a blocker
+search over the footprint the lamp could cast there, a width by similar
+triangles from the casters it found, and a filter exactly that wide. Every tap
+is compared against the receiver's own *plane*, so a wide kernel needs neither
+a grown bias nor a lifted lookup point — the two things that used to shrink a
+mapped shadow as its lamp grew, and erase a wide sun's altogether. The search
+is bounded per receiver by a small min-pyramid of the map, which is also what
+lets a lit floor skip it. On the test wall each mapped edge is the traced
+width within a quarter plus two texels at every distance, and the shadow's
+mass within 5 % up to a Radius of 1 (10 % at Radius 2). `core/softmap.py` is
+the lookup — its docstring is the algorithm, statement by statement — and
+`gpu/softmap.py` emits the same arithmetic in the same order as GLSL, written
+as counted loops over constant tables with one call site each, because a GLSL
+compiler inlines every call and the lookup written out tap by tap took a
+driver a minute to compile.
+
+One Sample is a hard shadow for every lamp on both methods: one tap, or one
+ray at the lamp's centre. Softness is a separate dial — a constant blur of
+mapped shadows, in texels, added in quadrature to the lamp's own penumbra —
+and it too needs more than one Sample.
+
+**What is baked, and when (1.92).** A map keeps one number per texel, so the
+bake is a depth-only fill -- the camera raster's own clipper and coverage,
+bitwise its depth, none of its G-buffer -- behind a per-map reject of the
+triangles that cannot land on it. A map is baked only for a lamp something
+will look up. A Hemi casts no shadow and gets none. A lamp the Light Limit
+dropped, an Ambient Only lamp and (on a frame with no BVH) a Screen Spotlight
+or a lamp at Power 0 whose shadow nothing reads apart from its light hold a
+promise instead, and the first lookup bakes it. Each lamp's cache key holds
+what its own bake reads -- a Sun's direction, a Point or Area lamp's position,
+a Spot's position, direction and cone -- so dragging a Sun, aiming an Area
+lamp, or editing any lamp's colour, energy or size re-bakes nothing. When an
+object moves, the first frame bakes the layer of everything that did not; from
+then on only the moved objects are rasterised and joined to that layer by a
+per-texel minimum, bitwise the full bake. A Midpoint map, more than a third of
+the casters moving, or a change of the scene's bounds take the full bake. The
+cache keeps 512 MB of depth beyond what the frame in hand uses and lets the
+oldest go first.
 
 ### Rays
 
@@ -1787,7 +1871,9 @@ objects, all 114 templates rendering, all 303 skies applying and differing,
 all 121 presets, every setting's proof, and every tooltip's existence).
 Fifteen further modules (`tests/test_r251_*.py`, 1.90) hold the period
 features: each pins its pack's defaults bitwise against the 1.89.0 zip,
-then its laws, its GLSL twins and its refusals by name.
+then its laws, its GLSL twins and its refusals by name. The light audit's
+modules (`tests/test_r254_*.py`, 1.92) hold each package's fixes on both
+roads, and its unedited frames against the tree before it.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -1798,14 +1884,15 @@ suite on a machine with no GPU at all. The driver's plumbing is covered too:
 a fake device (`tests/fakedevice.py`) applies the driver's own rules — every
 uniform in the CreateInfo spec, every sampler bound, ints as ints, clear,
 blend, discard, scissor, a target pool that hands the same object back, no
-draw sampling its own or a freed target — so `render()` and `post.process`
-run the whole GPU road headless (shading, sky, ink, resolve, resident post)
-and are held within 6e-6 of the CPU render (the shading twin's rounding:
-one 8-bit level at 1–3 pixels of 76,800 after the depth), the resident post
-chain bitwise the CPU chain over the same frame. The final word still belongs to
-hardware: **Run Self Test** renders the
-299-row feature matrix on your actual driver and reports any row where the
-two devices disagree.
+draw sampling its own or a freed target, and on request the compute door the
+shadow-map bake's kernel goes through (image formats included) — so `render()`
+and `post.process` run the whole GPU road headless (shading, sky, ink,
+resolve, resident post) and are held within 6e-6 of the CPU render (the
+shading twin's rounding: one 8-bit level at 1–3 pixels of 76,800 after the
+depth), the resident post chain bitwise the CPU chain over the same frame. The
+final word still belongs to hardware: **Run Self Test** renders the 299-row
+feature matrix on your actual driver and reports any row where the two devices
+disagree.
 
 Set `HALCYON_DEBUG=1` to make node evaluation raise instead of falling back
 silently — useful when a material isn't doing what you expect.
@@ -1853,7 +1940,10 @@ iterations.
 **The port is complete: rasterisation, shading and post all run on the GPU**,
 through Blender's own `gpu` module — the layer EEVEE is built on, and the only
 route an add-on has. Set **Device: GPU** in Render Properties and the three
-stage toggles come on together.
+stage toggles come on together. One stage stayed behind until 1.92: the shadow
+maps of a GPU-device frame were baked on the CPU. The device bakes them now
+where that pays, behind a first-use trial, and that bake has not yet run on a
+hardware GPU (see *The shadow-map bake* below).
 
 - **Rasterisation** runs as a compute kernel built to produce the same
   G-buffer the CPU produces — triangle ids, perspective-correct barycentrics,
@@ -1876,12 +1966,13 @@ stage toggles come on together.
 - **Deferred shading** packs the G-buffer into textures and shades one
   full-screen pass per material, every frame constant baked into the shader
   source. Lights, shadow atlases (cube faces included, every Vogel PCF tap
-  reproduced), image textures with the CPU's own filter arithmetic, vertex
-  colours, per-pixel surface parameters, the master shader's whole colour
-  chain, coded GLSL nodes inlined natively, and the ray sweeps — reflections
-  and refractions to any depth, traced by compute kernels against the same
-  SAH tree, with each level's secondary passes scissored to the pixels its
-  rays actually hit.
+  reproduced, and since 1.92 the per-receiver soft lookup of a lamp with a
+  size, the CPU's arithmetic in the CPU's order), image textures with the
+  CPU's own filter arithmetic, vertex colours, per-pixel surface parameters,
+  the master shader's whole colour chain, coded GLSL nodes inlined natively,
+  and the ray sweeps — reflections and refractions to any depth, traced by
+  compute kernels against the same SAH tree, with each level's secondary
+  passes scissored to the pixels its rays actually hit.
 - **Fog** (1.90.0) runs inside the material pass — the four curves, the
   per-vertex rounding, the cel bands, the height layer, and the period
   tables and cues (the GTE's, the Voodoo's, the PowerVR2's, the DS's,
@@ -1930,6 +2021,59 @@ stage toggles come on together.
   two-pass alpha keeps a constant alpha's layer and refuses a per-pixel
   one. The Elite and vector-beam wires are drawn on the CPU over the wire
   road's readback.
+- **Shadow values and the depth pack** (1.92): everything a lamp's shadow
+  reads beside its depth texels -- the light-space rows, the clip planes,
+  Bias, Softness, Density, Shadow Colour and the lamp's size -- rides the
+  `hal_lights` texture, so moving a mapped lamp or dragging one of those dials
+  re-uploads a row of texels and compiles nothing (each was a literal, and one
+  tick recompiled every material pass). Structure still re-plans: a lamp
+  gaining or losing its size, a Samples count, the Map Size. The pack is one
+  float per texel (R32F, RGBA32F where a build cannot create it), keyed by its
+  layout and stamped with an exact digest of every depth texel: the device
+  holds one pack and replaces it when a map changed, where a sum of sampled
+  rows once kept an old atlas on screen. A lamp on the per-receiver soft
+  lookup carries its reach pyramid under its depth cells (26 % more texels for
+  that lamp). That lookup is emitted as counted loops over constant tables,
+  with one call site each for the search, the filter and the texel fetch, and
+  lamps of one structure share one set of functions: a GLSL compiler inlines
+  every call, and written out tap by tap one sized Point lamp was 5,822 texel
+  fetches in a pass and 68 seconds to its first draw on Mesa llvmpipe; it is
+  148 fetches and 0.33 to 0.56 s. The mapped and traced shadow functions
+  compile under the strict GLSL gate; no GPU hardware has drawn the 1.92
+  lookup -- its proof is the simulator twin, 1e-6 to 2e-5 from the CPU frame,
+  and the software driver.
+- **The shadow-map bake** (1.92): with Device: GPU and the GPU Rasteriser on,
+  a frame bakes its Classic maps with a depth-only variant of the raster
+  kernel -- the same pixel walk, one image holding the winner's depth, read
+  back into the map both devices look up. A Midpoint map, a map baked on its
+  first lookup, a worker's band and any face the CPU fill bakes as fast (under
+  512×512 texels, or under 16 texels per clipped triangle) stay on the CPU,
+  silently: that is routing, not a refusal. **This bake has never run on a
+  hardware GPU.** In the simulator its texels are the CPU bake's bit for bit,
+  and under Mesa's software rasteriser in real Blender 22 faces came back with
+  0 texels different; what it gains on a real card is not measured. So it
+  guards itself: the first device bakes of a session are each compared with
+  the CPU bake of the same face, texel for texel and on the clock, and a
+  device whose map differs, or that takes more than half the CPU's time, bakes
+  no more maps that session and says so once (`[Halcyon GPU] shadow maps bake
+  on the CPU this session: ...`). A frame that did bake on the device prints
+  its split (`[Halcyon GPU] shadow bake: N map face(s) on the device; host ...
+  upload ... dispatch ... read ...`): on a real card that line is the first
+  measurement of this stage.
+- **Lamp flags, light linking and the ambient pool** (1.92): Negative, Only
+  Shadow, Diffuse Only, Specular Only and Ambient Only shade in the pass as on
+  the CPU. Light linking is an unrolled ladder against the pixel's object
+  index, one range test per run of neighbouring linked objects, so a row of
+  instances of a linked object is one term however long; more than 64 separate
+  runs refuse by name and shade on the CPU. In a scene with an Ambient Only
+  lamp the ambient pool is a value, not shader text: it rides three texels at
+  the tail of the `hal_lights` row, ahead of the mapped lamps' shadow values,
+  so a Power, colour or Light Style edit of that lamp is a plan-cache hit and
+  one small upload (48 frames of a pulsing ambient lamp: 1 plan, 47 hits).
+  Under Radiosity the gather still bakes the pool, and such an edit re-plans.
+  An unevenly scaled Spot's elliptical cone is the CPU's arithmetic, bitwise
+  in the simulator. Proven in the simulator twin and on the fake device; no
+  driver has run it.
 - **The sky's new modes** (1.90.0): the cylinder sky, the gradient backdrop
   and the Mode 7 floor draw in the sky pass from the CPU's own integer
   tables; a reflective material under a Mode 7 floor still shades on the
@@ -2085,6 +2229,15 @@ by its own label, no screen spot in its scene. A row's agreement shows
 that the devices agree, not that the labelled feature changed the
 picture.
 
+Not run on the release hardware: 1.92's device bake of the shadow maps. Every
+statement about it comes from the simulator and from Mesa llvmpipe, which runs
+the kernel on the CPU (a 2048 cube: 1.03 s for six faces the CPU fill bakes in
+0.39 s, which is the case the first-use trial exists to switch off). The
+rendered viewport on the GPU device was not driven with it either. The same
+holds for 1.92's lamp shaders -- the per-receiver soft shadow of a lamp with a
+size and the Area lamp's contour: llvmpipe compiled and drew them, no hardware
+driver has.
+
 The whole matrix — 299 feature rows — is compared against the CPU picture by
 **Run Self Test** on your own driver. A row that cannot yet run on the GPU is
 *routed*: the frame says why on the console and shades that part on the CPU.
@@ -2098,10 +2251,14 @@ with the reason printed, never half-drawn.
 
 Frame-to-frame, unchanged uploads — shadow atlases, mesh attributes, texture
 pixels, the BVH — are cached behind content fingerprints, so an animation
-re-uploads what moved and nothing else. The console prints a per-stage split
-(raster clip/pack/dispatch/read, shade plan/upload/draw/reflect/composite, and
-inside reflect: trace, secondary draws, sky-along-misses, levels run and
-skipped), so when a frame is slow, the stage that owns the time names itself.
+re-uploads what moved and nothing else. Since 1.92 the mesh fingerprint is an
+exact digest of every array an upload packs. It used to sample about 512
+elements of the normals, UVs, material indices and triangles, and a small
+object switched to smooth, or given another material, in a large scene kept
+its old upload. The console prints a per-stage split (raster
+clip/pack/dispatch/read, shade plan/upload/draw/reflect/composite, and inside
+reflect: trace, secondary draws, sky-along-misses, levels run and skipped), so
+when a frame is slow, the stage that owns the time names itself.
 
 ---
 
@@ -2301,6 +2458,40 @@ is the fastest way to tell me what happened.
   before 1.90 (the eyes diverged); every stereo pair with a non-zero eye
   distance renders differently now.
 
+**Shadow maps and the rendered viewport carry open items too (1.92).**
+
+- **Shadow maps are still slower than traced shadows in three places**: while
+  a lamp is dragged in the rendered viewport on the CPU device, on the worker
+  pool with large cube maps, and on a very heavy mesh with a small map. The
+  numbers are under *Performance*.
+- **The GPU's shadow-map bake has never run on a hardware GPU.** It is proven
+  in the simulator and on Mesa's software rasteriser, compares its first maps
+  of a session with the CPU's, and switches itself off by name if they differ
+  or it is not faster. What it gains on a real card is unmeasured, and on a
+  driver its depths may sit one float step from the CPU's (up to 1.3e-4 world
+  units at the far end of a spot's range).
+- **A frame with a BVH still bakes maps nothing reads.** With ray tracing,
+  ambient occlusion or radiosity on, a lamp at Power 0 and a Screen Spotlight
+  keep their shadow maps; without a BVH they are baked only if something looks
+  them up.
+- **The first frame an object moves costs a full bake** (the layer of
+  everything that did not move); later frames rasterise the moved object
+  alone. A Midpoint map, more than a third of the casters moving, or an object
+  that sets the scene's bounds re-bake whole every frame.
+- **What the viewport still cannot follow.** Blender reports nothing when a
+  script writes pixels into an image or sets a custom node's property (a BI
+  Material's Light Group string, for one): the viewport shows either at the
+  next update of anything. An image sequence does not advance in the viewport.
+  Tiled (UDIM) images are not checked for a rewritten file.
+- **The F12 mesh cache trusts Blender's update reports.** An object is served
+  from the cache only where the main depsgraph is known to report its edits:
+  never under another add-on's render handler, in a scene no window shows,
+  with a driver, with a modifier that reads a texture, a node tree or a file
+  cache, or when it is disabled in viewports. A route of the same kind that
+  was not found would show as one stale object in an F12 at an unchanged
+  frame; a frame step, an undo or a file load clears it. Objects reached only
+  through an instanced collection are read live at every F12.
+
 **Blender's procedural textures differ slightly from Cycles.** Noise, Voronoi,
 Musgrave and Magic are independently implemented from their published
 definitions — the right kind of pattern with the right statistics, not
@@ -2321,25 +2512,27 @@ output links a **Volume** chain (Halcyon Volume, Principled Volume,
 Volume Scatter/Absorption) becomes a container: every camera ray marches
 its bounding box — the era's volume gizmos were boxes and spheres —
 accumulating per-channel Beer-Lambert absorption and single scatter from
-the scene's own lamps, falloffs, gobos, light linking and per-lamp
-shadows included; a shadowed lamp carves **god-rays** through the fog.
-Whatever chain feeds Density is evaluated at every march sample with
-Generated coordinates spanning the box, so a Bozo or Cells chain shapes
-clouds exactly as POV-Ray's media and 3D Studio's Volume Fog did. The
-**Halcyon Volume** node adds the cel half: Edge Threshold/Softness cut
-hard anime cloud edges from soft density, Bands posterizes the scattered
-light into cel steps, Shadow Tint makes a shadowed region take a COLOUR
-rather than darkness. Fixed-count midpoint marching, deterministic per
-pixel; low step counts band, and the banding is the era's own slicing
-artefact. A baked
-fluid-sim DOMAIN feeds its smoke voxels straight into the march
-(trilinear, defensively read — an unbaked cache says so and falls back
-to the node chain), containers split per object, and traced
-reflections pass through containers rather than reflecting a black
-box. **Fog Bands** quantizes the depth fog itself into hard cel steps
-— distance as flat painted planes. The screen-space kinds remain
-alongside: light shafts smeared from bright pixels, the visible beam
-cones, Height Fog.
+the frame's lamps (the ones the Light Limit keeps), falloffs, gobos, light
+linking and per-lamp shadows included: a lamp linked away from the container's
+object does not light its fog, a Negative lamp darkens it, and an Only Shadow,
+Specular Only or Ambient Only lamp does not light it at all; a shadowed lamp
+carves **god-rays** through the fog. Whatever chain feeds Density is evaluated
+at every march sample with Generated coordinates spanning the box, so a Bozo
+or Cells chain shapes clouds exactly as POV-Ray's media and 3D Studio's Volume
+Fog did. The **Halcyon Volume** node adds the cel half: Edge
+Threshold/Softness cut hard anime cloud edges from soft density, Bands
+posterizes the scattered light into cel steps, Shadow Tint makes a shadowed
+region take a COLOUR rather than darkness. Fixed-count midpoint marching,
+deterministic per pixel; low step counts band, and the banding is the era's
+own slicing artefact. A baked fluid-sim DOMAIN feeds its smoke voxels straight
+into the march (trilinear, defensively read — an unbaked cache says so and
+falls back to the node chain), containers split per object, and traced
+reflections pass through containers rather than reflecting a black box. **Fog
+Bands** quantizes the depth fog itself into hard cel steps — distance as flat
+painted planes. The screen-space kinds remain alongside: light shafts smeared
+from bright pixels, the visible beams of Volumetric Lights (a Spot's cone, a
+Point lamp's glow, an Area lamp's slab -- a lamp that draws its beam throws no
+shafts), Height Fog.
 
 **Volume models, container shapes, voxels (1.69).** The Halcyon Volume
 node carries a **Model** menu like the master shader's: Henyey-
@@ -2397,18 +2590,40 @@ runs BI's Stokes contour over an equal-area 16-gon instead of its
 bounding rectangle, normalised by the emitting area (π/4 of the
 rectangle) so a disc and a square of the same size throw the same energy
 and differ only in shape — as the soft shadows and beam cones already
-did. The rectangle shapes are the compiled-C road bitwise; the GPU twin
-bakes the polygon's corners.
+did. The rectangle shapes are the compiled-C road bitwise; the GPU twin bakes
+the polygon's corners. Since 1.92 that twin takes each edge of the contour
+from exact edge vectors, with no asin of a small arc left for a driver to
+round, so a small or distant Area lamp is the CPU device's picture on a real
+driver too: a Size 0 disc 40 units away was drawn with grain, 197 codes off,
+and is within one code (measured on Mesa llvmpipe). What remains is float32
+rounding: 0.1 % of the lamp's peak for a Size 0 lamp 100 units away.
+
+**An Area lamp's Power is Blender's watts (1.92).** A new Area lamp is as
+bright as the same lamp in EEVEE or Cycles: its **Power Units** row (Light
+panel) reads *Blender Power (Watts)* and it has no Distance dial. The other
+item, *Blender Internal (Distance)*, is the law every Area lamp ran before:
+2.79's form factor, normalised at the lamp's Distance dial, so brightness goes
+with Distance squared -- Distance 1.414 (the square root of 2) is exactly
+watts, the factory 25 is 312.5 times as bright -- and the panel prints what
+the lamp gives in watts beside the dial, its object's scale counted. The
+object's scale sizes the lamp, as in Blender, on either units: in watts the
+power stays, and on Blender Internal units the scale also stays the gain it
+was in 2.79. What an older file's Area lamps do is under *Opening a file made
+before 1.92* below.
 
 **Every lamp projects a gobo.** Load an image into a lamp's Projected
 Texture box: a Spot throws it through its cone like a slide projector, a
 Sun/Hemi tiles it along its rays as a cloud shadow, a Point wraps it
 around itself lat-long like a pierced lantern, an Area carries it on its
-face like a printed gel. The lamp's Angle/Radius softens the projection
-exactly as a bigger source would (baked into the image once, so both
-devices read identical texels); extension (Era Default / Repeat / Extend
-/ Clip — Clip is the projector's gate) and interpolation (Bilinear /
-Closest / Cubic) are per-lamp choices, mirrored texel-for-texel in GLSL.
+face like a printed gel. The lamp's source size softens the projection exactly
+as a bigger source would -- a Point or Spot lamp's Radius, a Sun's Angle, an
+Area lamp's Projection Blur (a row beside the slide: Blender draws no Radius
+for an Area lamp) -- baked into the image once, so both devices read identical
+texels. The image's RGB multiplies the light as stored (a mid grey halves it,
+a coloured slide tints it) and its alpha is not read; extension (Era Default /
+Repeat / Extend / Clip — Clip is the projector's gate) and interpolation
+(Bilinear / Closest / Cubic) are per-lamp choices, mirrored texel-for-texel in
+GLSL.
 
 **Eight more lamp dials (1.92)**, each from a named period source and each
 silent until you touch it: Blender Internal's **Square** spot (the cone
@@ -2420,15 +2635,215 @@ two-tone hemisphere of Rost's *OpenGL Shading Language*, 9.1); two more
 falloffs, **Inverse** and **Inverse Square from Nominal Distance** (3ds
 Max's Decay with Start R0, LightWave's Inverse Distance with Range: exactly
 full strength at the Falloff End, brighter inside); 3ds Max's **Near
-Attenuation** Start / End fade-in; Blender Internal's **ClipSta / ClipEnd**
-on the shadow buffer; the projected slide's **Offset / Tiling / Angle**
-(3ds Max's projector-map Coordinates, the 2.4x lamp texture's ofs / size);
-and Quake's twelve **Light Styles** -- the torch flicker, the candles, the
-strobes, the fluorescent tube -- stepped ten characters per second of scene
-time, on the surfaces, the beam, the flare and the fog lobe alike. Every
-dial has a GPU twin (the laws bitwise in the simulator, the frames at the
-deferred bar) and rides the lamp-edit fast path: a value drag re-uploads a
-texel, only a flag re-plans.
+Attenuation** Start / End fade-in; Blender Internal's **ClipSta / ClipEnd** on
+the shadow buffer of a Spot or Point lamp (an Area lamp keeps the automatic
+planes, whatever an earlier life as a Spot left on it); the projected slide's
+**Offset / Tiling / Angle** (3ds Max's projector-map Coordinates, the 2.4x
+lamp texture's ofs / size); and Quake's twelve **Light Styles** -- the torch
+flicker, the candles, the strobes, the fluorescent tube -- stepped ten
+characters per second of scene time (the frame and its subframe over the real
+frame rate, fps / base, so a motion-blurred strobe is averaged over the
+shutter), on the surfaces, the beam, the flare, the fog lobe and an Ambient
+Only lamp's ambient alike. A still shows one step of a style -- at frame 1
+three of the eleven are dark -- and the panel says which: "Animated: the lamp
+is DARK on frame 1". Every dial has a GPU twin (the laws bitwise in the
+simulator, the frames at the deferred bar) and rides the lamp-edit fast path:
+a value drag re-uploads a texel, only a flag re-plans.
+
+**A lamp's size shapes its shadow (1.92).** Radius on a Point or Spot lamp,
+Angle on a Sun, Size (and Size Y) on an Area lamp: raise it and the shadow
+softens -- sharp where the caster meets the floor, wider with the distance
+behind it -- under Shadow Maps, the default, and under Ray Traced alike.
+(Under Shadow Maps it used to shrink the shadow instead, and a wide Sun cast
+none.) Three dials work together. **Size** sets the width, and nothing else
+does. It is Blender's own, in the Light panel; an Area lamp's object scale
+multiplies its Size, and its Size is also the face it lights from (never under
+0.02 a side), while a Point or Spot lamp still lights from its centre.
+**Samples** (Render ▸ Lighting ▸ Shadows, and on each lamp, where 0 follows
+the render) sets the quality. 1 is a hard shadow for every lamp on both
+methods, whatever its size. Traced, it is rays per pixel: four times the rays
+leave grain about a third as strong (0.109 at 4, 0.040 at 16 on the test rig).
+Mapped, the edge is a smooth ramp at any count -- 2 to 4 are one picture, 16
+is the ceiling -- and more Samples steady the core under a very wide lamp and
+around thin casters; they do not widen or narrow anything. **Softness**
+(mapped only; the lamp's own multiplies the render's) is a constant blur in
+shadow-map texels on top of the lamp's penumbra: it widens the edge where it
+stands, and needs Samples above 1. Density lightens the shadow under every
+method.
+
+A lamp's own Shadows menu (Shadow Map, Ray Traced, Planar) decides only while
+the render's Shadow Method is Per Light; None, and Blender's Cast Shadow
+checkbox, switch that lamp's shadow off under any method. The lamp panel greys
+by the method that will run and says so when the render overrides the lamp's
+menu. EEVEE's own shadow options (Jitter, Overblur, Filter, Resolution Limit)
+are not read.
+
+**Where a mapped soft shadow stops (1.92).** One depth map and one mean caster
+depth per receiver are all it has. A lamp several units across stops widening
+at a cap (a tangent of 1/8 at the lamp; a sixteenth of a Sun's map): a Point
+lamp of Radius 2 seven units from a wall draws its far edge 1.05 wide where
+the traced one is 2.06 -- darker and tighter, never broken. A caster much
+thinner than the lamp's footprint can fall between the search taps and step in
+and out along its shadow: clean at Radius 0.25, 22 visible steps in 1401
+samples at Radius 1 and Samples 4, 6 at Samples 16. Two casters at different
+depths over one receiver share one penumbra, somewhere between the two. Every
+edge still carries the map's own texel and the Softness: a 512 map over a
+400-unit ground is past what it resolves (the console says so) -- raise Map
+Size, not the lamp. Giving a size-0 lamp its first sliver of size at Softness
+1 moves its shadow 1.5 to 4 texels towards the caster: the sized lookup
+carries a quarter of the old normal offset. When the picture matters more than
+the time, the same lamp under Ray Traced is the reference: 5.5 s against 0.93
+s for two soft point lamps at 640×480 on the test machine. None of this has
+been drawn by GPU hardware yet; the GPU road is proven through its simulator
+twin, the strict GLSL gate and Mesa's software driver.
+
+**Falloff, and the dials a lamp reads (1.92).** A Point or Spot lamp's Falloff
+picks one of fifteen laws, or Scene Default, which takes the render's Light
+Falloff Default and shapes it with the lamp's own distance dials. The Halcyon
+Light panel draws the dials the law in use reads and no others: Falloff Start
+and End under Custom Range (no other law reads Start), Distance under the
+three Blender Internal laws, the Lin / Quad sliders under Lin/Quad Sliders and
+OpenGL 1.1 (whose coefficients may be typed up to 100), Falloff End under the
+POV-Ray fades and the GX laws, Nominal Distance under the two nominal laws,
+and nothing under None, Inverse and Inverse Square. Sphere is a row of its own
+and clips any law at its distance. A Sun or a hemi never attenuates and shows
+no falloff rows; an Area lamp's distance speaks through its form factor alone.
+Both devices run the same law whether it was chosen on the lamp or arrived
+through Scene Default.
+
+**The Light Limit says which lamps it dropped (1.92).** Render > Lighting >
+Light Limit lights at most N lamps (8 by default, 0 for no limit), as
+fixed-function hardware did. **Brightest** keeps the lamps that deliver the
+most light to the scene -- a Sun's strength against a Point or Spot lamp's
+watts after 4 π and its own falloff and an Area lamp's form factor, averaged
+over the scene's bounds -- so a Sun is not outvoted by nine bulbs, and an
+orbit never changes the set. **Nearest** keeps the lamps closest to the camera
+(a Sun always counts) and follows the camera, as the games did. **First**
+keeps collection order. The World Light always keeps its slot, and the report
+says so when that slot costs a lamp its light. A lamp left out lights nothing
+at all: no surface, fog, beam, shaft or flare. An F12 names the lamps it left
+unlit on the console, in the render's report and under the Light Limit rows of
+the scene it rendered, and each of those lamps says so in red at the top of
+its own panels.
+
+**Volumetric is one dial with two readings (1.92).** A lamp's Volumetric is
+the light it scatters in the air. While Render > Lighting > **Volumetric
+Lights** is on (the sub-panel that was called Spot Cones; off by default) a
+Spot draws its cone, a Point lamp a bounded glow and an Area lamp a soft-edged
+slab, marched against the scene's depth, shaped by the lamp's own cone law and
+Hotspot, and stopped by a mesh when Beam Occlusion is ticked. While it is off
+-- and always for a Sun or a hemi, which have no beam -- the same value is the
+strength of the screen-space **Light Shafts**, smeared from pixels brighter
+than Shaft Threshold; a Sun's converge on its place in the sky, so the sun
+must be ahead of the camera, and the lamp panel says whether it is. A lamp
+never does both at once (a scene kept from an older file excepted: see
+*Opening a file made before 1.92* below). The beam is on the scale the lamp
+lights its surfaces with: Beam Density × Volumetric is the haze's scattering
+coefficient in units of 1 / (4 π) per world unit, so at Blender's lamp
+wattages 1 is a thick stage haze and 4 is smoke (a Point lamp's glow fills the
+whole view and wants less than a Spot's cone). Light Shafts draw in F12, with
+Worker Processes on or off, and in the viewport's refined frame, not in its
+drafts.
+
+**Hotspot and Caustics (1.92).** Hotspot is a Spot's inner angle under the
+default (Blender Internal) cone law -- full strength inside it, a smooth fall
+to the Spot Size, replacing Blend while above zero -- and the radius of
+POV-Ray's law; the OpenGL and GX laws have no inner angle and do not show it.
+Caustics projects the animated pool-light web through a Spot's cone (Caustic
+Scale up to 64 cells across it) or tiles it across the world from a Sun or a
+hemi; the web moves the lamp's light from the cells to the crests and keeps
+its total.
+
+**Blender's own Light panel, as far as Halcyon reads it (1.92).** Under
+Halcyon the Light tab shows one panel titled Light with the native rows the
+engine reads and no others: the type, Colour (Tint while Temperature is on),
+Temperature, Power or Strength, Exposure, Normalize, Radius / Angle / Shape
+and Size, a Spot's Angle and Blend, and Cast Shadow. The lamp object's scale
+counts too: it sizes an Area lamp and shapes a Spot's cone, an ellipse when X
+and Y differ. Three hidden switches are honoured where they have an exact
+equal, and are drawn only while they are in force: Blender's own Square flag
+on a Spot, a Diffuse or Glossy factor of exactly 0, and the lamp object's
+Diffuse or Glossy ray visibility -- each of the last two switches that lobe
+off. Not read: Soft Falloff, Custom Distance, the Transmission and Volume
+Scatter factors (Diffuse and Glossy only where they are 0), EEVEE's shadow
+settings (Jitter, Overblur, Filter, Resolution Limit, Absolute Resolution, the
+buffer clip start, a Sun's cascade count, exponent, fade and max distance),
+Cycles' Spread, the lamp's node tree (a Cycles Emission node's colour and
+strength), and Blender's own Light Linking collections on the object --
+Halcyon's Light Linking is the collection picked in Halcyon Light. A file
+authored for EEVEE or Cycles that leans on one of those renders without it.
+
+**A row the lamp does not read is greyed, and says why (1.92).** In both lamp
+panels a dial that moves no pixel in the state the lamp is in is drawn greyed
+with a line naming the reason. The size row (Radius, Angle, Size) greys when
+nothing reads it -- one Sample, shadows off, Cast Shadow off -- and at one
+Sample the Samples row says that the shadow is hard on either method. A hemi,
+a Screen Spotlight, an Only Shadow lamp and an Ambient Only lamp grey the rows
+they do not read; a Screen Spotlight's one distance is drawn as Depth (Falloff
+End). A lamp the last F12's Light Limit left out, and an Only Shadow lamp that
+casts no shadow, say in red that they do nothing. Rows that stay live by
+design: those of a lamp the limit dropped (its own Power, falloff and place
+decide whether it is kept), and Softness and Bias in the render's own Shadows
+panel, whose tooltips say when they are not read.
+
+**The lamp flags and Light Linking, exactly (1.92).** **Ambient Only** removes
+the lamp and leaves its ambient: no diffuse, no highlight, no shadow, no beam,
+shaft or flare, no slot under the Light Limit. Its Energy is then a flat
+level, not watts -- colour x Energy joins the ambient, 1.0 is white -- so set
+it to a fraction: a Point lamp's hundreds of watts white out the frame, and
+the panel draws the row (Ambient Level) in red and an F12 names the lamp when
+they do. **Negative** takes light away wherever the lamp would add it, the
+Ground Plane, the fog and its own beam included; **Only Shadow** lights
+nothing and draws no beam, shaft or flare; **Specular Only** lights no fog
+(its own beam stays); a lamp over the **Light Limit** shows nowhere. **Light
+Linking** reaches every instance of an object in the linked collection,
+everything instanced by an object in it (the empty of a collection instance, a
+geometry-nodes or particle instancer, the parent of a vertex instance), an
+object's hair and a container's fog; **Only** with a collection that holds no
+rendered object lights nothing. What it does not do: a lamp linked to an
+instancer that sits inside an instanced collection resolves nothing through
+that inner empty alone; and on the GPU a link of more than 64 separate runs of
+objects shades on the CPU, by name.
+
+**Opening a file made before 1.92.** No shadow setting is converted; what
+changes there is the picture. A lamp with a size under Shadow Maps draws a
+whole, soft shadow where it drew a shrunken one. A lamp of size 0 at Softness
+1 or less -- a Point or Spot as Blender 5.2 adds it, under the default
+Softness -- renders bit for bit as before; under a Softness above 1 its shadow
+is blurred where it used to be eaten. A lamp whose own Samples slider was ever
+moved now uses that number, which nothing read before (All Lights Use These
+Settings, in the Shadows panel, clears it). A scaled Area lamp keeps its
+brightness and takes the softer shadow of its true size. And under Per Light a
+lamp set to Ray Traced casts its shadow, where it cast none unless Ray Tracing
+or Ambient Occlusion happened to be on.
+
+*Area lamps keep the light they gave.* A lamp saved before Power Units existed
+is sorted where it arrives -- File > Open, Append, Link, the add-on enabled
+over an open file. In a file that was worked on with Halcyon (a scene renders
+with it, or a Halcyon dial was moved) it is set to Blender Internal units and
+named on the console; in a file with no sign of Halcyon, authored for EEVEE or
+Cycles, it opens in watts, as it was made. A 2.79 import sets Blender Internal
+units. One case to know: a Point lamp of an old file switched to Area
+afterwards is a new lamp, in watts.
+
+*Beams keep their brightness, and beam lamps their Light Shafts.* A file last
+saved by an older Halcyon whose scene draws beams (Volumetric Lights on, a
+Spot, Point or Area lamp's Volumetric above zero) opens with Beam Density
+multiplied by 64 π² (631.65) and each Area lamp's Volumetric divided by 2 ×
+Distance², once, with a line on the console: the beam's unit changed and those
+two dials carry the difference. Such a scene is also marked -- Volumetric
+Lights > Shafts From Beam Lamps, a row it alone shows -- so its beam lamps go
+on throwing the Light Shafts they threw; switch it off for the one-effect
+rule. This holds through File > Open, a lamp rig linked from a library,
+Append, a script's `bpy.data.libraries.load`, and enabling the add-on over an
+open file followed by an undo. A file that never drew a beam, or whose only
+Volumetric lamp is a Sun, is not touched; its first beam uses the new range.
+Four things are not carried over, because the old picture was the defect: a
+Falloff Start left on an Inverse or Inverse Square lamp no longer whites out
+the floor under it; a Hotspot left above zero on a default-law spot now shapes
+its cone; a lamp with Caustics is brighter (1.17 / 1.40 / 2.03 / 1.57 times at
+0.5 / 1 / 2 / 4); and a scene with more lamps than the Light Limit may light
+different lamps -- a Sun, above all, is no longer the first to go.
 
 **Depth of field is layered, not sampled.** Depth slabs, each blurred by its
 circle of confusion — a handful of blurs instead of hundreds of rays, as
@@ -2495,6 +2910,14 @@ cut afterwards): a tiny box on a mirror-heavy frame saves the material
 passes, not the rays. Post over the full-frame canvas costs the full
 frame's post time for any box size.
 
+**Lamp effects under stereo, Pano Parts and a transparent film (1.92).** A
+stereo pair anchors lamp flares and Light Shafts for the left eye only -- a
+side-by-side or cross pair draws one flare between its halves -- while the
+visible beams render per eye. Pano Parts renders the beam in each strip and
+drops flares and shafts. With a transparent film a beam adds colour where
+alpha stays 0 (premultiplied emission, lost by a straight-alpha file), as
+every additive stage does. A Square spot's beam stays round.
+
 ## Performance
 
 Profile first. **Developer Options ▸ Debug ▸ Timing Breakdown** prints a
@@ -2508,16 +2931,41 @@ experiments written down so nobody re-fights them.
 Recent measured wins on real field scenes, every one pixel-identical by
 test: a 25-material, 171-object character file that first rendered in
 **8:48** now renders warm in **0.7 s** — the arc that got there: SAH BVH
-(shadow rays **12×**, reflection rays **6×**, both devices), light and
-material values moved into textures so lamp and slider edits re-upload a
-texel instead of recompiling shaders (and same-structure materials now
-share one compiled shader), a G-buffer cache so an unchanged camera never
-re-rasterises, a per-object mesh-export cache driven by Blender's own
-update reports so an unchanged scene exports in a millisecond, the BVH
-persisted to disk across sessions under a content digest, the frame's
-draw calls batched into one main-thread crossing inside one render pass,
-and shadow rays skipped exactly where a lamp contributes nothing. Losing
-experiments are written down next to the wins so nobody re-fights them.
+(shadow rays **12×**, reflection rays **6×**, both devices), light, shadow and
+material values moved into textures so lamp and slider edits — a mapped lamp
+nudged, its size, Softness, Bias or Density dragged — re-upload a texel
+instead of recompiling shaders (and same-structure materials now share one
+compiled shader), a G-buffer cache so an unchanged camera never re-rasterises,
+a per-object mesh-export cache driven by Blender's own update reports so an
+unchanged scene exports in a millisecond (at F12 too since 1.92, where a newly
+built render depsgraph used to dirty every object), the BVH persisted to disk
+across sessions under a content digest, the frame's draw calls batched into
+one main-thread crossing inside one render pass, and shadow rays skipped
+exactly where a lamp contributes nothing. Losing experiments are written down
+next to the wins so nobody re-fights them.
+
+**Shadow Maps or Ray Traced: which is faster (1.92).** The report was "Shadow
+map is slower than ray traced shadows", and on every frame that baked it was
+right. Measured on a four-core machine shared with other jobs -- 56,322
+triangles, two point lamps on 2048 maps, 640×480 on the CPU device, seconds
+before and after against the traced frame: cold 4.90 and 1.64 against 2.37;
+one lamp nudged 2.45 and 1.05 against 1.45; a small object moved 4.59 and 0.99
+against 2.08 (its first step 2.02 against 2.18); nothing moved 0.55 and 0.62
+against 1.55. Maps still lose in three places. *Dragging a lamp in the
+rendered viewport on the CPU device*: per draft / per refine on a
+65,000-triangle mesh, a 512 cube 0.30 / 0.19 s against 0.07-0.13 / 0.19-0.22
+traced, a 2048 cube 0.39 / 0.71 against 0.11-0.16 / 0.17-0.27 -- a moved lamp
+is a new map whatever is cached. *The worker pool with 2048 cubes*: a cold
+frame 3.48 s against 1.45 traced and 1.64 in-process, because the baked maps
+(154 MB) are copied to every worker. *A very heavy mesh on a small map*: at
+885,000 triangles a nudged point lamp costs 2.82 s against 2.54 traced, though
+a moved object there is four to five times cheaper than traced (2.19 against
+11.09), since the traced road rebuilds its BVH for every vertex edit. So: maps
+where the lamps hold still or the objects move; Ray Traced while you place
+lamps in the viewport on the CPU device. On the GPU device the first draw of a
+lamp with a size was the slow part -- its shader took a driver a minute to
+compile -- and is a fraction of a second since the lookup was rewritten as
+loops (see *GPU support*; measured on a software driver, not on a card).
 
 The knobs that matter, in order:
 
@@ -2533,10 +2981,33 @@ The knobs that matter, in order:
 3. **Resolution.** Also quadratic.
 4. **Ray tracing.** Reflective materials cost rays; depth multiplies them.
    The reflect console split will tell you which part owns the time.
-5. **`shadow_map_size`.** Each map is a full rasterisation pass; a point light
-   needs six. 512 is usually plenty at these resolutions.
+5. **Shadows: `shadow_map_size` and `shadow_samples`.** Each map is a
+   depth-only rasterisation pass; a point or area light needs six. It is paid
+   again whenever that lamp moves, which a traced shadow is not. The cost
+   follows the texels on a light mesh and the triangles on a heavy one: at
+   55,000 triangles a 2048 cube bakes in 0.48 s against 0.08 s at 512, while
+   in the viewport on a 65,000-triangle mesh a 256 cube bakes in the time of a
+   512 one, and at 885,000 triangles a 512 spot map costs 1.07 s. 512 is
+   usually plenty at these resolutions, and a soft lamp does not ask for more:
+   its penumbra is the same on a 512 and a 2048 map, and a size edit re-bakes
+   nothing. Samples is the other cost. Mapped, a lamp with a size filters four
+   taps per Sample between 16 and 64 — Samples 2 to 4 cost the same and 16 is
+   the ceiling (two soft point lamps at 640×480: a warm frame in 0.93 s at 4
+   and 1.22 s at 16, against 0.57 s at size 0, on the test machine). Traced,
+   every Sample is a ray per pixel per lamp (5.5 s for the same frame at 4).
+   Samples 1 is hard, and the cheapest, on both.
 6. **`preview_scale`** controls viewport resolution; the viewport also caches
-   the exported scene and only rebuilds what changed.
+   the exported scene and only rebuilds what changed: a lamp edit re-exports
+   the lamps alone (0.4 ms a tick where a light slider cost 43 to 83 ms on 152
+   objects), a scene-level dial exports nothing, and a draft bakes half- or
+   quarter-size shadow maps where that makes its bake cheaper (the maps hold
+   at least 64 texels per triangle and mapped lamp).
+7. **Volumetric.** A beam costs Beam Samples per pixel inside it, and a shadow
+   ray per sample with Beam Occlusion. Each Light Shaft source marches the
+   pixels its bright areas can reach, Shaft Samples steps each: about half a
+   second per source at 640×480 on a frame that is bright everywhere, tens of
+   milliseconds when little of it is above Shaft Threshold. A lamp that draws
+   a beam throws no shafts and pays for none.
 
 ### Threading, and why processes beat threads
 
@@ -2544,10 +3015,18 @@ Shading runs across a thread pool and is **bit-identical** at any thread
 count — a test asserts it — but NumPy releases the interpreter lock only for
 large array work, so threads mostly contend. **Use Worker Processes** splits
 the frame across separate interpreters instead (possible only because `core/`
-is bpy-free), bit-identical to in-process rendering. For sequences, **Lock
-Palette** builds the adaptive palette once, and turning serpentine off lets
-the error diffusion run a diagonal at a time — bit-identical and two to three
-times faster.
+is bpy-free), bit-identical to in-process rendering. Since 1.92 the parent
+bakes the frame's shadow maps once and hands them to every worker; each worker
+used to bake the whole set for its own band (a cold frame of two 2048 point
+lamps on four processes: 14.81 s, now 3.48 s). The hand-over is a copy per
+worker, so with large cube maps the pool can still lose to rendering
+in-process (that frame: 1.64 s). A set of maps over 1 GB is not handed over
+and the workers bake their own. And an F12 on the pool always renders the
+scene as it stands: until 1.92 the pool could take a new scene for the one it
+had kept and draw an earlier F12's picture. For sequences, **Lock Palette**
+builds the adaptive palette once, and turning serpentine off lets the error
+diffusion run a diagonal at a time — bit-identical and two to three times
+faster.
 
 ---
 
@@ -2579,6 +3058,11 @@ halcyon/
     reyes.py       the REYES micropolygon grid and its snap (1.90.0)
     srbump_tables.py  the PowerVR2 bump angle tables (1.90.0)
     lights.py      attenuation, shadow maps, PCF, ray shadows, gobos
+    softmap.py     the soft shadow of a mapped lamp with a size: the
+                   per-receiver blocker search, the reach pyramid, the
+                   filter (1.92.0)
+    worldlight.py  the World Light: the sky's own sun or moon as a Sun
+                   lamp (1.92.0)
     nodeeval.py    256 node types, the bump desugar, the space ramps
     patterns.py    the integer-hash pattern library, 1D–4D noise
     maxmaps.py     3ds Max's map algorithms on Halcyon's own tables
@@ -2619,6 +3103,8 @@ halcyon/
     craster.py     the compute rasteriser and its NumPy twin
     shade.py       frame planning, deferred passes, the ray sweeps
     material.py    GLSL assembly per material
+    softmap.py     core/softmap.py's lookup as GLSL: the same arithmetic
+                   as counted loops over constant tables (1.92.0)
     emit.py        187 node emitters
     procedural.py  the pattern, media and Max map libraries as GLSL,
                    twin by twin
@@ -2665,10 +3151,23 @@ halcyon/
     test_r251_post_palette.py
     test_r251_post_signal.py  test_r251_post_tape.py
     test_r251_post_codec.py
+                 and 1.92.0's light audit, a module per package (the
+                 World Light's is test_r254_world_light.py):
+    test_r254_map_soft.py  test_r254_map_gpu.py
+    test_r254_soft_search.py  test_r254_ray_road.py
+    test_r254_shader_size.py  test_r254_area_contour.py
+    test_r254_bake_speed.py  test_r254_viewport.py
+    test_r254_falloff.py  test_r254_spot_beam.py
+    test_r254_native.py  test_r254_flags.py
+    test_r254_lights_core.py  test_r254_panels.py
+    test_r254_old_files.py  test_r254_integration.py
+    test_r254_world_light.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)
   append_watch.py    the automatic lamp fix on plain File ▸ Append
+  light_units.py     older files' lamp units: Area power and beams,
+                     sorted where the file arrives (1.92.0)
   compat.py properties.py export.py engine.py preview.py ui.py
   objects.py convert.py templates.py selftest.py
 ```
