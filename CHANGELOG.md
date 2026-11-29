@@ -50,11 +50,15 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   Colour as set -- no reddening is added, the sky adds none to its disc.
   Shadow softness = the disc's angular diameter (2 x Sun Size) through the
   Sun lamp's own Angle, up to `MAX_ANGLE` = 0.06 rad (the default Bryce
-  disc) and no further: measured here, the engine's map shadows blur away
-  to nothing as ANY Sun lamp's Angle passes about 0.1 (884 shadowed pixels
-  at 0.06, 270 at 0.10, none at 0.15 on the demo scene), and a sky that
-  showed a cinema sun and cast no shadow would be the dead control this
-  feature exists to remove. The light fades linearly as the disc crosses the
+  disc) and no further. The cap was set when this was measured: the engine's
+  map shadows then blurred away to nothing as ANY Sun lamp's Angle passed
+  about 0.1 (884 shadowed pixels at 0.06, 270 at 0.10, none at 0.15 on the
+  demo scene), and a sky that showed a cinema sun and cast no shadow would
+  be the dead control this feature exists to remove. The light audit below
+  removed that cause in this release -- a mapped Sun keeps its shadow as its
+  Angle grows (mass at 0.06 / 0.10 / 0.15 / 0.30: 675 / 676 / 680 / 694,
+  traced 634 / 636 / 638 / 650) -- and the cap is kept, at its value, as the
+  World Light's own choice. The light fades linearly as the disc crosses the
   horizon (none below, half with its centre on it) so a sunset dims out
   instead of popping; image and Manual suns are not cut at the horizon (a
   space skybox has no ground). An image sun's energy is pi x World Strength
@@ -108,6 +112,1347 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   (`HALCYON_PT_world_light`), `presets/skies.py` (EXCLUDED),
   `tests/test_r254_world_light.py`, `tests/featurematrix.py` (the row
   "world light (HDRI sun, no lamps)"), `tests/run_all.py`.
+
+### The light audit (R254)
+
+- **What was asked.** "Fix the lights so that changing the size of the lights
+  actually works. The lights don't get softer/harder with size. Also, I think
+  some of the general options just don't work properly." And, separately:
+  "Shadow map is slower than ray traced shadows."
+- **What was done.** Every option a lamp carries was audited before anything
+  was changed: ten clusters, 111 findings, each re-checked by a second
+  engineer. Ten fix packages were then merged, one at a time. Six
+  independent reviewers exercised the merged tree; a second engineer confirmed
+  20 of their findings, and a last round of five packages fixed those. The
+  write-ups, with every table, are in `docs-dev/r254/` (one file a package);
+  the tests are `tests/test_r254_*.py`, registered in `tests/run_all.py`.
+- **How to read this.** Four themes follow -- shadows, speed, the laws,
+  Blender's own options and the flags -- then what the second review found,
+  then two lists for the whole audit: "What changes when you update" and "Not
+  right yet". The numbers are the packages' own, measured on the engineers'
+  machine (four shared cores). **No hardware GPU was available to any of it:**
+  every statement about the GPU device rests on its simulator twin, on the
+  strict GLSL front-end, or on Blender 5.2.2 driving Mesa's software drivers
+  (llvmpipe; lavapipe for one item).
+
+#### Shadows: a lamp's size shapes its shadow
+
+- **A lamp's size shapes its shadow, on both shadow methods.** "Fix the lights
+  so that changing the size of the lights actually works. The lights don't get
+  softer/harder with size." Under Shadow Maps, the render default, a lamp's
+  size (POINT / SPOT Radius, SUN Angle, AREA Size and Size Y) SHRANK its
+  shadow, split the edge into four hard copies and, for a Sun, erased it:
+  shadow mass on the test floor at Radius 0 / 0.1 / 0.5 / 2: 2964 / 2701 /
+  1957 / 1247; a Sun of 0.2 rad: 0 pixels. Under Ray Traced the size did
+  soften, as white noise. Pinned by `tests/test_r254_map_soft.py`, `_map_gpu`,
+  `_soft_search`, `_ray_road` and `_integration`; the write-ups are in
+  `docs-dev/r254/`. Timings are the packages' own, on the engineer's machine.
+- **Shadow Maps: the penumbra is measured at each receiver.** A lamp with a
+  size at Samples above 1 takes `core/softmap.lookup` (GLSL twin:
+  `gpu/softmap.shadow_function`): a blocker search finds the casters the
+  lamp's footprint can see, the width follows by similar triangles, and `F =
+  clamp(4 x Samples, 16, 64)` bilinear taps filter that footprint, each
+  compared against the receiver's own PLANE. The shadow is whole, sharp where
+  the caster meets the floor and wider with the distance and with the lamp:
+  Radius 0.1 / 0.5 / 2 hold a mass of 3052 / 3087 / 3200 and the Sun 1617
+  (traced: 3103 / 3136 / 3874 and 1607); a POINT of Radius 0.25 on a 512 map
+  draws an edge 0.069 / 0.165 / 0.245 / 0.328 world units wide at four
+  distances behind a wall (traced 0.059 / 0.150 / 0.240 / 0.326). The width's
+  cap is an ANGLE at the lamp (`softmap.TAN_CAP`), so a 512 and a 2048 map
+  give one penumbra. Your pictures: every mapped shadow of a lamp WITH a size
+  -- in Blender 5.2.2 the startup scene's Light (Radius 0.1), a Sun (0.526
+  degrees) and an Area lamp; a Point or Spot from the Add menu has Radius 0
+  and keeps its shadow bit for bit.
+- **The search reaches only as far as the casters near the receiver.** Each
+  map such a lamp reads carries a reach pyramid (`softmap.map_pyramid`, built
+  once per baked map) that answers "the nearest depth within r texels" in one
+  texel, so the same Sun (0.2 rad) casts the same shadow on a small ground and
+  on a large one: mass 373.5 / 371.8 / 371.7 on 20 / 80 / 160 units, traced
+  375.6 (bounded by the nearest depth of the WHOLE map, as the lookup was
+  first merged, it held 366.3 on 20 units and 317.7 on 80). A receiver with no
+  caster within reach skips the search by two exact tests: 61 to 98 % of the
+  floor points of the test's scenes, the same float32 with the skips off. A
+  strip Area lamp keeps its thin side sharp: `softmap._filter` takes a finer
+  stride across a footprint's short axis, and a 0.2 x 2.0 lamp along a wall's
+  shadow edge draws it 0.090 / 0.130 / 0.145 wide (traced 0.045 / 0.085 /
+  0.115; 0.145 / 0.250 / 0.270 before the finer stride); round footprints are
+  bit for bit what they were.
+- **Softness blurs the edge; it no longer shrinks the shadow.** The render's
+  Softness times the lamp's own is a constant blur in shadow-map texels, added
+  in quadrature to the penumbra the lamp's size casts. It used to lift the
+  lookup point off its surface by the same factor, past the caster: a POINT of
+  size 0 held a mass of 7.47 / 6.15 / 4.73 / 2.67 / 0.33 at Softness 1 / 4 / 8
+  / 16 / 32. At Samples above 1 a lamp of size 0 under a Softness above 1
+  takes the same filter with no lamp term (`softmap.zero_shape`): 7.47 / 7.84
+  / 7.81 / 8.07 / 8.16, a continuous ramp where five ghost copies stood; a
+  sized lamp holds 7.99 to 8.17. Your pictures: the eleven shipped presets
+  whose Softness is above 1 under Shadow Maps, wherever a lamp has no size
+  (`MAX_2012`: 6.19 -> 7.85, traced 7.90). A lamp of size 0 at Softness 1 or
+  less -- the default -- keeps the constant lookup bit for bit.
+- **Samples: 1 is a hard shadow, on both methods.** One Sample is one tap, or
+  one ray at the lamp's centre, for every lamp (`softmap.lookup_shape`): the
+  size and the Softness draw nothing there, and they no longer shrink the hard
+  shadow either. A sized lamp at Samples 1 draws the size-0 lamp's shadow
+  bitwise (it shrank with the size), and a size-0 POINT that kept 6.20 / 4.78
+  / 2.71 under Softness 4 / 8 / 16 holds 7.53 at each
+  (`core/lights.visibility`). The "hard shadow maps" presets ask for exactly
+  this. Above 1 under Shadow Maps the dial is QUALITY, not width: on the
+  per-receiver lookup Samples 2, 3 and 4 are one picture (16 filter taps), 5
+  to 16 add four taps a Sample up to 64, above 16 nothing changes, and 4
+  against 16 moves a 200x150 floor-and-box frame by at most 0.014 to 0.064 of
+  a pixel value (so `test_r254_ray_road` asks the mapped road for 2e-3 where
+  it asks the traced road for 0.02). Traced, Samples is rays per pixel, as it
+  was.
+- **The lamp's own Samples is read, and its default moved.** The dial was
+  exported and read by nothing. `lights.shadow_sample_count` reads it, and 0
+  -- the new default; it was 4, minimum 1 -- means the render's Samples, the
+  rule Map Size and Bias follow. A lamp never touched in an older file reads 0
+  and renders with the render's count, as it always did; a lamp whose slider
+  was ever moved keeps its stored number and now USES it (a stored 1 is a hard
+  shadow for that lamp). "All Lights Use These Settings" resets Samples and
+  Map Depth too.
+- **Bias in a scene smaller than one unit.** The Bias is a world length, 0.02:
+  modelled at a hundredth of its size the test scene lost every mapped shadow
+  (mass 0.0; traced 888.2). Under a scene radius of one unit both roads run
+  with Bias x radius (`softmap.scene_bias`): 880.6, and the console names the
+  scaled Bias. At a radius of one unit or more the Bias is the dial's own
+  value, bit for bit.
+- **Ray Traced: one stratified pattern, and the dials that did nothing.** A
+  sized lamp's penumbra at the default 4 rays was salt and pepper: each ray
+  drew two independent hashes. A pixel now draws two for all its rays, and ray
+  k of N takes ring k of N equal-area rings and a turn off a low-discrepancy
+  set (`lights.soft_ray_turns`, the same numbers in GLSL): grain against the
+  lamp's true penumbra 0.193 -> 0.109 at 4 rays, 0.102 -> 0.040 at 16. Your
+  pictures: every traced shadow of a sized lamp at Samples 2 or more changes
+  its grain; size 0 and Samples 1 are bitwise. Under Per Light a lamp set to
+  Ray Traced cast NO shadow unless Ray Tracing or Ambient Occlusion was on: no
+  BVH was built for it (`render._per_light_ray_shadows`). Density left a
+  traced shadow black: umbra 0.000 -> 0.600 at Density 0.4. A Sun wider than
+  0.5 rad crowded its rays at the rim: they are uniform in its cap
+  (`lights.sun_soft_law`). The Accumulation Buffer, Lens Passes, motion-blur
+  slices and adaptive refines traced the SAME rays in every pass: a pass index
+  joins the salt (`lights.soft_ray_salt`; the scalar `hal_spass` on the GPU
+  road), and 16 passes carry 0.25 of one frame's grain where they carried
+  0.97. A Seed above 542357 baked an integer literal no GLSL compiler accepts
+  into every pass with a sized traced lamp, occlusion or radiosity: the salt
+  is wrapped to 31 bits (`patterns.wrap_salt`), every picture bit for bit.
+- **Area lamps: the object's scale is the lamp's size.** S on an Area lamp
+  made it brighter and left its shadow alone. `export.export_light` folds the
+  scale into the Size on unit axes (EEVEE's rule): Size 0.25 scaled x4 throws
+  the Size 1.0 lamp's penumbra (0.441 wide; unscaled 0.126). Brightness
+  follows the lamp's Power Units: in Blender's watts the power is kept, as
+  Blender keeps it; on Blender Internal units -- every Area lamp of an older
+  file -- the old gain of scale_x x scale_y is kept, so a scaled lamp of an
+  older file is as bright as it was and only its shadow softens. A side under
+  0.02 lights as 0.02 (`lights.AREA_MIN_SIDE`): a Size 0 lamp lit the floor
+  with noise (mean 26.75, now 0.3416; the 0.25 lamp: 0.3415).
+- **The GPU road: a lamp edit compiles nothing, and the atlas is never
+  stale.** The shadow function printed the lamp's values into its text, so
+  nudging a mapped lamp, or one tick of its size, Softness, Bias or Density,
+  recompiled every material pass: on three materials 6 ticks were 6 plan
+  misses and 18 compiles; they are 0 and 0. The values ride `hal_lights`
+  (texels 12-15 and a tail, `material.light_tail_layout`); what re-plans is
+  structure -- a lamp gaining or losing its size, a Samples count, the Map
+  Size -- and a size edit re-bakes no map (it left
+  `lights._light_shadow_signature`). The pack is ONE float per texel (24 -> 6
+  MB for a 512 point lamp; 26 % more with a pyramid), keyed by its layout and
+  stamped with an exact digest of every depth texel (`shade.map_digest`): the
+  old key summed every 23rd row, and a caster that moved between those rows
+  left the device drawing the shadow where it had been. The plan cache keeps
+  eight plans, least recently used out (`PLAN_CACHE_MAX`).
+- **The GPU road: a sized lamp's pass compiles in a fraction of a second, not
+  a minute.** The highest finding of the second review, and the other half of
+  "Shadow map is slower than ray traced shadows" on a GPU render device. With
+  the per-receiver penumbra above, a Point or Area lamp that has a size made
+  every material pass take tens of seconds and gigabytes to COMPILE. A GLSL
+  compiler inlines every call, and `gpu/softmap.shadow_function` wrote the
+  blocker search and the filter tap by tap, named a cube map's six faces in an
+  `if` ladder inside the texel lookup, and called the search twice and the
+  filter four times: 282 copies of the cube-face lookup per lamp at Samples 4,
+  1,090 at Samples 16. One sized Point lamp put 5,822 texel fetches in a pass
+  where the same lamp at size 0 has 152; eight at Samples 16 put 175,030 in
+  419 KB of text. It is the same arithmetic in the same order now, written
+  once: a tap is a trip of a counted loop over a constant table; a cube face
+  is an index computed from the face; the search, the filter and the texel
+  lookup have one call site each; the loops start at a zero read from the
+  lamp's texels, so a compiler that writes out loops of a known trip count
+  does not; and lamps of one
+  structure (kind, map size, tap count) share one set of functions. One sized
+  Point lamp: 148 fetches after inlining; eight at Samples 16: 358, in 76 KB.
+  **No hardware GPU was available.** Measured in Blender 5.2.2 on Mesa
+  llvmpipe (Device GPU, OpenGL; 160 x 120, three materials, Samples 4, cold
+  driver, back to back): the first draw of a sized Point lamp 68.4 s -> 0.33
+  to 0.56 s, an Area lamp 79.3 s -> 0.20 to 0.28 s, a Spot 4.3 s -> 0.15 s, a
+  Sun 4.0 s -> 0.15 to 0.22 s; the Point lamp at size 0 (0.11 to 0.23 s), the
+  traced one (0.17 to 0.24 s) and warm frames (4 to 8 ms) as before. One pass
+  of six sized Point lamps: 56.7 s and 4.4 GB to compile -> 1.2 s and 1.1 GB;
+  eight at Samples 16: 1.1 s and 1.1 GB (before: 3.5 GB after 24 seconds,
+  still compiling). An independent check ran the same passes on Blender's
+  Vulkan backend over Mesa's software driver (lavapipe): the cold first draw
+  of a sized Area lamp 179 s -> 0.63 s, a sized Point lamp 0.61 s, eight
+  Point lamps at Samples 16 in 3.4 s, frames within one 8-bit code of the CPU
+  device. What a hardware vendor's compiler does with either text is
+  unmeasured: if a card's first F12 with a sized mapped lamp is still slow,
+  the console line `[Halcyon GPU] shade split: ... shader compile` shows it.
+  No picture changes: the simulator twin's frames and the driver's
+  are bitwise the frames the old text drew, and a lamp of size 0 keeps its
+  shadow text byte for byte (`tests/test_r254_shader_size.py`,
+  `docs-dev/r254/shader-size.md`).
+- **Panels and tooltips.** The lamp's shadow rows grey by the method that will
+  RUN (`ui.light_shadow_method`), not by the lamp's own menu; where the menu
+  names a method the render overrides, two rows say so and a button sets the
+  render to Per Light (`halcyon.shadows_per_light`); a traced lamp says "Ray
+  Shadows is off: this light casts nothing", and at one Sample a lamp says
+  that its shadow is hard on either method ("Samples is 1: mapped shadows are
+  hard, neither Softness nor the light's size softens them"; traced: "... size
+  is ignored"). Ray Shadows and Ray Bias are drawn in the Shadows panel and no
+  longer hang on the Ray Tracing switch. The tooltips of Shadow Method,
+  Softness, Samples, Bias and the lamp's own shadow dials say what they do
+  (the lamp's Softness multiplies the render's; it was never texels). Which
+  rows grey, and when, is the lamp panels' item of the second review below.
+- **Cost.** 640x480, two POINT lamps of Radius 0.3 on 512 maps, 55k triangles,
+  CPU device: a warm frame takes 0.93 s at Samples 4 and 1.22 s at 16, the
+  same lamps at size 0 0.57 s, traced with 4 rays 5.51 s. A map pays its
+  pyramid once per bake (16 ms for a 512 cube, 209 ms for a 2048 one). What
+  the per-receiver lookup cannot do is under "Not right yet" below.
+
+#### Speed: shadow maps against traced shadows, and the viewport
+
+- **Speed: shadow maps against traced shadows, and a viewport that follows
+  what was edited.** "Shadow map is slower than ray traced shadows." Per pixel
+  it never was: a mapped lookup is a handful of texel fetches, a traced shadow
+  a BVH walk. The map road lost on every frame that BAKED, and it baked more
+  than anything read, at full size, through the beauty rasteriser. Measured on
+  the engineer's machine (four cores, shared; docs-dev/r254/bake-speed.md has
+  every table): 56,322 triangles, two point lamps on 2048 maps, 640x480, CPU
+  device, before -> after against the traced frame: cold 4.90 -> 1.64 s
+  against 2.37 s; one lamp nudged 2.45 -> 1.05 s against 1.45 s; a small
+  object moved, from its second step on, 4.59 -> 0.99 s against 2.08 s. Real
+  Blender 5.2.2, F12, two point lamps and a sun on 2048 maps:
+  `4.1s -- top stages: shadow maps 3.3s, shade 0.7s` ->
+  `1.5s -- top stages: shadow maps 0.8s, shade 0.7s`; Ray Traced 1.5 s.
+  `tests/test_r254_bake_speed.py` (134 checks) holds the bake items below.
+- **Where the sentence still holds**, measured the same way:
+  - *A lamp dragged in the rendered viewport, CPU device* (real Blender, a
+    65,000-triangle sphere; seconds per draft / per refine): a 512 cube
+    0.39 / 0.17 -> 0.30 / 0.19 against 0.07-0.13 / 0.19-0.22 traced; a 2048
+    cube 1.81 / 0.16 -> 0.39 / 0.71 against 0.11-0.16 / 0.17-0.27; a 2048 spot
+    0.91 / 0.12 -> 0.29 / 0.40 against 0.10-0.18 / 0.19-0.31. A moved lamp is
+    a new map whatever is cached, and on that mesh a cube costs a quarter of a
+    second at any size. Headless, a 160x120 draft per nudge of a 2048 point
+    lamp: 1.88 -> 0.14 s against 0.10 s.
+  - *The worker pool at 2048 cubes*: a cold frame on four processes
+    14.81 -> 3.48 s against 1.45 s traced and 1.64 s in-process. The parent's
+    bake (1.0 s) and 154 MB of maps crossing four pipes (1.1 s) cost more than
+    a traced pool frame: the maps are copied, not shared.
+  - *885,000 triangles on a 512 map*: a spot or sun map bakes no faster than
+    before (one map, serial: 1.04 -> 1.07 s, 0.91 -> 0.93 s; the time is the
+    clipper's and the fill's per-triangle setup) and a nudged lamp costs the
+    traced frame or more (point 2.82 s against 2.54 s, spot 2.12 against
+    2.09). A moved object there is 4 to 5 times cheaper than traced from its
+    second step (2.19 s against 11.09 s): the traced road rebuilds its BVH.
+- **On the GPU device the maps are baked by the device -- and that bake has
+  never run on a hardware GPU.** Under Device: GPU a traced shadow never left
+  the shader, while every mapped lamp's map was baked by the NumPy fill on
+  each lamp or object edit. A GPU-device frame now bakes its CLASSIC maps with
+  a depth-only variant of the compute rasteriser (`HAL_RASTER_DEPTH`:
+  `gpu/craster.DepthBaker`, `dispatch_depth`, `core/render._shadow_baker`),
+  one image read back into the same `ShadowMap`. It guards itself with a
+  first-use trial: the first device bakes of a session are each compared with
+  the CPU bake of the same face, texel for texel and on the clock, and a
+  device whose map differs (more than 1e-4 of the texels beyond 1e-5 in NDC z)
+  or that takes more than half the fill's time over two timed maps bakes
+  nothing more that session and says so once on the console. Proven: the
+  kernel's texels are the fill's bit for bit in the simulator and, under Mesa
+  llvmpipe, in real Blender (22 faces, 0 texels differ) -- where the trial
+  then switched it off, as shipped (`171 ms against 58 ms over 2 maps`). Not
+  measured: what it gains on a GPU. On a driver its z may sit an ulp from the
+  fill's (up to 1.3e-4 world units at the far end of a spot's range), so its
+  maps are cached apart. A MIDPOINT map, a map baked on its first lookup, a
+  worker's band and every face under 512 x 512 texels or under 16 texels per
+  clipped triangle (`device_pays`) stay with the fill; the CPU device and GPU
+  Rasteriser off are untouched.
+- **A map is baked for the lamps something looks up**
+  (`core/lights.map_roles`). Every lamp whose Shadows menu resolved to a map
+  used to be baked, read or not. Now a Hemi (which casts no shadow) gets none,
+  and a lamp no surface is known to read holds a promise that its first lookup
+  bakes, once: a lamp the Light Limit dropped, an Ambient Only lamp and, on a
+  frame without a BVH, a Screen Spotlight and a lamp that adds no light (Power
+  0, black, no lobe left) while nothing reads a shadow apart from the light.
+  Faces rasterised: 12 point lamps under the default Light Limit of 8,
+  72 -> 48; a point lamp beside a Hemi 12 -> 6, beside three lamps that add no
+  light 19 -> 6; the frames identical. A Power 0 lamp under Ray Traced traces
+  no shadow ray.
+- **A lamp's key holds what its own bake reads; a moved object re-rasterises
+  itself** (`_light_shadow_signature`, `_bake_lamps`). A Sun's map depends on
+  its direction, a Point or Area lamp's on its position, only a Spot's on
+  both: dragging a Sun, rotating a Point lamp or aiming an Area lamp re-bakes
+  nothing (1, 6 and 6 faces before), and neither does switching Shadow Maps to
+  Per Light. The geometry and the caster set are digested in full (the caster
+  set was a count and an index sum). When an object moves, the first frame
+  bakes the layer of everything else -- a full bake's cost -- and later frames
+  rasterise the moved objects alone, one `np.minimum` per face, bitwise the
+  full bake. Whole bakes remain for a MIDPOINT map, more than a third of the
+  casters moving and any change of the scene's bounding box.
+- **The bake itself** is depth only (`core/raster.rasterize_depth`: no
+  G-buffer, 29 bytes a texel before; one 2048 cube of 55,000 triangles
+  2.38 -> 0.48 s, a 2048 spot map 1.23 -> 0.26 s, bitwise) behind a per-map
+  reject (`core/raster.frustum_keep`: a cube face keeps 0 to 36% of the test
+  mesh; the cull an earlier release tried and reverted had been measured on
+  maps that enclose the scene). Its threads engage when two or more maps are
+  due and the casters are 50,000 triangles or the texels 2,000,000
+  (`_run_depth_jobs`; it was triangles alone, and a 2048 cube over a small
+  mesh baked its six faces one after another). The cache is bounded by bytes
+  (`SHADOW_CACHE_BYTES`, 512 MB beyond the frame's own maps, oldest first)
+  where it held 64 entries -- 6 GB of 2048 cubes -- and then dropped
+  everything. A worker pool's parent bakes once and hands the maps over
+  (`render.prebake_shadows`, `lights.adopt_shadow_maps`; a set over 1 GB is
+  left to the workers); every worker used to bake the whole set for its own
+  band.
+- **A viewport draft bakes draft-sized maps** (`lights.draft_map_divisor`,
+  `preview.Viewport._render`): half the side at twice the refine's pixel size,
+  a quarter at four times, never under 64, the Softness (in texels) divided
+  with it so the blur keeps its width. Only where the frame's maps hold
+  64 texels per triangle and mapped lamp; below that the bake follows the
+  triangle count and the draft keeps the full size. A 2048 cube on
+  65,000 triangles: the first picture after 0.39 s, was 1.81 s.
+- **The coarse-map note measures from the camera**
+  (`render._shadow_coarseness_note`): it measured from the world origin and
+  told a camera 9 units away that a 512 map spanned ~10 pixels a texel (it
+  spanned 1.5), advising a larger Map Size. Console text only.
+- **Found on the way.** Under Shadow Maps a Spot wider than 109.6 degrees
+  (Square: 90.1, GX Ring 2: 82.5) gets its shadow back: one perspective map
+  stretched that far lost much of it, and the Spot now bakes the Point lamp's
+  cube (`lights.spot_map_fov`, `_plan_map`; at 150 degrees, against the traced
+  frame's 3582 shadow pixels: 1553 missing and 941 spurious -> 137 and 43). A
+  GX Ring 2 Spot's map reaches the end of its lit ring (a 40 degree cone: 107
+  of 369 shadow pixels missing -> 0). An Area lamp no longer obeys ClipSta /
+  ClipEnd values left on it from its time as a Spot (the pair is drawn for
+  Spot and Point lamps only). A BI Material's Light Group lights the material
+  with that collection's lamps only: in Blender it had never resolved
+  (`export._node_props` looked the collection up without `bpy` in scope and
+  the error was swallowed), so every such material took every lamp. A frame
+  that builds no map (Ray Traced with Ray Shadows off) leaves no earlier
+  frame's mapped shadow behind (`lights.drop_shadow_maps`). Nothing else moves
+  in a scene nobody edited: of 1244 arrays dumped from 71 cases on both trees,
+  1241 are identical and three are GPU shadow packs without the maps nothing
+  read.
+- **The rendered viewport follows what was changed.** "Also, I think some of
+  the general options just don't work properly." An option the renderer
+  honours but that reaches the viewport late, or never, looks the same as one
+  that does not work. Real Blender 5.2.2, a 524 x 346 frame, pixels moved of
+  181,304; `tests/test_r254_viewport.py`, 124 checks; no picture of an
+  unedited scene changes.
+  - *Hiding.* H / Alt+H, the eye on a collection, Local View and the
+    viewport's object-type filter now take a lamp or a mesh out of the
+    rendered viewport and bring it back (`engine._visible_sig`,
+    `compat.in_view`; 14 switches: 0 px each before, 97,848 px for the lamp
+    now); an instance follows its instancer. F12 keeps its own rule, Disable
+    in Renders.
+  - *Script and operator writes.* `light.halcyon.shadow_softness = 8`, a
+    preset script, the panel's own "Use Render Shadow Settings" button: the
+    panel changed and the viewport did not. Every property of the four Halcyon
+    groups has an update callback now (`properties._apply_update_tags`), which
+    is what makes Blender tag the owner of a Python write.
+  - *Slider drags.* Every light slider tick ran the full scene export (a 5.x
+    light's own node tree is tagged with each edit and was read as a node-tree
+    edit): 43-83 ms a tick on 152 objects, now the lights-only export at
+    0.39-0.57 ms (`engine._classify_updates`). A scene-level dial (Shadow
+    Softness) exported at 7.6-19.5 ms a tick and now exports nothing.
+  - *The clock and baked lamps.* A keyframed lamp's Light Style and Caustics
+    follow the timeline (`export.export_lights_into` reads the frame; the gain
+    shown was the previous frame's). An Object Projection from a lamp follows
+    the lamp, and a lamp renamed inside a Light Group is found: both take the
+    full export (`export._lamp_bound`).
+  - *F12 reuses cached meshes.* Every F12 read every mesh again (25 of 25
+    live); with nothing edited 23 of the 25 now come from the cache, and after
+    a mesh edit that mesh is read as well (`export._heard_objects`). An object
+    is trusted only where the main depsgraph reports its edits: not under a
+    foreign render handler, in a scene no window shows, with a driver, a
+    texture-reading or node modifier, or under Disable in Viewports.
+  - *Images.* A gobo or texture repainted, or rewritten on disk and reloaded,
+    was served as first read until Blender restarted; a clean file is keyed on
+    its mtime and size and a dirty image is read at every export
+    (`compat.image_pixels`; 0 px -> 9,581 px).
+  - *Shoot On twos.* F12 on a held frame after an edit returned the old cel;
+    an edit retires it (`engine._drop_holds_handler`; 5,702 px).
+  - *GPU uploads.* The mesh key digests every array it packs
+    (`gpu/shade._attr_digests`); a small object's smooth flag or material
+    changed in a large scene was served stale (245 px -> 0) or refused.
+
+#### The laws: Falloff, the Light Limit, Hotspot, beams, shafts, caustics
+
+- **The laws: Falloff, the Light Limit, Hotspot, beams, shafts, caustics,
+  cookies.** "Also, I think some of the general options just don't work
+  properly." Several did not. Every dial a lamp carries beside its shadow was
+  run on the CPU road, on the GPU road through its simulator twin and in real
+  Blender 5.2.2 (the machine has no hardware GPU); what follows was dead,
+  wrong on one road, or silent. `tests/test_r254_falloff.py` (154 checks) and
+  `tests/test_r254_spot_beam.py` (115) hold every item,
+  `tests/test_r254_integration.py` the older-file beams; the changed frames
+  agree between the two roads within 4.8e-5 (the bar is 6e-3). Real-Blender
+  figures and timings are the engineer's machine's, from
+  `docs-dev/r254/falloff.md` and `docs-dev/r254/spot-beam.md`.
+- **Falloff Start no longer whites out an Inverse Square lamp.** A Point or
+  Spot lamp on Inverse, Inverse Square or Scene Default lit a blown-out white
+  disc under itself when a Falloff Start was left on it from its time on
+  Custom Range, the only law that draws the slider: the inverse laws divided
+  by (d - Start). Falloff Start is a Custom Range value and nothing else now
+  (`core/lights.attenuate`, `gpu/material._attenuation_curve`). Inverse Square
+  with Start 3 read 1e12 at d = 1 and 4.0 at d = 3.5; it reads 1.0 and 0.0816
+  now, the Start 0 values bitwise. Real Blender F12, a 1000 W Point lamp:
+  43.1% of the frame white, now 0.0%.
+- **Scene Default is the law it names, on both roads.** The readers of a law's
+  NAME tested the lamp's own unresolved Scene Default;
+  `core/lights.resolved_decay` is the one place it is resolved now. On the GPU
+  a Scene Default lamp under a Custom Range render ramped over Falloff End
+  where the CPU ramps over End - Start, and never went dark at End (max |CPU -
+  GPU| 0.72 of a 6.07 peak, now 5.3e-6). Blender Internal's 0.001 cut-off and
+  the visible beam's stop at Falloff End apply through Scene Default as they
+  do with the law chosen on the lamp. And Custom Range + Sphere with a Start
+  clipped at End - Start on the GPU (1.17 of a 4.20 peak, now 4.5e-6; the
+  Sphere's own distance rides `hal_lights` texel 5.w).
+- **The Light Limit keeps the Sun.** At the factory settings (Light Limit 8,
+  Brightest) a Sun and nine lamps rendered without the Sun and said nothing,
+  and Nearest gave the picture Brightest gave. Brightest compared a Sun's
+  strength with a lamp's raw watts; Nearest needed a centre no caller passed.
+  One selection serves every reader now, `core/lights.frame_lights`. Brightest
+  ranks on what a lamp delivers (`limit_strength`): a Sun's strength; a Point
+  or Spot lamp's Power / (4 pi) through its own falloff and an Area lamp's
+  form factor, averaged over a 3 x 3 x 3 grid on the scene's bounds. A Spot
+  ranks as the point lamp it is inside its cone, and the camera is not read.
+  Nearest measures from the camera, always counts a Sun, and follows the
+  camera as it moves. Ties and survivors keep scene order; First is as it was.
+  The World Light always keeps its slot (`select_lights`), and a lamp left
+  unlit draws no beam, shaft or flare either (`render._medium_lamps`). An F12
+  names the unlit lamps on the console, in its report and under the Light
+  Limit rows of Render > Lighting ("Last render: 2 of 10 lamps not lit"). A
+  Sun of strength 3 and nine 10 W lamps kept 5.1% of the unlimited frame's
+  light, now 98.9%; real Blender, a Sun of 1.5 and nine 60 W lamps,
+  40.3% -> 89.4%. Found on the way: on the GPU a Power edit that swapped the
+  rank of two kept lamps of different kinds left each lamp's values in the
+  other's block (0.38, 90% of the frame peak; now under 2e-6).
+- **Halcyon Light draws the dials the law in use reads.** A lamp on Scene
+  Default shows its own dials for the render's law (it drew none); the three
+  Blender Internal laws draw their Distance; Sphere has a row (it was
+  exported, clipped the lamp on every road and could not be seen or cleared)
+  and a Sphere Distance under the laws that draw no distance; a Sun or a hemi
+  draws no falloff rows (none of them moved a pixel); the Lin / Quad sliders
+  take OpenGL's coefficients up to 100. One table, `ui.FALLOFF_ROWS`, is held
+  against `attenuate` by the test: 38 of 60 law rows differed from what the
+  engine reads, now 0. No pixel moves.
+- **Hotspot works under the default cone law.** The slider was drawn for all
+  nine cone laws and read by POV-Ray's alone. Under Blender Internal it is the
+  inner angle now: full strength inside it, the smoothstep out to the Spot
+  Size, replacing Blend while above zero (`core/lights.spot_blend_band`; a
+  value on `hal_lights` texel 2.w, so a drag is a plan-cache hit). It is drawn
+  under Blender Internal and POV-Ray only, and the Light panel greys Blend
+  while Blend is not read. Real Blender F12, the default spot: Hotspot
+  20 degrees moves 4629 of 76800 pixels (0 before).
+- **The visible beam is on the lamp's own scale.** With Volumetric Lights on,
+  Volumetric 1 on a 1000 W spot drew a solid white wedge (35.5% of the frame
+  white; a 1000 W point lamp, 100%), and the usable band of the 0 to 4 slider
+  was 0.001 to 0.02. The composite multiplied the marched scatter by
+  Power / pi. `core/cones.beam_gain` is Power / (64 pi^3) for a Spot or Point
+  lamp -- the Power / (4 pi) that lights its surfaces, the isotropic phase
+  1 / (4 pi), and Beam Density x Volumetric counted as the haze's scattering
+  coefficient in units of 1 / (4 pi) per world unit -- and
+  Power x Distance^2 / (32 pi^3) for an Area lamp, whose beam now follows its
+  Distance as its surfaces do (in Blender's watts: Power / (16 pi^3)).
+  Volumetric 1 is a thick stage haze and 4 is smoke: the same spot shows
+  0.4% / 2.2% of the frame white at 1 / 4, the point lamp 21.3% / 70.9%. At
+  the same numbers a Spot or Point beam is 64 pi^2 = 631.65 times dimmer than
+  it was.
+- **One lamp, one volumetric effect.** While Render > Lighting > Volumetric
+  Lights is on, a Spot, Point or Area lamp with Volumetric above zero draws
+  its beam and no longer also throws screen-space Light Shafts
+  (`core/render.shaft_sources`); with the switch off, and always for a Sun or
+  a hemi, Volumetric is the shafts' strength as before. On the new scale the
+  two together drew banded streaks under a spot's own pool. Lamps set up for
+  beams no longer pay the shaft stage (four beam spots at 640x480 spent 5.81 s
+  of an 8.5 s frame in post).
+- **"Spot Cones" is "Volumetric Lights"**, with Beam Density (now 0 to
+  100000), Beam Samples, Beam Falloff and Beam Reach; the identifiers are
+  unchanged. While that switch is why a lamp's Volumetric draws no beam, the
+  lamp panel says "No beam: Volumetric Lights is off in Render > Lighting" and
+  offers the switch; a Sun gets a live line for its shafts (behind the camera,
+  far outside the frame, or converging on the sun's place in the sky).
+- **The beam follows its lamp.** Its edge follows the Cone Law, Hotspot and
+  exponent (`cones.beam_angular`; it drew Blend's smoothstep under every law),
+  and a GX Ring 2 beam is marched out to its own zero instead of a cut rim. A
+  Point lamp's glow is sampled by angle about the lamp and is the integral at
+  any Beam Samples: 2 / 12 / 64 samples against 4096 give
+  x1.023 / x1.007 / x1.001 (x0.482 / x1.285 / x0.995 before, drawn as rings).
+  An Area lamp's hidden Custom Range no longer cuts its beam at Distance.
+- **Light Shafts draw in the rendered viewport and survive Worker Processes.**
+  The viewport never passed the sources and the pool returned pixels only.
+  `preview.py` hands them to the post chain on refine frames (a proxy march of
+  at most 48,000 pixels; drafts carry none) and
+  `core/parallel.render_parallel` derives the anchors after the join. The
+  stage is the same sums in the same order, bitwise in F12, and cheaper
+  (`core/post._shaft_march`): one source at 640x480, 1159 -> 453 ms on a frame
+  bright everywhere and 1069 -> 26 ms with one bright edge.
+- **A Hemi's shafts, flare and caustics follow its direction.** The first two
+  chased the lamp object across the frame; Caustics drew nothing on a hemi
+  (12231 of 12288 pixels now).
+- **Caustics keeps the lamp's light.** The web pivoted on 0.35 where its mean
+  is 0.17, so Caustics 1 threw away 29% of the lamp. The baked tile is divided
+  by its mean (`core/render.caustic_mean`): the same web and contrast, and a
+  floor under a caustic Sun keeps x0.9965 of the plain lamp's luminance
+  (x0.7124 before). Existing caustic lamps are 1.17 / 1.40 / 2.03 / 1.57 times
+  brighter at Caustics 0.5 / 1 / 2 / 4. Caustic Scale above 8 zooms a Spot's
+  web (8 to 64 moved no pixel).
+- **Cookies.** An Area lamp's slide can be softened: Projection Blur sits in
+  the lamp panel (the value existed; Blender draws no row for it). On the GPU
+  a cookie spot follows its Spot Size with the plan cache warm (max |CPU -
+  GPU| 0.33, now 5.3e-6), and both roads notice every edit of the image: the
+  caches were keyed on every 7th texel, so a mirrored 64-pixel slide kept the
+  old picture (`core/lights.cookie_fingerprint`, a crc32 of every texel).
+  Documented, not changed: a slide multiplies as stored (an 8-bit grey 128
+  halves the light) and its alpha is not read.
+- **A Screen Spotlight honours Specular Only** and Diffuse off: its ellipse
+  added diffuse light regardless, on both roads (`core/render.light_surface`,
+  `gpu/material._one_light_source`).
+- **A file made before the update keeps its beams and its Light Shafts --
+  through every door.** The beam's unit and the one-effect rule moved in this
+  release, and the load-time sort kept an older file's beams only when the
+  file was opened and its lamps were local. Now:
+  - *The beam lamps keep their Light Shafts.* An older scene that drew beams
+    had the beam and that lamp's shafts from one slider; it lost the shafts
+    (up to 255 codes: 39% of the frame's light on an Area beam, 12% on a spot
+    at Volumetric 1 with the Density trimmed). Such a scene is marked when it
+    is sorted -- Render > Lighting > Volumetric Lights > **Shafts From Beam
+    Lamps**, a row that exists only there -- and renders the old frame: bit
+    for bit for a Spot lamp, and for an Area lamp with Shadows off (with them
+    on, what is left is the sized lamp's new mapped shadow: 4 to 17 codes on
+    the files measured, more for a large bright lamp). Switch it off for the
+    new rule. A Point lamp's beam and shafts are kept the same way, but its
+    glow is drawn by this release's integral in older files too (no rings, a
+    hot core at the lamp: 93 codes on a fifth of the frame of a file lit by
+    one bulb, and nothing else in it moves).
+  - *An Area lamp remembers what its slider held.* Its Volumetric is divided
+    by 2 Distance^2 for the beam, and the lamp notes the value it held: its
+    Light Shafts go on at that value, in every scene that shows it, and follow
+    the slider from there. A lamp you add to such a scene throws its shafts at
+    its own slider's value. The slider still runs to 4 and now stores more, so
+    a lamp at a short Distance (a set modelled small: 3 at Distance 0.5 reads
+    6) keeps its beam whole.
+  - *A linked beam lamp counts.* A shot file whose lamp rig is linked had its
+    beams 631.65 times dimmer. A linked Area lamp's Volumetric is divided at
+    every load, as its Power Units are written at every load, also after its
+    library is re-saved.
+  - *Append of an older Scene* keeps its beams before the next save stamps it
+    -- also when its lamps sit in a collection the scene only instances; an
+    appended older beam lamp joins a kept file's unit, or is named on the
+    console with the factor its beam lost.
+  - *Enabling or updating the add-on over an open older file, then Ctrl+Z:*
+    the kept values come back with every undone state, so the save that
+    follows stores them (it stored Beam Density 1, for good).
+  - *A scene whose only Volumetric is a Sun's* never drew a beam and is no
+    longer rescaled, whatever the other scenes of its file drew (its first
+    beam whited out 70% of the frame).
+  - *`bpy.data.libraries.load(link=True)` of a collection or a scene:* the
+    Area lamps inside it are on Blender Internal units at link time, not only
+    after the file is reopened.
+  - *Two scenes sharing an Area lamp,* one with the switch off: the second
+    keeps the lamp's shafts.
+  - *Where a dial cannot carry the kept value, the console says so.* Beam
+    Density stops at 100000 now, so an older Density above 158.3 keeps only
+    part of its beams: the scene is named with the factor (it was announced as
+    kept). The same for an Area lamp whose quotient passes the Volumetric's
+    range, and for a Beam Density or an Area lamp's Volumetric that is
+    animated: the keys still hold the old unit's values, and the console gives
+    the factor they need (the sort does not rewrite an animation).
+  - *The console lines are per file.* An older file opened while the add-on
+    was disabled is told its own lines when it is enabled.
+- **Neutral.** A file made new renders bitwise what it rendered; the mark is
+  never stored in one, no lamp carries a note, and its panel has no new row.
+  Nothing compensates Falloff Start, Hotspot, Caustics or the Light Limit:
+  those pictures were wrong (`tests/test_r254_old_files.py`, 127 checks;
+  `docs-dev/r254/old-files.md`, which lists every case that is not covered).
+
+#### Blender's own options, Area lamps in watts, Ambient Only, linking, flags
+
+- **Blender's own light options, Area lamps in watts, Ambient Only, light
+  linking, the flags.** "Also, I think some of the general options just don't
+  work properly." They did not; each item below says what it does now and
+  which pictures change. Held by `tests/test_r254_native.py` (225 checks),
+  `test_r254_flags.py` (138) and `test_r254_integration.py` on the CPU
+  road and the GPU road's simulator twin; the Blender figures are real Blender
+  5.2.2 F12 renders from `docs-dev/r254/native.md` and `flags.md`. No hardware
+  GPU has run any of it. What does not move: with Shadows off, a default
+  Point, Spot or Sun lamp and an older file's Area lamps render the frames of
+  the add-on as it was before the audit, bit for bit (real Blender, re-run on
+  the merged tree); what happens to their shadows is in the shadow items.
+- **Exposure, Temperature and Normalize are read.** The three rows under Power
+  changed nothing on any road. `export._native_light_options` folds them with
+  Blender's own meaning: Power x 2^Exposure; Colour x Blender's blackbody
+  colour (the row reads Tint while Temperature is ticked); with Normalize off,
+  Power x the lamp's area (`export.bke_light_area`). Beside Cycles: Exposure
+  +1 x1.999 (x2.000), 2000 K x(2.514, 0.648, 0.026) (x(2.520, 0.647, 0.020)),
+  a Point of Radius 0.1 with Normalize off x0.127 (x0.126). *Your pictures:* a
+  file in which one of those dead dials was moved changes look; every other
+  lamp exports the fields it did.
+- **One Light panel.** The Light tab showed two panels titled Light, Colour
+  and Power a second time in Halcyon Light, Soft Falloff drawn and unread, and
+  nowhere Blender's own Shadow checkbox, which switched a lamp's shadow off
+  while the Shadows menu went on saying Shadow Map.
+  `ui.HALCYON_PT_light_native` draws the native rows the engine reads and no
+  other, Cast Shadow among them; Halcyon Light keeps its own dials. No pixel
+  changes.
+- **A new Area lamp is Blender's lamp: Power in watts.** Add > Light > Area at
+  10 W rendered a white frame: Power was Blender Internal's energy, normalised
+  at the lamp's Distance dial -- Distance^2 / 2 times Blender's watts, 312.5
+  times at the factory Distance 25. Every Area lamp now has **Power Units**
+  (`halcyon.area_power`): *Blender Power (Watts)*, the default and so what a
+  new lamp gets, with no Distance row; or *Blender Internal (Distance)*, the
+  law as it was, with Distance beside Power and a note of what the lamp gives
+  in watts. In watts the form factor is normalised at Distance sqrt(2)
+  (`export.AREA_WATTS_DISTANCE`): Halcyon / Cycles 1.003 at 200 W, and that
+  new lamp goes from 72.9 % of the frame white to 0.0 %. The object's scale
+  keeps the power in watts, as in Blender, and stays a gain of scale_x x
+  scale_y on Blender Internal units (scale (2, 3): x1.000 and x6.000,
+  `test_r254_integration` test_b).
+- **Area lamps of older files keep the light they gave.** A lamp saved before
+  Power Units existed has no value stored and would have opened 312.5 times
+  darker. `light_units.py` sorts such lamps where they arrive -- File > Open,
+  Revert, Recover, the startup file, Append, Link, the add-on enabled over an
+  open file -- by the file they were last saved in: a file that shows Halcyon
+  (a scene renders with it, a Halcyon render setting was moved, or the lamp's
+  own Halcyon dials were) keeps Blender Internal units, stored on the lamp and
+  named on the console; a file with no sign of Halcyon opens in watts, as
+  EEVEE and Cycles authored it. A 2.79 import sets Blender Internal units. A
+  file saved by the add-on as it was before the audit (two Area lamps, one
+  scaled, every Halcyon dial at its default) opens with both lamps stamped.
+  *Your pictures:* the Area lamps of a file never used with Halcyon were white
+  at the factory Distance and are Blender's lamps now, and so are the two of
+  Blender's material-preview scene (312.5 times less; not measured as pixels).
+- **A Spot's object scale shapes its cone.** Scaling a Spot widens, narrows or
+  flattens the cone Blender draws; the render kept the round, unscaled one.
+  `export.spot_scale_fold` folds the wider ratio into the exported angle and
+  Blend (scale (2, 2, 1) on a 45 degree cone: 79.28 degrees), so the cone
+  laws, the shadow buffer, the beam and the projected slide follow; an uneven
+  scale is an elliptical cone (`core/lights.scaled_cos` and its GLSL twin; the
+  squeeze is a texel, so a scale drag is a plan-cache hit). Share of the frame
+  lit, beside Cycles: (2, 2, 1) 17.5 % -> 58.0 % (58.1 %), (2, 1, 1) -> 38.1 %
+  (38.4 %), (1, 1, 2) -> 3.7 % (4.4 %). *Your pictures:* Spots whose object
+  scale is not uniform.
+- **Scene time reads the frame-rate base and the subframe.** Light Styles,
+  caustics and the time nodes ran on frame / fps: at 48 fps with base 2 they
+  ran at half speed, and every shutter step of a motion-blurred frame read a
+  whole frame. `export.scene_time` is (frame + subframe) x fps_base / fps --
+  the old expression, bitwise, where the base is 1 and the subframe 0 -- and
+  the viewport's lights-only export stamps the same clock. A Fast Strobe at 48
+  fps / base 2, frame 3 (0.125 s, a dark step): lit mean 0.3097 -> 0.0000.
+  *Your pictures:* clocked features at a frame-rate base other than 1, and the
+  motion-blurred frames of a scene that has one.
+- **Blender's hidden switches.** Three have an exact equal here and are
+  honoured, each drawn in the Light panel only while it is in force: Blender's
+  own Square flag on a Spot (a 2.79 file opened directly keeps it), a Diffuse
+  or Glossy factor of exactly 0, and the lamp object's Diffuse or Glossy ray
+  visibility, each of which switches that lobe off (hidden from diffuse rays:
+  lit x1.000 -> x0.000, as Cycles). **Not read:** Soft Falloff (no longer
+  drawn), Custom Distance, the Transmission and Volume Scatter factors,
+  Diffuse and Glossy factors other than 0, every EEVEE shadow dial, Cycles'
+  Spread, the lamp's node tree, and Blender's own Light Linking collections on
+  the object (Halcyon's is the collection picked in Halcyon Light).
+- **Two lamps that were dark.** An Area lamp mirrored across one face axis
+  (object scale -1 in X or in Y: half of a mirrored rig) lit nothing; it
+  lights as the unmirrored lamp (max difference 0.0; Cycles x0.9999). The
+  Cornell Box operator's lamp pointed at the ceiling; it keeps its rest
+  rotation and carries 10 W per unit of Size squared, in watts (frame mean
+  0.083 with only the ceiling lit -> 0.097 with walls, blocks and floor lit).
+- **Ambient Only is ambient only.** Ticked on a Sun, the sun stayed -- its
+  light, its highlight, its shadow -- with a flat ambient added on top; the
+  lamp kept its slot under the Light Limit and went on lighting fog.
+  `LI.is_ambient_lamp` is the one predicate every reader of the lamp list now
+  asks: such a lamp is no lamp of the frame, and the ambient it adds is the
+  value it was. An Ambient Only Sun of 0.5 over a 0.7 floor: 0.3500 to 0.4513
+  with a shadow -> 0.3500 flat, and moving the lamp changes no pixel. **Its
+  Energy is a flat level, not watts** -- colour x Energy joins the ambient,
+  1.0 is white -- so an 800 W Point lamp with the box ticked is still 800
+  times white (frame mean 0.9517 before and after). That is kept, so a file
+  that used a fraction keeps its ambient to the bit, and it is now said: the
+  panel draws the Energy again as **Ambient Level**, red above 2.0, and an F12
+  reports the lamp by name (`LI.ambient_report`). *Your pictures:* a scene
+  with an Ambient Only lamp loses that lamp's direct light, shadow, beam,
+  shaft, flare and fog scatter; over the Light Limit its slot goes to a real
+  lamp.
+- **GPU: an ambient lamp's edits are drawn.** On a cached plan a Power or
+  colour edit of an ambient lamp, or a step of its Light Style, drew the old
+  ambient: the pool was a literal in every pass and nothing in the plan
+  signature stood for the lamps that feed it. In a scene with an ambient lamp
+  the pool rides a three-texel tail of the `hal_lights` row, ahead of the
+  mapped lamps' shadow tail (`gpu/material.light_tail_layout`), so the edit is
+  a cache hit and one small upload: max |CPU - GPU| after a Power edit
+  2.10e-01 -> 1.3e-06, 48 frames of a pulsing ambient lamp are 1 plan and 47
+  hits, and an ambient edit beside a mapped lamp's size edit stays on one plan
+  (`test_r254_integration` test_c). A scene without an ambient lamp uploads
+  the bytes and emits the GLSL it did. Under Radiosity the gather still bakes
+  the pool: such an edit is a new plan.
+- **Light Linking reaches instances.** A lamp linked to a collection excluded
+  only the last of several instances of an object in it, nothing when the
+  collection held the instancer empties, not the hair of a linked object, and
+  the wrong object when a library object shared a local one's name.
+  `export._resolve_links` serves F12 and the viewport alike: every instance of
+  a named object answers, and everything instanced by a named object (a
+  collection instance's empty, a geometry-nodes or particle instancer, a
+  vertex-instance parent), with its hair and its fog. Three instances under
+  Exclude, top faces: [0.2896, 0.3764, 0.0] -> [0.0, 0.0, 0.0]. **Only** with
+  a collection that holds no rendered object lit everything and lights nothing
+  now (frame mean 0.2799 -> 0.0000). On the GPU a run of neighbouring linked
+  objects is one range test (`gpu/material.link_ladder`): 300 instances plan
+  where 65 objects refused. A BI Material's Light Group (it resolves in
+  Blender since this round: the speed items) is lit by its group's lamps
+  that survive the Light Limit.
+- **Fog, beams, shafts, flares and shaded halos honour the flags and the Light
+  Limit.** In a volume container a Negative lamp brightened the fog it
+  darkened on the floor, an Only Shadow lamp lit it, and a lamp the Light
+  Limit had dropped still lit it; the lamp's own beam, the shafts, the flare
+  and a shaded halo did the same. They read the frame's lamps with a sign now
+  (`LI.lights_volume`, `core/volume.scatter_lights`). What a lamp adds to the
+  fog: Negative +0.7411 -> -0.7411; Only Shadow, Specular Only and a dropped
+  lamp +0.7411 -> 0. A container follows its object's light link; Specular
+  Only leaves the lamp's own beam alone (it is neither lobe). *Your pictures:*
+  fog, beams, shafts, flares and shaded halos under a Negative, Only Shadow,
+  Specular Only or Ambient Only lamp, or under more lamps than the Light
+  Limit.
+- **The panel says what a flag does; three fixes on the way.** Under Style
+  Rate a line gives the style's gain on the frame the editor stands on
+  ("Animated: the lamp is DARK on frame 1 (step 1 of 16)": at frame 1 three of
+  the eleven styles are dark); Diffuse Only with Specular Only draws "this
+  lamp lights no surface". A Model 3 screen spot the Light Limit had dropped,
+  with Spotlight Fog on, failed the GPU plan ("unknown identifier
+  'hal_spotfog'") and plans now. The Light Meter node read the raw Power of
+  every lamp and reads what a lamp gives a diffuse surface (Negative minus;
+  Only Shadow, Specular Only, Ambient Only and a strobe's dark step nothing).
+  A lamp that shades nothing no longer asks for a BVH.
+
+#### The second review: what the reviewers found on the merged tree
+
+- **What it was.** With the ten packages merged, six reviewers used the
+  tree as a user would and a second engineer tried to refute each finding; 20
+  stood. The highest, the size of a sized lamp's shader on the GPU device, is
+  among the shadow items above, and the doors an older file comes in through
+  are in the laws items ("A file made before the update keeps its beams").
+  The rest are here.
+- **A small or distant Area lamp on the GPU device.** An Area lamp turned down
+  to a small Size -- or any small lamp far from what it lights -- was drawn
+  with grain on the GPU device: a Size 0 disc 8 codes off the CPU device's
+  frame at 6 units, 51 at 20, 197 at 40, measured through the add-on on real
+  OpenGL (Mesa llvmpipe). `gpu/material._area_function` took each arc of the
+  lamp's outline as `2 * asin` of half the distance between two normalised
+  float32 corner vectors. Far from a small face those vectors agree in all but
+  their last digits, and a GLSL driver computes asin as pi/2 minus a
+  polynomial good to an absolute 4e-4, which is no precision at all for an arc
+  of 1e-4. The 0.02 minimum side of this round bounds the face, not that
+  error. Each edge is now taken from the exact edge vector between two corner
+  offsets: the cross product for the edge plane and the arc's sine, the dot
+  product for its cosine, the arc from asin's own series while the sine is
+  under 0.4 and from acos past it. Against the CPU device's frame, over disc,
+  square, rectangle and ellipse at Size 0 to 1 from 1 to 40 units, lit, at
+  grazing angles and with the lamp across the receiver's horizon: worst 0.045%
+  of the lamp's peak (was 28%, and 147% with a driver's asin). On real OpenGL
+  the Size 0 disc, a Size 0 square and discs of 0.1 and 0.25 at 6, 20 and 40
+  units are all within one code of the CPU device. No new texel and no
+  signature change; an ordinary Area lamp moves by under 0.002 codes, a frame
+  without an Area lamp is the same shader text and the same picture bitwise,
+  and CPU-device frames do not move. The simulator learned a driver's asin and
+  acos (`tests/fakedevice.driver_trig`, measured equal to llvmpipe's to
+  2.4e-7): the suite's Size 0 proof had passed with NumPy's exact asin and
+  fails by 3.5% to 10% under a driver's on the old contour, and runs under
+  both now (`tests/test_r254_area_contour.py`, `tests/test_r254_ray_road.py`
+  test_f).
+- **The Ground Plane reads a lamp's flags.** It was the last reader of the
+  lamp list that ignored them: a Negative lamp brightened the infinite Ground
+  Plane it should darken, an Only Shadow lamp lit it and its shadow never fell
+  on it, and a Specular Only lamp, or one with Diffuse off, lit it like a
+  plain lamp -- while a mesh lying on the same ground did the right thing
+  beside it. `core/render._make_ground_light` added every lamp with a plus
+  sign. It applies the mesh loop's diffuse rule now: nothing from a lamp
+  without a diffuse lobe, a Negative lamp subtracts, an Only Shadow lamp takes
+  away what it would have given where its shadow falls (its Shadow Colour let
+  through). In Blender, a grey ground at 0.379 under a Sun: a Negative Spot
+  moved it by +0.376 and now moves it by -0.361, the mesh's own -0.361. A
+  floor whose only lamp gives it no diffuse light goes dark like a mesh
+  instead of falling back to the self-lit look. The same on the GPU device
+  (the ground is drawn on the CPU there, by name) and in the rendered
+  viewport. *Your pictures:* a Ground Plane under a Negative, Only Shadow,
+  Specular Only or Diffuse-off lamp; every other frame is bitwise
+  (`tests/test_r254_lights_core.py`).
+- **The Light Limit: its cost, its report, its note.** With more lamps than
+  the limit (the factory 8), every reader of the lamp list scanned every
+  vertex to rank the lamps, four times per CPU frame and three per GPU plan,
+  plan-cache hits included: 84 ms a frame and 70 ms a plan on a 491,000-vertex
+  floor, against 0.2 ms before the limit learned to measure the scene. The
+  bounds are measured once per vertex array and remembered on the mesh (2.6 ms
+  a frame, no measurement per plan); the camera is still read fresh and
+  Nearest reads the camera alone. The lamps chosen are the same objects in the
+  same order (3000 random selections against the old code). The report names
+  the lamp the World Light displaces: eight lamps at the limit of 8 plus a
+  World Light left one lamp unlit and nothing said so, because the F12 took
+  its report before the World Light had joined the lamp list. It joins right
+  after the export, and the console, the render's warning and Render >
+  Lighting say "1 of 8 lamps are not lit (Bulb0); the World Light holds one of
+  the 8 slots". And the Lighting panel's note "Last render: N of M lamps not
+  lit" belongs to the scene that was rendered: it showed in every scene and
+  every file of the session whose limit and mode matched, and is stamped with
+  the rendered scene and drawn there only.
+- **Worker Processes: an F12 renders the scene in front of it.** With Use
+  Worker Processes on (it is off by default) an F12 could render an EARLIER
+  F12's scene: `engine.py` keyed the pool's kept scene on the address of the
+  depsgraph wrapper Blender hands each render, and Blender reuses that
+  address. In the independent check 37 of 40 pooled F12s with an in-process
+  F12 between them drew the previous pooled picture. An F12 passes no key now
+  (`tests/test_r254_integration.py` test_d). The finding that led there: under
+  a repeated key the World Light's Light Shafts were missing from the pooled
+  frame (0.5961 over 13,216 of 76,800 pixels), because the pool's parent saw
+  that lamp only on a frame whose maps it baked. The parent syncs its lamp
+  list before it derives the shaft anchors (`core/parallel.render_parallel`):
+  0 pixels.
+- **The lamp panels grey what the lamp does not read.** A dial that moves no
+  pixel in the state the lamp is in, drawn live, with no word why, reads as an
+  option that does not work. A census of the two lamp panels in Blender 5.2.2
+  -- every row of Light and Halcyon Light, for five lamp kinds in 224 states,
+  each row's value changed alone and F12 pressed -- found 846 of 10,684 rows
+  drawn active that changed nothing, and one distance that was read with no
+  row to set it. 177 remain: 162 on a lamp that is out altogether, under a red
+  line that says so, and 15 on a Specular Only lamp that the census scene
+  cannot show and that are read. No greyed row moves a pixel.
+  - *The size dial says when it is not read.* Radius, a Sun's Angle and an
+    Area lamp's Size are read by four things: the soft shadow at more than one
+    Sample, mapped or traced; the blur of a projected image; the Power of a
+    lamp with Normalize off; an Area lamp's lit field. With none in force the
+    row greys and the line under it names the reason ("Samples is 1, shadows
+    are hard: Radius is not read", "Cast Shadow is off: ...", "Ray Shadows is
+    off for the render: ..."). Two shipped presets (trueSpace 2, Wavefront
+    Advanced Visualizer) set Shadow Maps with one Sample and landed every
+    sized lamp there in one click.
+  - *One Sample is a hard edge on both methods, and both say so.* The note
+    under Samples existed for a traced lamp only. Under Shadow Maps it reads
+    "Samples is 1: mapped shadows are hard, neither Softness nor the light's
+    size softens them", and Softness greys beside it; on an Area lamp the
+    traced note no longer claims the size is ignored (its Size shapes the lit
+    field at any Samples).
+  - *Dead halves of pairs.* Samples greys on a traced lamp of size 0 (what
+    Add > Light makes in this Blender); Bias under a Midpoint map; Near
+    Attenuation Start while End is 0; the Distance of Blender Internal's Lin
+    / Quad slider law while both sliders are 0; Normalize on a Sun of Angle
+    0; Beam Occlusion while the render draws no beam; Caustics under a
+    projected image; the Shadow Colour and a hemi's Ground Colour on a
+    Specular Only lamp.
+  - *Lamps that read only a few of their dials grey the rest.* A hemi: its
+    Angle, Cast Shadow and the Shadows menu. A Screen Spotlight: the falloff,
+    cone, shadow, projection and caustics rows -- and the one distance its
+    ellipse reads, the Falloff End, is drawn live under the checkbox as "Depth
+    (Falloff End)"; it had no row unless the falloff law happened to draw one.
+    An Only Shadow lamp: Lens Flare and Volumetric with their sub-rows,
+    Specular Colour and Diffuse Only. An Ambient Only lamp: everything but its
+    colour, its Power and its Light Style. Cast Shadow and the Shadows menu
+    grey under each veto that decides for them (the render's Shadows off or
+    its method on None, Ray Shadows off under a traced render, each other's
+    off position).
+  - *A lamp that is out says so in red.* "Last render: this lamp was NOT LIT /
+    The Light Limit of N left it out (Render > Lighting)" at the top of both
+    panels of a lamp the last F12's limit dropped; "Only Shadow, and no
+    shadow: this lamp does nothing" where that is the case. A dropped lamp's
+    rows are not greyed: its own Power, falloff and place decide whether the
+    limit keeps it.
+  - *The Area lamp's watts follow its object's scale.* "Gives N W in Blender's
+    watts" printed Power x Distance^2 / 2 at any scale, while a Blender
+    Internal lamp keeps the gain of scale_x x scale_y: a lamp scaled 2 x 2
+    read 72 W where the lamp in watts that renders the same picture is 288 W.
+    The note multiplies by the scale and says so ("Gives 288 W in Blender's
+    watts (object scale x4)").
+  - *Tooltips.* Light Falloff Default sent the user to "its Light panel" for
+    the distance dials, which Halcyon Light draws. Shadow Method called shadow
+    maps "soft, fast": it says what was measured -- cheap per pixel once a map
+    is baked, a map baked again whenever its light or a caster moves, traced
+    rays with nothing to bake and a ray tree rebuilt when a mesh changes, and
+    a light's size softening both above one Sample. Map Size says that on a
+    heavy mesh the bake's time follows the triangle count more than the size;
+    Bias that a Midpoint map does not read it; the lamp's Softness that it
+    needs Samples above 1. None, Shadow Map and Ray Traced of the lamp's
+    Shadows menu had no tooltip at all.
+  - *Neutral.* No render changes: panel code and tooltip text only (`ui.py`,
+    `properties.py`, `tests/test_r254_panels.py`). At the factory state the
+    two panels draw the rows they drew, in the same order, as live as they
+    were, but for one: Near Attenuation Start greys while End is 0.
+- **Smaller.** A hand-built Area lamp whose axes are None renders under Shadow
+  Maps again (`core/softmap.lamp_shape`; it raised at more than one Sample). A
+  lamp's export takes each matrix column length once: 64 -> 35 microseconds
+  per Area lamp, 31 -> 28.5 per Spot, every exported value bitwise.
+
+#### What changes when you update
+
+- **How to read the lists.** Three groups: pictures that change, defaults and
+  dials that moved, older files. Each line gives the size of the change where
+  it was measured and the reason. A scene that used none of what is named
+  renders the frame it rendered: every package hashed its unedited frames
+  against the tree before it.
+- **Pictures that change: mapped shadows.**
+  - A lamp WITH a size under Shadow Maps at Samples above 1 -- in Blender
+    5.2.2 the startup scene's Light (Radius 0.1), every Sun (0.526 degrees)
+    and every Area lamp; a Point or Spot from the Add menu has Radius 0 and
+    does not move: the shadow is whole and its edge widens with the caster's
+    distance, where it shrank, split into four hard copies and, for a wide
+    Sun, vanished. Mass at POINT Radius 0.1 / 0.5 / 2: 2701 / 1957 / 1247 ->
+    3052 / 3087 / 3200 (traced 3103 / 3136 / 3874); a Sun of 0.2 rad: 0 ->
+    1617 (traced 1607). Reason: the penumbra is measured at each receiver
+    (`core/softmap.lookup`).
+  - A lamp with a size at Samples 1 (the "hard shadow maps" presets; a lamp
+    whose own Samples is 1): the size-0 lamp's hard shadow, bit for bit; it
+    shrank with the size (POINT Radius 0.25: area 5.34 against 7.48). Reason:
+    one Sample is one tap for every lamp.
+  - Any lamp at Samples 1 under a Softness above 1: the hard shadow no longer
+    shrinks (a size-0 POINT: 6.20 / 4.78 / 2.71 at Softness 4 / 8 / 16 -> 7.53
+    at each). Reason: the lookup point is no longer lifted by the Softness.
+  - A lamp of size 0 under a Softness above 1 at Samples above 1 -- the eleven
+    shipped presets whose Softness is above 1 under Shadow Maps: the shadow is
+    blurred in place instead of eaten (POINT mass at Softness 4 / 8 / 16 / 32:
+    6.15 / 4.73 / 2.67 / 0.33 -> 7.84 / 7.81 / 8.07 / 8.16; `MAX_2012`: 6.19
+    -> 7.85, traced 7.90). Reason: the same filter with no lamp term
+    (`softmap.zero_shape`).
+  - A scene whose radius is under one unit: mapped shadows appear where the
+    default Bias had removed them (modelled at a hundredth: mass 0.0 -> 880.6,
+    traced 888.2). Reason: Bias x radius under a radius of one unit.
+  - A Spot wider than 109.6 degrees (Square 90.1, GX Ring 2 82.5): its shadow
+    returns (at 150 degrees, of the traced frame's 3582 shadow pixels: 1553
+    missing and 941 spurious -> 137 and 43). Reason: it bakes the Point lamp's
+    cube instead of one stretched map. A GX Ring 2 Spot's shadow reaches the
+    end of its lit ring (a 40 degree cone: 107 of 369 shadow pixels missing ->
+    0).
+  - An Area lamp carrying ClipSta / ClipEnd from its time as a Spot or Point
+    lamp: its map is no longer clipped by them. A frame rendered after a
+    switch to Ray Traced with Ray Shadows off: the earlier frame's mapped
+    shadow is gone (`lights.drop_shadow_maps`).
+  - Viewport DRAFTS only, and only where the frame's maps hold 64 texels per
+    triangle and mapped lamp: maps of half or a quarter of the side, so a
+    draft's shadow edge is coarser while the view moves (penumbra area at
+    Softness 8: refine 2105 floor points, draft 2202). Refines and F12 never.
+- **Pictures that change: traced shadows, and both methods.**
+  - A traced lamp with a size at Samples 2 or more: the penumbra's grain
+    changes pattern and falls (against the lamp's true penumbra 0.193 -> 0.109
+    at 4 rays, 0.102 -> 0.040 at 16); widths and darkness are the same.
+    Reason: one stratified pattern per pixel.
+  - Frames averaged by the Accumulation Buffer, Lens Passes, motion-blur
+    slices or the adaptive refines with a sized traced lamp: the grain
+    averages down (16 passes: 0.97 -> 0.25 of one frame's). Reason: a pass
+    index in the rays' salt.
+  - Shadow Method Per Light with a lamp's own menu on Ray Traced: the lamp
+    casts a shadow where it cast none unless Ray Tracing or Ambient Occlusion
+    was on (umbra 0.000 -> 1.000). A traced lamp with Density below 1: its
+    shadow lightens as a mapped one does (umbra 0.000 -> 0.600 at Density
+    0.4). A traced Sun wider than 0.5 rad: rays uniform in its cap (real
+    Blender F12 at Angle pi: frame mean 0.26877 -> 0.42176).
+  - A lamp whose own Samples slider was ever moved: it renders with its stored
+    count instead of the render's; a stored 1 is a hard shadow for that lamp.
+    Reason: the dial was exported and read by nothing.
+  - An Area lamp whose object is scaled: its shadow is the penumbra of Size x
+    scale (Size 0.25 scaled x4: 0.126 -> 0.441 wide, the Size 1.0 lamp's); its
+    brightness is unchanged on Blender Internal units, and in watts the power
+    does not grow with the scale. An Area lamp with a side under 0.02: the
+    clean light of the 0.02 lamp instead of noise (floor mean 26.75 ->
+    0.3416).
+- **Pictures that change: falloff, the limit, cones, beams, shafts,
+  caustics.**
+  - Point and Spot lamps with Falloff Start above 0 under Inverse or Inverse
+    Square: the white disc inside Start is gone and the frame is the Start 0
+    frame (real Blender, a 1000 W Point lamp: 43.1% of the frame white ->
+    0.0%). Reason: Falloff Start is a Custom Range value and nothing else.
+  - A lamp on Scene Default under a Blender Internal render default: values at
+    or below the 0.001 cut-off snap to zero as they do with the law chosen on
+    the lamp; under a Custom Range render its visible beam stops at its
+    Falloff End. Reason: one place resolves Scene Default
+    (`lights.resolved_decay`).
+  - Scenes with MORE lamps than the Light Limit under Brightest or Nearest:
+    which lamps are lit (a Sun of strength 3 with nine 10 W lamps keeps 98.9%
+    of its unlimited light, was 5.1%; real Blender, a Sun of 1.5 and nine 60 W
+    lamps, 40.3% -> 89.4%), and with them which lamps light the fog and draw a
+    beam, a shaft or a flare. Scenes at or under the limit, limit 0 and First
+    are bitwise.
+  - Spots on the default cone law with Hotspot above 0, files where the dead
+    slider had been moved included: the cone is full strength inside the
+    Hotspot (real Blender, the default spot: 4629 of 76800 pixels at Hotspot
+    20 degrees). Hotspot 0 is bitwise.
+  - Visible beams set up from now on: at the same Volumetric and Beam Density
+    a Spot or Point beam is 631.65 times dimmer and an Area beam Distance^2 /
+    (32 pi^2) times its old strength (1.98 times brighter at Distance 25,
+    equal at 17.8). Reason: the beam is on the lamp's own scale
+    (`core/cones.beam_gain`). In a scene made from now on such a lamp no
+    longer also throws Light Shafts while Volumetric Lights is on. Older
+    files: see the third group.
+  - Beams of spots on a cone law other than Blender Internal, or with a
+    Hotspot: the beam follows the law (beam sum against the old beam: POV
+    0.521, OpenGL 1.058, GX Ring 1 0.713). Point lamp glows: no rings, and the
+    brightness no longer depends on Beam Samples (x1.285 of the converged
+    value at 12 samples -> x1.007). An Area lamp with a Custom Range left on
+    its hidden Falloff menu: its beam is no longer cut at Distance (916 ->
+    1800 beam pixels).
+  - Light Shafts appear in the rendered viewport's refine frames (a Sun ahead
+    of the camera: frame mean 0.8121 -> 0.9419 at Volumetric 1) and in F12
+    with Worker Processes on, the World Light's included (they were dropped).
+  - A hemi with Volumetric or Lens Flare above 0: shafts and flare sit at its
+    place in the sky instead of chasing the lamp object (5531 pixels moved for
+    the shafts, 530 for the flare); with Caustics above 0 it draws the web
+    (12231 of 12288 pixels, 0 before).
+  - Every lamp with Caustics above 0: brighter by 1.17 / 1.40 / 2.03 / 1.57 at
+    Caustics 0.5 / 1 / 2 / 4, the pattern unmoved. Reason: the tile is divided
+    by its mean. A Spot with Caustic Scale above 8: the web zooms with the
+    slider (8 -> 32: 3880 of 76800 pixels, 0 before).
+  - A Screen Spotlight with Specular Only, or with Diffuse off: its ellipse
+    adds no diffuse light (lit sum 13702.6 -> 0.0).
+- **Pictures that change: Blender's own options, Ambient Only, linking, the
+  flags.**
+  - A lamp with Exposure off 0 (x 2^Exposure), the Temperature box ticked
+    (2000 K: x(2.514, 0.648, 0.026)) or Normalize unticked (Power x the lamp's
+    area). Reason: the three rows were not read.
+  - An Area lamp CREATED after the update: its Power is Blender's watts, 312.5
+    times less light than the same number gave at the factory Distance 25 (a
+    10 W lamp: 72.9 % of the frame white -> 0.0 %). The Area lamps of a file
+    never used with Halcyon open in watts too, and so do the two of Blender's
+    material-preview scene (not measured as pixels).
+  - A Spot whose object scale is not uniform: the cone widens, narrows or
+    becomes an ellipse as Blender draws it (share of the frame lit at scale
+    (2, 2, 1): 17.5 % -> 58.0 %, Cycles 58.1 %). A uniformly scaled Spot does
+    not change.
+  - Light Styles, caustics and the time nodes in a scene whose frame-rate base
+    is not 1: they run at the real frame rate (a Fast Strobe at 48 fps / base
+    2 on frame 3: lit mean 0.3097 -> 0.0000); a motion-blurred frame of a
+    clocked feature reads each shutter step's own subframe.
+  - A Spot carrying Blender's own Square flag (lit share 17.1 % -> 22.7 %); a
+    lamp whose Diffuse or Glossy factor is exactly 0, or whose object is
+    hidden from diffuse or glossy rays (that lobe off: lit x1.000 -> x0.000);
+    an Area lamp mirrored across one face axis (it was black); a Cornell Box
+    added with the operator after the update (frame mean 0.083 with only the
+    ceiling lit -> 0.097).
+  - A scene with an Ambient Only lamp: that lamp's direct light, highlight,
+    shadow, beam, shaft, flare and fog scatter disappear (an Ambient Only Sun
+    of 0.5 over a 0.7 floor: 0.3500 to 0.4513 with a shadow -> 0.3500 flat);
+    the ambient it adds does not move; over the Light Limit its slot lights
+    another lamp.
+  - Light Linking to a collection that holds an instanced object, an
+    instancer, a hair emitter or an object sharing its name with a library
+    object: every instance, the hair and the right object are reached (three
+    instances under Exclude, top faces [0.2896, 0.3764, 0.0] -> [0.0, 0.0,
+    0.0]). Only with a collection that holds no rendered object: the lamp lit
+    everything and lights nothing (frame mean 0.2799 -> 0.0000).
+  - A BI Material with a Light Group, in Blender: lit by that collection's
+    lamps only (probe: 0 px -> 1,677 px). Reason: the group had never
+    resolved.
+  - A volume container, a lamp's visible beam, light shafts, lens flares and
+    shaded halos under a Negative, Only Shadow, Specular Only or Ambient Only
+    lamp: Negative subtracts (fog +0.7411 -> -0.7411), the others add nothing
+    (+0.7411 -> 0). The Ground Plane under a Negative, Only Shadow, Specular
+    Only or Diffuse-off lamp follows the mesh beside it (a Negative Spot:
+    +0.376 -> -0.361). A material with a Light Meter node reads what a lamp
+    gives a diffuse surface (plain 48.242, Negative -48.242, Only Shadow and
+    Specular Only 0) where it read every lamp's raw Power.
+- **Pictures that change: the rendered viewport, and frames that were stale.**
+  - Rendered viewport: an object hidden for that viewport (H, the eye, Local
+    View, the object-type filter) leaves the picture and returns when shown
+    (97,848 px of 181,304 for a lamp; 0 px before). F12 keeps its own rule.
+  - Rendered viewport: a Halcyon setting written from a script, a preset or
+    the panel's own buttons shows on the write (978 to 99,952 px on the probe;
+    0 px before); a keyframed lamp's Light Style and Caustics follow the
+    timeline (92,150 px stale at frame 13, now 0); an Object Projection from a
+    lamp follows the lamp (8,525 px stale, now 0).
+  - Viewport and F12: an image repainted in Blender, or rewritten on disk and
+    reloaded, shows its new pixels (0 px -> 9,581 px). F12 on a held frame
+    under Shoot On twos after an edit is rendered again (0 px -> 5,702 px).
+    F12 with Worker Processes on renders the scene as it stands (37 of 40
+    pooled frames were an earlier scene's in the check).
+- **Pictures that change: the GPU device only.** Each of these was a
+  difference from the CPU device's frame; the CPU frame is what the GPU draws
+  now.
+  - A small or distant Area lamp: the grain is gone (a Size 0 disc 8 / 51 /
+    197 codes off at 6 / 20 / 40 units -> within one code; an ordinary Area
+    lamp moves by under 0.002 codes).
+  - A mapped shadow whose caster moved between the rows the old atlas key
+    sampled was drawn where the caster had been (0.33 over 32 px in the
+    audit's case). Reason: an exact digest of every depth texel.
+  - A Scene Default lamp under a Custom Range render with a Falloff Start
+    (0.72 of a 6.07 peak -> 5.3e-6); Custom Range + Sphere with a Start (1.17
+    of a 4.20 peak -> 4.5e-6); a Power edit that swapped the rank of two kept
+    lamps of different kinds over the Light Limit (0.38, 90% of the frame peak
+    -> under 2e-6).
+  - A cookie spot after a Spot Size edit with the plan cache warm (0.33 ->
+    5.3e-6), and any cookie lamp after an image edit the old every-7th-texel
+    key missed (a mirrored 64-pixel slide; the CPU device's blurred copy too).
+  - An ambient lamp's Power, colour or Light Style edit on a warm plan
+    (2.10e-01 -> 1.3e-06); a small object's smooth flag or material changed in
+    a large scene (245 px stale -> 0); a Model 3 screen spot the Light Limit
+    dropped, with Spotlight Fog on (the plan failed and compiles).
+  - With the GPU Rasteriser on, on a real driver only: a device-baked map may
+    sit one ulp of NDC z from the CPU fill's (up to 1.3e-4 world units at the
+    far end of a spot's range). Unmeasured on hardware.
+- **Unchanged, by proof.** A lamp of size 0 under Shadow Maps at Softness 1 or
+  less, at any Samples; hard traced shadows; every frame with shadows off.
+  Real Blender against the add-on as it was before the audit: a default Point
+  and a default Spot lamp are bitwise with Shadows on or off; a default Sun is
+  bitwise with Shadows off (on, 1.3 % of its pixels move: the sized-lamp
+  shadow); an older file's Area lamps are bitwise with Shadows off (on, 17.5 %
+  of the pixels move, by up to 0.22). 360 falloff frames and 158 spot, beam
+  and effect results hash equal against the tree before each package. The
+  shader rewrite, the lamp panels and the Light Limit's cost move no pixel.
+- **Defaults and dials that moved.**
+  - Lamp > Halcyon Light > Samples: default 4 -> 0, minimum 1 -> 0; 0 means
+    the render's Samples, the rule Map Size and Bias follow. Reason: the dial
+    is read now. "All Lights Use These Settings" resets Samples and Map Depth
+    too.
+  - **Power Units** on every Area lamp (new; default Blender Power (Watts)): a
+    new Area lamp's Power is Blender's watts. Before, every Area lamp was on
+    Blender Internal's law, Distance^2 / 2 times Blender's watts (312.5 times
+    at the factory Distance 25).
+  - Samples changed meaning: 1 is a hard shadow for every lamp on both
+    methods; above 1 under Shadow Maps it is filter quality (2 to 4 are one
+    picture, 16 and above another), traced it is rays per pixel, as before.
+  - Softness changed meaning: a constant blur in shadow-map texels added in
+    quadrature to the lamp's penumbra, inert at Samples 1. It no longer lifts
+    the lookup point, so a file that used a high Softness to thin a shadow
+    gets a wide, whole one. The lamp's Softness multiplies the render's.
+  - Bias: in a scene whose radius is under one unit the mapped lookups run
+    with Bias x radius and the console names the scaled value. Density applies
+    to traced shadows.
+  - Ranges: Beam Density is 0 to 100000 (it had none); the Lin / Quad sliders'
+    hard maximum is 100 (was 1).
+  - Renamed, identifiers unchanged so files keep loading: the Render >
+    Lighting sub-panel Spot Cones is Volumetric Lights, with Beam Density,
+    Beam Samples, Beam Falloff and Beam Reach.
+  - Panel rows that moved, no stored value changed: Colour and Power are drawn
+    by the one Light panel and no longer by Halcyon Light; an Area lamp's
+    Distance is in the Light panel, under Blender Internal units only; Cast
+    Shadow is drawn for the first time; Hotspot is drawn under the Blender
+    Internal and POV-Ray cone laws only; a Sun or a hemi shows no Falloff
+    rows; Sphere has a row; an Area lamp has Projection Blur; a Screen
+    Spotlight has "Depth (Falloff End)".
+  - The Cornell Box operator's lamp: 10 W x Size^2 in watts at its rest
+    rotation (it was 100 W x Size^2, turned to the ceiling). Boxes added from
+    now on only.
+  - The shadow-map cache is bounded by bytes (512 MB of depth beyond the
+    frame's own maps, oldest first) where it held 64 entries and then dropped
+    everything. Nothing is kept on disk.
+  - GPU device: light linking refuses above 64 separate runs of neighbouring
+    linked objects (it refused above 64 objects); with the GPU Rasteriser on,
+    classic maps are baked by the device behind its first-use trial;
+    `hal_lights` texels 10.w, 11.w and 12-15 are taken and tails follow the
+    lamp texels.
+  - Not moved: Shadow Method Shadow Maps, Map Size 512, Bias 0.02, Softness
+    1.0, the render's Samples 4, Light Limit 8 / Brightest, Light Falloff
+    Default Inverse Square, Volumetric Lights off, Beam Density 1, Use Worker
+    Processes off. No shipped preset was edited.
+- **Older files.**
+  - A lamp that never touched its own Samples reads the new 0 and renders with
+    the render's count, as it always did; a lamp whose slider was ever moved
+    keeps its stored number and now uses it.
+  - The Area lamps of an older Halcyon file are set to Blender Internal units
+    where they arrive and named on the console; their light does not change.
+    Their shadows change with the sized-lamp items above, and a scaled one
+    gets the softer shadow of Size x scale at the brightness it had. A file
+    with no sign of Halcyon opens in watts, as EEVEE and Cycles authored it.
+  - An older file that draws beams keeps its beams and its beam lamps' Light
+    Shafts, through every door it can come in by: the laws item "A file made
+    before the update keeps its beams". An old Beam Density above 158.3 is cut
+    at the dial's 100000 and those beams are dimmer by the remainder; the
+    console names the scene and the factor.
+  - Nothing compensates an option that was dead or wrong; the value stays in
+    the file and is read from now on. Falloff Start left on an Inverse or
+    Inverse Square lamp is no longer read (the lamp renders as at Start 0).
+    Hotspot left on a default-law spot shapes the cone (set it to 0 for the
+    old picture). Caustic lamps are brighter (divide the Power by the factor
+    above). Exposure, Temperature and Normalize are read (set them back). An
+    Ambient Only lamp loses its direct light (untick the box to get the lamp
+    back). A Light Group resolves (clear it for the old picture). Over the
+    Light Limit, Brightest and Nearest may light other lamps (raise the limit,
+    or 0 for every lamp).
+  - Going back: a file this version rescaled and saved, opened in an older
+    Halcyon, draws its Spot and Point beams 631.65 times brighter (arithmetic
+    from the two units; not measured).
+
+#### Not right yet
+
+- **Shadow Maps.**
+  - A very large lamp's penumbra stops at the cap (a tangent of 1/8 at the
+    lamp): a POINT of Radius 2 at 7 units draws far edges 0.76 / 0.82 / 1.05
+    wide against the traced 1.18 / 1.75 / 2.06, and holds a mass of 3200
+    against 3874 on the acceptance floor. One mean caster depth cannot
+    describe such a lamp.
+  - A caster much thinner than the lamp's footprint is stepped over by some
+    search taps: 22 steps above 0.12 in 1401 samples at Radius 1.0 and Samples
+    4, 6 at Samples 16, none at Radius 0.25.
+  - Two casters at different depths over one receiver share one penumbra: a
+    thin beam 2.4 above the floor under Radius 1.0 draws a band 2.09 wide
+    where the traced one is 0.71.
+  - A sliding caster under a wide lamp: the penumbra's 50 % line wandered 3.4
+    texels peak to peak over an 8-texel slide (POINT Radius 0.5 at 7 units, a
+    512 map; 0.5 at Radius 0.25).
+  - A strip Area lamp's long side is still lumpy at Samples 4 (rms against the
+    traced ramp 0.0230), and a strip lying at 45 degrees to its map's axes
+    keeps the old width.
+  - Every edge carries the map's own texel: a 512 map over a 400-unit ground
+    holds 213.5 of a traced mass of 375.6 (357.8 at 2048).
+  - Leaving size 0 at Softness 1, the default, is a step: mass 7.47 -> 7.84,
+    the shadow moving 1.5 to 4 texels towards the caster.
+  - Samples under Shadow Maps is quality, not width: 2, 3 and 4 are one frame
+    and 16, 32 and 64 are one frame.
+  - A Softness above 8 texels near a cube map's seam is bounded by the nearest
+    depth of the whole cube, as before the reach pyramid. The Bias rule for
+    small scenes reads a stamp only the render's own bake writes.
+  - A viewport draft that bakes smaller maps divides the Softness with them,
+    so a size-0 lamp whose Softness lands at or under 1 in the draft takes the
+    constant lookup there and the filter in the refine (read from the code,
+    not measured).
+  - The World Light's Sun is still capped at an Angle of 0.06 rad, the World
+    Light's own choice: the reason the cap was set for is gone (see that
+    block), and lifting it was not part of the round.
+- **Traced shadows.** Four binary rays still give five grey levels: the
+  pattern places them better and cannot add levels. Occlusion, radiosity and
+  blurred reflections still redraw the same rays in every pass of an averaging
+  road. A soft traced frame can differ from its GLSL twin by one ray at a
+  pixel whose ray grazes an occluder's edge (one pixel of 23,040, by 0.031).
+  The ink pass still pushes seed x 7919 as an integer (not covered by the Seed
+  fix). A hand-built Area lamp whose axes are None still raises under Ray
+  Traced.
+- **Speed.**
+  - Shadow maps still lose to traced shadows where the speed items say so: a
+    lamp dragged in the rendered viewport on the CPU device (a 2048 cube: 0.39
+    / 0.71 s per draft / refine against 0.11-0.16 / 0.17-0.27), the worker
+    pool at 2048 cubes (3.48 s against 1.45 s), and a nudged lamp over 885,000
+    triangles (2.82 s against 2.54 s).
+  - The first frame an object moves bakes the layer of everything that did not
+    move, a full bake's cost: at 2048, a POINT 4.46 -> 2.02 s against 2.18 s
+    traced and a SPOT 5.81 -> 1.30 s against 2.35 s.
+  - Whole bakes remain for a MIDPOINT map, more than a third of the casters
+    moving and any change of the scene's bounding box. A frame with a BVH
+    keeps the maps of its dark lamps and Screen Spotlights. The fill tests
+    every texel of a large triangle's box.
+  - The device bake crosses to the main thread one face at a time, and a map
+    promised to a later lookup is always the CPU fill's.
+  - Over the Light Limit under Brightest one measurement of the mesh per frame
+    remains (2.6 ms at 491,000 vertices; it is what notices a vertex array
+    edited in place) and the ranking is paid per selection: 3.7 ms a frame for
+    ten Point lamps, 9 to 10 ms a frame and 2.2 ms a warm plan in the
+    independent check's scene of thirteen lamps, against 0.2 ms before the
+    limit measured the scene.
+  - The Light Shafts stage still costs 453 ms per source at 640x480 on a frame
+    that is bright everywhere (26 to 78 ms where little is bright). A lamp's
+    export is 35 microseconds per Area lamp where it was 26 before the audit
+    (and 64 before the last round).
+  - Costs added: one `os.stat` per file image per export, one pixel read per
+    dirty image per export, and the visibility fingerprint (0.23 ms per Scene
+    poke at 154 objects, 3.7 ms at 2,154).
+- **The viewport and the caches.**
+  - Blender reports none of these, so the viewport cannot follow them: pixels
+    a script writes into an image (shown at the next update of anything), a
+    custom node's property written from a script, an image sequence (it does
+    not advance in the viewport). Tiled (UDIM) images have no file stamp.
+  - F12's mesh cache reads an object reached only through an instanced
+    collection, a geometry-nodes object and a driven object live at every F12.
+  - A Light Group whose collection holds no lamp lights the material with
+    every lamp while the export warning says it "will receive NO direct
+    light". A scene rendered by name whose camera a script moved without an
+    update renders through the old camera matrix.
+  - The rendered viewport neither prints nor remembers the Light Limit's
+    report, and its Light Shafts are a proxy march of at most 48,000 pixels on
+    refine frames only (mean error 0.0020 with shafts of 0.751, max 0.114);
+    drafts carry none.
+- **Beams, shafts, flares, the limit.**
+  - Stereo: the flare and shaft anchors are the left eye's (a 320-pixel
+    side-by-side pair draws one flare at x = 210..213 where its halves want it
+    near 106 and 266). Pano Parts drops both. Under a transparent film a beam
+    adds colour (up to 0.478 on 1666 pixels in the probe) where alpha stays 0.
+  - A 1000 W Point lamp's glow has little headroom: Volumetric 1 puts 21.3% of
+    the frame over white and 4 puts 70.9%, so its range there is 0 to 1 where
+    a Spot uses the whole slider. Beam Density is the per-scene trim.
+  - Spot and Area beams keep the midpoint march: within 2% of converged at 12
+    Beam Samples, banded below. An Area beam's Beam Reach also sets its soft
+    start (Reach 4 gives 2.2 times the beam sum of Reach 64). A Square spot's
+    beam stays round.
+  - Brightest needs geometry to average over: lamps over the analytic Ground
+    Plane alone keep the raw ranking. A Spot is ranked as the point lamp it is
+    inside its cone, so a spot aimed away from the scene can keep a slot.
+    Under Nearest a camera move that changes the set re-plans the GPU frame.
+  - A plain lamp's Shadow Colour does not tint its shadow on the Ground Plane
+    (mesh +0.0939 in the shadow, ground 0.0000) and a hemi's ground colour
+    does not reach it (mesh 0.1587, ground 0.1528). Both are older than this
+    round.
+  - A cookie's alpha is not read and the image multiplies as stored (an 8-bit
+    grey 128 gives 0.5020, not its sRGB decode 0.2158). An animated caustic
+    lamp re-plans the GPU frame every frame. The lamp flare does not read the
+    lamp's Power. An Area lamp's highlight does not take the lamp's shape.
+- **Units, older files, Blender's options.**
+  - Ambient Only reads the lamp's Energy as a flat level, not watts, by
+    decision: an 800 W Point lamp with the box ticked is 800 times white
+    (frame mean 0.9517 before and after). The panel's red Ambient Level row
+    and the F12 report say so; nothing converts it. With Exposure, Temperature
+    or Normalize moved on such a lamp the row shows the lamp's own Energy
+    while the frame uses the folded one (not measured).
+  - A widened Spot is dimmer inside its cone than Blender's: median Halcyon /
+    Cycles 0.85 to 0.89 against 0.958 unscaled, and its lit share is within
+    about a point of Cycles', not equal (38.1 % against 38.4 %, 3.7 % against
+    4.4 %).
+  - Only lamps that ARE Area lamps when they arrive are sorted: a Point lamp
+    of an older file switched to Area afterwards is a new lamp, in watts.
+    Corners of the sort, none measured as pixels: a compressed library while
+    Blender's zstandard module is missing, a lamp made while the add-on was
+    disabled in an unstamped file, an old lamp pasted from a Blender still
+    running the older add-on.
+  - Older files that draw beams, not covered: a linked SCENE rendered from the
+    linking file (nothing on it can be stored from there); an animated Beam
+    Density, or an animated Volumetric on an Area beam lamp (the keys still
+    hold the old unit's values: the console gives the factor they need, the
+    sort does not rewrite an animation); a Beam Density above 158.3 (cut at
+    the dial's 100000, named on the console); a Point lamp's glow, which is
+    drawn by this release's integral in older files too (93 codes on a fifth
+    of the frame of a file lit by one bulb); a scaled Area lamp's beam; and
+    the add-on enabled over an open older file, then UPDATED in the same
+    session, then undone past the first enabling and saved. The whole list is
+    in `docs-dev/r254/old-files.md`, "Limits".
+  - Light Linking to an instancer that sits INSIDE an instanced collection: a
+    lamp linked to that inner empty alone resolves nothing (the top face stays
+    lit, 0.3423). On the GPU a link of more than 64 separate runs of objects
+    refuses by name and the frame shades on the CPU; under Radiosity an
+    ambient lamp's edit is a new plan each time.
+  - Not read, with no equal in the engine: Soft Falloff, Custom Distance, the
+    Transmission and Volume Scatter factors, Diffuse and Glossy factors other
+    than 0, every EEVEE shadow dial, Cycles' Spread, the lamp's node tree,
+    Blender's own Light Linking on the object. Not run as pixels: the lamp's
+    preview thumbnail and the material-preview scene.
+- **Panels.** 177 census rows are still drawn live with no effect in the
+  census scene: 162 on a lamp that is out altogether (the Light Limit dropped
+  it; an Only Shadow hemi), under the red line, and 15 on a Specular Only lamp
+  (Bias, Light Linking and the shadow rows), which are read where the
+  highlight meets a shadow. In the render's own Shadows panel Softness stays
+  live at the render's Samples 1 and Bias under Map Depth Midpoint; their
+  tooltips say so. Radius carries Blender's own tooltip ("Light size for ray
+  shadow sampling"), which the add-on cannot change; the row's note says what
+  reads it.
+- **The GPU road, unmeasured on hardware.**
+  - No hardware GPU drew any of this. The mapped lookups are proven through
+    the simulator twin (1e-6 to 2e-5 against the CPU) and the strict GLSL
+    front-end; the real-driver runs are Mesa's software drivers (llvmpipe on
+    OpenGL throughout, lavapipe on Vulkan for the sized lamp's shader only).
+    What a hardware driver's compiler makes of the passes, and what the device
+    bake gains, are not known: under llvmpipe the bake's first-use trial
+    switched it off, as shipped (171 ms against 58 ms over 2 maps). The
+    rendered viewport on the GPU device was not driven.
+  - A pass still holds one copy of the lookup per sized lamp once the driver
+    has inlined it (27 fetches for a Point lamp, 17 for a Spot or Sun):
+    sharing saves text the driver parses, not code it generates. A sized Point
+    lamp's first draw is still about twice a traced one's on llvmpipe (0.33 to
+    0.56 s against 0.17 to 0.24 s). On the literal value road (the plan's
+    fallback, off by default) nothing is shared. Eight size-0 Point lamps at
+    Samples 16 are now a larger pass than eight sized ones (486 fetch sites
+    and 125 KB against 358 and 76 KB): the size-0 text was left as it was.
+  - An Area lamp at an extreme ratio keeps float32 rounding, about 2e-7 x
+    distance / shortest side of the lamp's peak: 0.1% for a Size 0 lamp 100
+    units away, the 6e-3 bar at about 600 units. Out there the CPU device's
+    own contour is no better.
+  - Re-plans that remain, none compiling unless the text changes: a lamp
+    gaining or losing its size, a Samples count, the Map Size, a size-0 lamp's
+    Softness crossing 1, a moved caster. One depth pack is resident per
+    layout: a viewport and an F12 at the same map size replace each other's
+    pack, one upload per switch.
 
 ### The feature round: render region, cube map world, generated coordinates, converters, passes, the Halo node, mapping, lights, terrain, console presets (R253)
 
@@ -1002,8 +2347,11 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   extension, sun angle and point/spot radius soft shadows, the area shapes,
   diffuse / specular / ambient-only lamps and light linking, BI shadow
   colour, negative, only-shadow, per-lamp flares and caustics, the hemi
-  flag, the 3ds Max decay Start and LightWave's linear falloff, the R252
-  per-material light limit); eight were missing and are built here, every
+  flag, LightWave's linear falloff, the R252 per-material light limit --
+  and, counted then as "the 3ds Max decay Start", the inverse laws'
+  division by (d - Falloff Start), which R254 removed as the defect it
+  was: Max's Decay with a Start is the two Nominal Distance laws of (D)
+  below); eight were missing and are built here, every
   one a new `Light` field (core/scene.py) that is bitwise inert at its
   default -- `tests/test_r253_light_options.py::test_a_identity_at_defaults`
   renders the demo, gobo, negative, soft, area and hemi scenes bitwise the
@@ -1017,8 +2365,10 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   from `cookie_frame` so a projected slide fills the square corner to
   corner). `spot_falloff` swaps the cosine before the cone law, so every
   law -- BI blend, GL11, POV, the six GX functions -- gets a square version.
-  The shadow buffer widens to the square's diagonal (`_build_shadow_maps`,
-  `tan(size/2) * sqrt(2)`); the flag is in `_light_shadow_signature`. GPU:
+  The shadow buffer widens to the square's diagonal
+  (`core/lights.spot_map_fov`, `tan(size/2) * sqrt(2)`; a Square cone wider
+  than 90.1 degrees bakes the Point lamp's cube since R254); the flag is in
+  `_light_shadow_signature`. GPU:
   the `sq_*` statements after `cosang` in `gpu/material._one_light_source`,
   the lamp's side / up axes on hal_lights texels 10 / 11; the arithmetic
   tail is bitwise through the GLSL front-end (`d == 0.0`), the full block
@@ -1121,11 +2471,16 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   every site.
 - **The texel texture.** `gpu/material.LIGHT_TEXEL_STRIDE` 8 -> 16: texel 8
   = (specular_color.rgb, near start), 9 = (hemi_ground.rgb, near span),
-  10 / 11 = the SPOT frame's side / up, 12-15 reserved zeros. Every reader
-  goes through `_lref` and the symbol, so texels 0-7 move no bit (the R251
-  spot-law, decay-law and screen-spot pins still read them where they were).
+  10 / 11 = the SPOT frame's side / up, 12-15 reserved zeros (the light
+  audit above fills them: 10.w / 11.w carry an unevenly scaled Spot's
+  squeeze, 12-15 the lamp's shadow values, and a scene with an ambient
+  lamp appends a three-texel ambient tail past the last lamp's block).
+  Every reader goes through `_lref` and the symbol, so texels 0-7 move no
+  bit (the R251 spot-law, decay-law and screen-spot pins still read them
+  where they were).
 - **The panel** (`ui.HALCYON_PT_light`): Specular Color and Light Style (+
-  Style Rate, active off NORMAL) under Energy; "Nominal Distance" for the
+  Style Rate, active off NORMAL) at the top (Colour and Power are the Light
+  panel's rows since the light audit above); "Nominal Distance" for the
   two new falloffs and Near Attenuation Start / End for non-hemi lamps in
   the decay block; Square after Hotspot; Shadow Clip Start / End (active
   under MAP, "the map's near and far planes; 0 = automatic") for Spot and
@@ -4014,10 +5369,11 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   changes.* The quotient is held as before -- NumPy's float64, exact for
   any two 32-bit operands -- so one that had no fraction is the same
   number in the same dtype and nothing computed from it moves by a bit.
-  (Held as an int32 it would: a float vector built from ints alone is
-  kept an int array, a looseness of the constructor's, and `vec2(n / 2, n
-  / 2) * 0.1 * 0.7` would run its two products in float64 and round the
-  other way. That shader is pinned.) A zero divisor answers what it did;
+  (Held as an int32 it would have: a float vector built from ints alone
+  was kept an int array then, a looseness of the constructor's, and
+  `vec2(n / 2, n / 2) * 0.1 * 0.7` would have run its two products in
+  float64 and rounded the other way. That shader is pinned, and the
+  entry below converts the vector.) A zero divisor answers what it did;
   the language leaves it undefined. *What moves.* Asked before anything
   was changed: the unchanged tree ran the whole suite with a recorder on
   that one line of `binary` (on `1e6239c`, and again on `9fc4d43`, whose
@@ -4095,18 +5451,1169 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   float, because `Parser.parse_array_suffix` reads a number and nothing
   else (`#define N 3` works); reads through any index answer that one
   float, as they did, and a write past index 0 is refused by name, as it
-  raised. A compound assignment evaluates its right side twice
+  raised -- closed since, in the next entry: a size is a constant
+  expression. A compound assignment evaluates its right side twice
   (`Interpreter.assign`): `x += float(i++)` leaves `i` at 2 and adds 1.
   The value of an assignment through a swizzle or a vector component is
   the vector as it was (`a.x = b.x = 1.0` gives `a.x` the old `b.x`);
-  through an element, a column or a field it is the value written. A
-  matrix times or divided by a scalar still raises (the six above left
+  through an element, a column or a field it is the value written. Both
+  are closed since by the entry below ("The Coded Shader's assignments").
+  A matrix times or divided by a scalar still raises (the six above left
   it), and so does `m == m`. A `uniform mat3` on the node is a float
   socket (`KIND_TO_SOCKET`), so the uniform arrives as a float and every
   use of it fails -- unbound it is a zero matrix and works. A number
   written past the size in a READ (`a[5]` of a `float a[3]`) is clamped
   in silence where a driver refuses the text. `uint` division by zero
   answers 0 with a NumPy cast warning, `int` division by zero the
+  dividend times 1e30. A float vector built from ints alone was held as
+  an int array and arithmetic on it ran in float64 -- why the quotient
+  keeps its dtype; it is float32 since, the entry below. Pinned in
+  `tests/test_shaders.py` (four tests, 66 checks: each reported shader
+  at 1, 2, 3, 4 and 7 lanes; a matrix made 18 ways by used 12 ways; the
+  one shape of a declared and a constructed matrix; per-lane writes into
+  an array, a vector and a matrix under a branch; 120 seeded programs of
+  indexed reads and writes held lane by lane against a plain Python run
+  of the same program; the array field built and typed; every pair of
+  -12 .. 12 divided; the ends of the 32-bit range; the exact quotient
+  that moves nothing).
+- **The Coded Shader's matrix with a scalar, and two matrices compared.**
+  Valid GLSL on a matrix went through `shaders/compiler.try_compile` with
+  error `None` and raised in `prog.run` -- or, at the one lane count that
+  equals the matrix's rows, answered along the wrong axis without a word.
+  It is what the two Coded Shader entries above listed under *Seen and
+  left*. Each was reproduced headless first (`try_compile(src)`, then
+  `prog.run({}, {}, 4)`) on `claude-cloud` at `f959f6d` (this stands on
+  the one-array matrix of the entry above), every body inside `out vec4
+  Color; void main() { mat3 m = mat3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0,
+  0.0, 3.0); ... }`. *The reported five.* `mat3 k = m * 2.0;` raised
+  `ValueError: einstein sum subscripts string contains too many
+  subscripts for operand 1`, `mat3 k = 2.0 * m;` the same for operand 0
+  and `m *= 2.0;` the same; `mat3 k = m / 2.0;` raised `ValueError:
+  operands could not be broadcast together with shapes (4,3,3) (4,)`;
+  `Color = vec4(m == m ? 1.0 : 0.0);` raised the same from the ternary's
+  select, on `(12,) (4,) (4,)`. *Three roads, one misfit.* A matrix is
+  one (lanes, columns, rows) array and a scalar is (lanes,). (1)
+  `Interpreter.binary` sent every `*` with a matrix on one side to the
+  linear products (`rt.mat_mul_vec` / `rt.vec_mul_mat`), so a scalar was
+  handed to `einsum` as if it were a vector -- and the product was typed
+  a vector. (2) `/`, `+` and `-` went through `gtypes.promote`, which
+  answers the matrix, then `coerce`, which leaves a value bound for a
+  matrix as it is, then plain NumPy: (lanes,) against (lanes, columns,
+  rows) lines up with the LAST axis, the rows. At most lane counts that
+  is the error above. At the lane count that equals the row count --
+  three lanes of a `mat3`, two of a `mat2`, four of a `mat4` -- it RAN,
+  lane r's scalar applied to row r of every lane. With one number on
+  every lane (a literal) that is the right answer by accident; with a
+  scalar that differs by lane it is not: `mat3 k = m / x;` of a varying
+  `x` that is 1, 2, 3 on three lanes answered `k * vec3(1.0)` = (1, 1, 1)
+  on every lane, where lane 0 is (1, 2, 3), lane 1 (0.5, 1, 1.5) and lane
+  2 (1/3, 2/3, 1). At ONE lane it ran and was right, which is how a test
+  of one lane would have passed. (3) A comparison took component [0] of
+  each side (`rt.sw(x, [0])`), which of a matrix is its first COLUMN: a
+  bool per lane and row, flattened. In a ternary, or stored in a `bool`,
+  that was the error above. In an `if`, which cuts its condition to the
+  lane count (`as_lane_mask`), it ran at every lane count: `mat3 k = m;
+  k[2][2] = 9.0; if (m == k) { ... }` was TAKEN, and `if (m != k)` was
+  not -- two matrices were equal unless they differed in their first
+  column, and there the rows read were another lane's. *Found by the same
+  root, reproduced the same way*: the scalar on the left of `-` and `/`
+  (`1.0 - m`, `6.0 / m`); `m += 1.0`, `m -= 1.0`, `m /= 2.0`; `m++`,
+  `++m`, `m--` and `--m`, which added the one as (lanes,) (`operands
+  could not be broadcast together` at four lanes); a scalar of another
+  base (`m * 2` raised as `m * 2.0` did, and `m / 2`, at the lane counts
+  where it ran, carried the whole matrix into float64 -- a precision no
+  GPU has); and one at COMPILE time: `Color = vec4((m * 2.0)[1].xyz,
+  1.0);`, a text every driver compiles, was refused -- `swizzle 'xyz' out
+  of range for float` -- because the name check typed the product a
+  vector by the interpreter's rule, so a column of it was a float. *The
+  fix is one rule, asked in both places.* `gtypes.matrix_and_scalar`
+  answers the matrix of a pair that is one matrix and one scalar -- a
+  float, an int, a uint or a bool; not a vector, a struct, a sampler or
+  an array of anything -- and under `*`, `/`, `+` and `-`, whichever side
+  the scalar is on, that pair is the operator on every component and has
+  the matrix's type, as the language has it. `Interpreter.binary` shapes
+  the scalar against the LANE axis (`rt.mat_scalar`: (lanes,) to (lanes,
+  1, 1), float32 as a matrix's components are) and then runs the same
+  four lines of arithmetic it ran, the zero-divisor guard with them (the
+  rule is asked only where one side's type has rows: a shader with no
+  matrix in it times the same); the compound forms are those operators
+  (`Interpreter.assign`), and `++` / `--` take the same shape
+  (`Interpreter.stepped`, the two copies of that line made one). `==` and
+  `!=` of two matrices of one shape are `rt.mat_equal` and its negation:
+  one bool a lane, true where EVERY component is equal.
+  `NameCheck.binary` types a matrix times a scalar as the matrix it is,
+  where it typed a vector and marked it loose so that nothing computed
+  from it was judged; `/`, `+` and `-` were typed the matrix already.
+  *Held to the value as well as the type.* A type here can be looser than
+  its value: `pow(2.0, v)` is typed float, by its first argument, and
+  holds a vector, and `m * pow(2.0, v)` has always run -- as matrix *
+  vector, (2, 8, 24) for the `m` above and `v` = (1, 2, 3). So the rule
+  is taken where the matrix is the one array and the scalar is one number
+  a lane; anything else goes down the road it went, and that shader
+  answers what it did. The name check reads the same from the width it
+  already keeps: the product of a matrix and a float that may hold a
+  vector is marked loose, a matrix, and not judged. (That width is an
+  upper bound -- a builtin's result is as wide as its widest argument --
+  so `m * dot(a, b)` is one of these: it runs, as the matrix, and nothing
+  computed from it is judged.) For the same reason a float handed in for
+  a `uniform mat3` (below) is not taken for a matrix: it raises as it
+  did, where shaped as one it would answer a (lanes, 1, lanes) array
+  without a word. *What the compile says, counted.* 5724 sources -- 19
+  kinds of scalar (a literal of each base, a variable, a component, a
+  builtin's result, a float that holds a vector, the result of an
+  overloaded function, a struct, an array) by the four operators by both
+  sides, by 18 things done with the product (a swizzle, a column, a
+  component, a second operator), in a live line and in a branch no lane
+  takes, and seven other products -- were compiled by the unchanged
+  front-end and by the changed one and run at 1, 3 and 4 lanes. 88 are
+  newly refused, by intent: `.x` and `.xyz` taken straight from the
+  product of a matrix and a known scalar (`(m * 2.0).xyz` is `line N:
+  'xyz' of mat3: a matrix is indexed first`). Half stand in a live line,
+  where the product raised at every lane count; half in a branch no lane
+  takes, where the text compiled and ran, as an undeclared name there
+  once did. A width computed from the product is judged with them (`(m *
+  2.0) * vec3(1.0) + r` of a `vec2 r` is `cannot combine vec3 with
+  vec2`). 92 that were refused now compile, 46 of them in a live line: 30
+  run -- a swizzle of a column of the product, `(m * 2.0)[1].xyz`, for 15
+  kinds of scalar on either side -- and 16 raise when a lane reaches
+  them, none of them any driver's GLSL: `.w` of a product whose scalar a
+  builtin computed from vectors (it was `out of range for vec3`; the
+  product may be the matrix and is left to the run) and `[1].xyz` of a
+  matrix times a float that holds a vector. 112 are refused in both in
+  other words (`(m * 2.0)[1].w` was out of range for float and is out of
+  range for vec3), 812 in the same words, and of the 4620 that compile in
+  both no run that succeeded raises now. *What changes value* is, by
+  intent: `/`, `+`, `-`, their compound forms and `++` / `--` of a matrix
+  with a scalar that DIFFERS BY LANE at the lane count equal to the row
+  count (the wrong axis, above); `==` / `!=` of two matrices wherever it
+  ran (an `if` at any lane count; a ternary or a `bool` at one lane,
+  where the answer had a lane for every row); and a matrix combined with
+  an int, a uint or a bool at one lane or at the row count, which is
+  float32 where it was float64 (the same number to within an ulp of
+  float32). Everything else that ran, runs to the same bits. *Nothing
+  that compiled and ran correctly is refused, and nothing else moved.*
+  Held four ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head and on the changed tree, the checks compared line by
+  line: 13737 checks pass and 32 FAIL lines are printed before (each the
+  `halcyon-1.89.0.zip` no fresh container has beside the package), 13763
+  pass and the same 32 lines are printed after, character for character
+  and in the same order; no check is lost and the 26 more are the new
+  ones (33 other lines print a timing, a thread id or a temporary path
+  and differ in that alone). The engine's own GLSL holds no matrix type
+  (`mat2` / `mat3` / `mat4` occur in no shader text under `gpu/`, `core/`
+  or `nodes/`), and no shipped preset or template does, so only a Coded
+  Shader source can reach a changed line -- and a second run of the
+  suite, with a recorder on the two helpers every changed road goes
+  through (`rt.mat_scalar`, `rt.mat_equal`; hooked from outside, the tree
+  untouched), reaches them 4097 times, every one from
+  `tests/test_shaders.py`: no engine pass and no scene the suite renders
+  arrives there. 6000 seeded random shaders of what the change must not
+  touch -- every matrix form that ran (`m * v`, `v * m`, `m * m`, `m +
+  m`, `m - m`, `m / m`, `-m`, `transpose`, `matrixCompMult`, columns and
+  components read and written, a ternary of two matrices) mixed with
+  forms outside the language, which are to do whatever they did (`m + v`,
+  `m < k`, `m % s`, `m == s`, `mix(m, k, s)`, `m * pow(2.0, v)`, `v ==
+  v`) -- were each run at 1, 2, 3, 4 and 7 lanes by the unchanged
+  front-end and by the changed one: of the 30000 runs 23377 return the
+  same arrays (values, shapes, dtypes) and the same discard mask and 6623
+  raise the same error in the same words; none differs. 6000 more of
+  valid GLSL with the fixed forms mixed in (`*`, `/`, `+`, `-` with a
+  float on either side, the compound forms, `++` and `--`, `==` and `!=`,
+  in `mat2`, `mat3` and `mat4`) were held against a reference that
+  evaluates ONE LANE AT A TIME, a component at a time, and so cannot line
+  a scalar up with the wrong axis. The changed front-end runs all 30000
+  and 29937 are the reference bit for bit; the other 63 are 15 `mat4`
+  programs within 7e-5 of it, where the unchanged linear product sums a
+  row of four in pairs or in order by the operand's memory layout
+  (`einsum`) -- each of the 15, run one lane at a time by the changed
+  front-end itself, is its own seven-lane run bit for bit. Of the same
+  30000 the unchanged front-end raised in 28789, answered the same bits
+  in 620 and another answer in 591: 297 a comparison's flattened bools at
+  one lane (another shape), 294 another value at the lane count equal to
+  the row count. 6000 more with an int, a uint or a bool for the scalar:
+  29934 the reference bit for bit and 66 (16 `mat4` programs) the same
+  sum order; the unchanged front-end raised in 28779, answered the same
+  bits in 347 and another answer in 874 -- 279 a comparison misread at
+  one lane, 246 another value at the row count, and 349 the same
+  computation carried through float64 by the int, uint or bool (343
+  within an ulp of the reference's float32; the other 6 to a part in a
+  million, or finite where float32 overflows). In none of the 90000 runs
+  does a run that succeeded before raise now, and no source is newly
+  refused. And 35 of 36 mutations of the fix each fail the tests; the one
+  that does not (`==` taking two matrices of different shapes) changes
+  only which NumPy error a `mat2 == mat3` raises. *Seen and left* (each
+  reproduced; none is this entry's): HLSL's `mul(m, s)` of a matrix and a
+  scalar is the same misfit by another road -- `rt.mul` falls through to
+  `a * b`, so it raises at four lanes, runs at one and at three, and
+  `_mul_rule` types it a vector; the operator (`m * 2.0`, in either
+  dialect) is what is fixed, because the builtin's type rule reads types
+  alone and cannot tell `mul(m, 2.0)` from `mul(m, pow(2.0, v))`, which
+  runs -- closed since, in the next entry: the call is the operator. What
+  the language does not have for a matrix still does what it did: `m +
+  v`, `m % 2.0`, `m == 2.0` and `mix(m, k, 0.5)` raise at four
+  lanes and answer something at one and at three, `m < k` in an `if` runs
+  at every count on the first column's rows, and two matrices of
+  different shapes raise from NumPy. `m * true` runs, as `m * 1.0`: a
+  bool is a number in this front-end's arithmetic, as it is against a
+  vector. Two VECTORS compare by their first component alone --
+  `vec3(1.0, 2.0, 3.0) == vec3(1.0, 5.0, 6.0)` is true and `!=` false --
+  by the same `rt.sw(x, [0])` a matrix no longer reaches; a driver
+  compares all three. The recorder above counted that line as well: no
+  run in the whole suite compares two vectors with `==` or `!=` (0
+  sites), so nothing the suite holds would move. It is left because the
+  two dialects part on the answer (GLSL: one bool, every component; HLSL:
+  a bool a component), which is a decision and not a repair. The type
+  table has square matrices alone (`mat2x3 m;` is `expected ';', found
+  'm'`), and a product of two matrices is typed as its left operand,
+  which is the language's type while both are square (`outerProduct` and
+  `transpose` are the only ways to another shape). A `uniform mat3` on
+  the node is still a float socket (`KIND_TO_SOCKET['MATRIX']` in
+  `nodes/shader_nodes.py`): the uniform arrives as one float a lane and
+  every use of it raises, `M * 2.0` included -- unbound it is a zero
+  matrix and works. What one float should mean for a matrix uniform
+  (nothing, and no socket; the scale of an identity, `mat3(f)`; or nine
+  sockets) is a product decision, and it is left as one. Pinned in
+  `tests/test_shaders.py` (two tests, 25 checks, and one more in the
+  widths test, whose "not judged" case for this product is now a shader
+  with a value: each reported shader at 1, 3, 4 and 7 lanes; 25 forms on
+  a matrix made 18 ways at those four counts, 1800 shaders; `mat2`,
+  `mat3` and `mat4` with a scalar and a matrix that both differ by lane,
+  bit for bit at 1, 2, 3, 4 and 7 lanes -- each matrix at the count where
+  its row axis fitted; a float, an int, a uint and a bool on either side
+  of the four operators; a copy that differs in one component on
+  alternate lanes, each of the nine in turn; a matrix of one lane against
+  a scalar of five; the two compile errors, the swizzle that was refused,
+  and the three things left as they were). Run against the unchanged
+  front-end, every one of those checks fails or raises but the three that
+  hold what was left.
+- **The Coded Shader's `mul()` with a scalar.** HLSL's `mul` of a matrix
+  and a scalar -- and, through the same line, of a vector and a scalar --
+  went through `shaders/compiler.try_compile` with error `None` and
+  raised in `prog.run`, or at the one lane count that fitted answered
+  along the wrong axis without a word. It is the first thing the entry
+  above lists under *Seen and left*: that entry fixed the operator (`m *
+  2.0`, in either dialect) and left the call. Reproduced headless first
+  (`try_compile(src, 'HLSL')`, then `prog.run({}, {}, n)`) on
+  `claude-cloud` at `f959f6d` with the entry above merged onto it
+  (`2a2d993`: this stands on its `rt.mat_scalar` and its
+  `gtypes.matrix_and_scalar`, which `claude-cloud` did not hold yet).
+  *The reported shader.* `float4 main() : SV_Target { float3x3 m =
+  float3x3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0); float3x3 k =
+  mul(m, 2.0); return float4(mul(k, float3(1.0, 1.0, 1.0)), 1.0); }`
+  raised `ValueError: operands could not be broadcast together with
+  shapes (4,3,3) (4,)` at four lanes, and at seven; at one lane and at
+  three it answered (2, 4, 6, 1). With a scalar that differs by lane --
+  `mul(m, vPosition.x)`, 1, 2, 3 on three lanes -- each of the three
+  answered (1, 4, 9), where lane 0 is (1, 2, 3), lane 1 (2, 4, 6) and
+  lane 2 (3, 6, 9): lane r's scalar on row r of every lane. *The root, in
+  two places.* `rt.mul` (`shaders/builtins.py`) chooses among the three
+  linear products by its operands' shapes and multiplies what is left as
+  it stands: (lanes, columns, rows) by a bare (lanes,), NumPy's last axis
+  against the lanes. And `_mul_rule` types a matrix with anything but a
+  matrix as a vector, so the product was a `vec3` to everything after it:
+  `mul(m, 2.0)[1].xyz` was refused at compile time (`swizzle 'xyz' out of
+  range for float`: a column of it was a float), and at the one lane
+  where the run got through, `mul(m, 2.0)[1][1]` answered 0 for the 4
+  asked for (component 0 of the column, the one component a float has)
+  and `mul(m, 2.0) * v` multiplied a matrix by a vector component by
+  component. *Found by the same root, reproduced the same way*: `mul(2.0,
+  m)`; a scalar of another base (`mul(m, 2)` and `mul(2u, m)` raised the
+  same and, where they ran, carried the matrix into float64); and a
+  VECTOR with a scalar, which is that same last line of `rt.mul` --
+  `float3 r = mul(v, 2.0);` raised `operands could not be broadcast
+  together with shapes (4,3) (4,)` at four lanes, ran at one and at
+  three, and at three lanes of a `float3` put lane r's scalar on
+  component r of every lane ((1, 4, 9) on each of the three for `mul(v,
+  vPosition.x)` of `v` = (1, 2, 3)); `mul(2.0, v)` the same. And one by
+  that line at EVERY lane count: a vector read out of a uniform array
+  (`uniform float3 U[2];`) arrives bare, (components,) with no lane axis,
+  whichever way the caller hands the array over. The operator has always
+  taken it (`U[1] * x`); `mul(U[1], x)` multiplied its components by the
+  lanes -- (6, 1, 0, 0) at ONE lane for the (4, 5, 6, 1) asked for. *Why
+  a rule of types could not fix it* -- what the entry above left it for.
+  A builtin is typed by a rule that reads its arguments' TYPES, asked
+  after the runtime function has been called with the values
+  (`Interpreter.call`), and the name check asks the same rule
+  (`NameCheck.call`). A type here can be looser than its value: `pow(2.0,
+  v)` is typed float, by its first argument, and holds a vector, so
+  `mul(m, pow(2.0, v))` is typed a matrix and a float and has always run
+  -- as matrix * vector, (2, 8, 24) for the `m` above and `v` = (1, 2,
+  3). A rule that answered the matrix for a matrix and a float would type
+  that vector a matrix, and `mul(m, pow(2.0, v)) * 0.5`, which runs,
+  would raise from the linear product; a runtime that scaled whatever is
+  one number a lane, by shape alone, would take the float a `uniform
+  float3x3` is handed (below) for a scalar against a real matrix, where a
+  use of it raises. *The fix: the call is the operator.* `mul(m, s)` is
+  `m * s` and `mul(v, s)` is `v * s` in the language, and the operator is
+  what the entry above put right; so the call has no road of its own for
+  that pair any more. `builtins.AS_OPERATOR` names the builtin and its
+  operator (`{'mul': '*'}`), and the two places that read a call each ask
+  what the operator's own code asks, of what they hold.
+  `Interpreter.call` evaluates the arguments once, as it did, and asks
+  whether they are a matrix or a vector with a scalar by VALUE as well as
+  by type: for a matrix `Interpreter.scaled`, the question `binary` asked
+  inline and now shares with the call (the matrix the one (lanes,
+  columns, rows) array, the scalar one number a lane); for a vector
+  `gtypes.vector_and_scalar` and the scalar one number a lane (the vector
+  by its type alone, which is what takes the bare one in). Where they
+  are, the two values go to `Interpreter.binary` itself as operands
+  already in hand (`held` nodes: nothing is evaluated twice, and `mul(m,
+  s++)` moves `s` once), so the product is made by the lines the
+  operator's is -- `rt.mat_scalar` against the lane axis, float32, typed
+  the matrix; for a vector, `promote` and the conversion that widens the
+  scalar. Where they are not, the call goes to `rt.mul` and `_mul_rule`
+  as every call did: neither changed by a line. `NameCheck.call` asks
+  `gtypes.matrix_and_scalar` of the types and hands the pair to
+  `NameCheck.binary`: the matrix, marked loose and not judged where the
+  width says the scalar may hold a vector, exactly as `m * pow(2.0, v)`
+  is. (A vector with a scalar needed nothing there: the rule already
+  answered the type the operator's lines do.) *What changes*, by intent.
+  At compile time: a swizzle of a column of the product compiles (`mul(m,
+  2.0)[1].xyz`) where it was refused, and `.x` or `.xyz` taken straight
+  from the product of a matrix and a known scalar is refused (`mul(m,
+  2.0).xyz` is `line N: 'xyz' of mat3: a matrix is indexed first`) where
+  it compiled -- and raised when a lane reached it, or in a branch no
+  lane takes ran, as an undeclared name there once did. In value,
+  wherever `mul` with a scalar ran: at the lane count equal to the
+  matrix's rows or the vector's width with a scalar that DIFFERS BY LANE
+  (the wrong axis, above); with an int or a uint for the scalar, float32
+  where it was float64 (the same number to within an ulp of float32);
+  what was computed from the matrix's product as the vector it was typed
+  (`mul(m, s)[1][1]`, `mul(m, s) * v`, `v * mul(m, s)`); and a vector out
+  of a uniform array, at every count. With one float on every lane, at
+  one lane or at the count that fitted, `float3x3 k = mul(m, 2.0);` and
+  `float3 r = mul(v, 2.0);` answer the bits they did. *Nothing that
+  compiled and ran correctly is refused, and nothing else moved.* Held
+  four ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head (`a5f8601`, the merge above) and on the changed tree,
+  the checks compared line by line: 13763 checks pass and 32 FAIL lines
+  are printed before (each the `halcyon-1.89.0.zip` no fresh container
+  has beside the package), 13793 pass and the same 32 lines are printed
+  after, character for character and in the same order; no check is lost
+  and the 30 more are the new ones (the other lines that differ print a
+  timing, a thread id, a temporary path or a set in its own order after
+  the check's name, and differ in that alone). `mul(` occurs in no shader
+  text outside `tests/test_shaders.py` -- none under `gpu/`, `core/` or
+  `nodes/`, in no preset and no template, and the deferred pass refuses
+  the name (`CODE_HLSL_NAMES`) -- so only a Coded Shader's source reaches
+  the call. Every other shader reaches two changed lines: `binary`'s
+  question, moved into a method word for word and still asked only where
+  a type has rows, and one lookup of a builtin's name in a table of one,
+  which finds nothing. 12000 seeded programs around `mul()` -- 32
+  pairings of a matrix, a vector, an int vector, a float, an int, a uint,
+  a bool, a float that holds a vector, a vector out of a uniform array,
+  an array and a struct, nested, in `mat2`, `mat3` and `mat4`, half in
+  each dialect, the product used 43 ways (assigned, indexed, swizzled,
+  multiplied on, compared, passed to a function, handed to another
+  `mul`), in a live line and in a branch no lane takes -- were compiled
+  by the unchanged front-end and by the changed one and run at 1, 2, 3, 4
+  and 7 lanes. 6000 are ONE statement, so that no error stands behind
+  another statement's. 1820 of those hold no `mul` of a matrix or a
+  vector with a value typed one number, and are the same in every
+  respect: 13 refused in both in the same words, and of the other 1807
+  the 9035 runs return the same arrays (values, shapes, dtypes) and
+  discard mask (6292) or raise the same error in the same words (2743).
+  Of the 4180 that hold one, 4094 compile in both, 65 that were refused
+  compile (each the column's swizzle: 285 of their 325 runs run, and the
+  40 that raise index a product whose scalar holds a vector), 17 are
+  newly refused (each `.x` or `.xy` straight from a matrix's product) and
+  4 are refused in both in the same words. Of the 20470 runs of the 4094:
+  9023 return the same arrays, 1205 raise the same error in the same
+  words, 6843 raised and run, 963 raise in both in other words (a
+  statement that is not the language's -- a matrix stored in a vector, an
+  array or a struct for an operand -- or one of the pairs left below: the
+  error has moved from the `mul` to what follows it) and 2436 answer
+  otherwise: 1485 another value at the lane count equal to the rows or
+  the width, 3 another value at one lane (two a vector out of a uniform
+  array, one a determinant of what was float64), 330 another shape (the
+  product that was typed a vector) and 618 the same numbers to an ulp of
+  float32 (612 of them float32 where they were float64). In none of the
+  30000 does a run that succeeded before raise now. The other 6000, of
+  one to three statements with some under a branch some lanes take, the
+  same way: the 676 without such a `mul` the same in every respect (3340
+  runs); of the 5324 with one, 5125 compile in both, 128 that were
+  refused compile, 32 are newly refused and 39 are refused in both (two
+  of them in the new refusal's words); of the 25625 runs 11464 are the
+  same, 7225 raised and run, 3261 raise in both in other words, 3675
+  answer otherwise (2036 at the lane count that fitted, 4 at one lane,
+  636 another shape, 999 to an ulp) and none that succeeded raises. And
+  against the operator itself: each of the 12000 was also written with
+  every `mul()` of a matrix or a vector and a value typed one number
+  spelled `(a * b)`, and that text run by the UNCHANGED front-end. What
+  the changed front-end answers for the `mul` spelling is what the
+  unchanged one answers for the operator spelling -- the same compile
+  error in the same words, the same warnings, and at every lane count the
+  same arrays and discard mask or the same error -- in 11925 of the
+  12000. The other 75 each hold a pair that is no scalar against a matrix
+  or a vector by VALUE, which the call leaves to `rt.mul` as it did while
+  the operator goes its own way: 63 an array or a struct among the
+  operands, 5 a float that holds a vector against an int vector (float64
+  as it was, where the operator converts) and 7 a vector out of a uniform
+  array against a MATRIX (below). The operator spelling itself answers
+  the same in both front-ends, in all 9504 programs that have one. And 23
+  of 26 mutations of the fix each fail the tests (the table emptied or
+  naming another operator; the run not asking, asking of the types alone,
+  or evaluating the arguments again; either half of `scaled` dropped; the
+  matrix pair or the vector pair alone; the vector asked for a lane axis;
+  the name check not asking, typing every `mul` by the operator, or
+  answering the matrix never loose, always loose or unknown; `rt.mul`
+  scaling by shape; `_mul_rule` answering the matrix). The three that do
+  not change nothing a test should hold: the vector's scalar not asked to
+  be one number a lane moves only a float that holds a vector against an
+  int vector (float32 for float64), and `vector_and_scalar` taking any
+  type for the scalar, or an array of vectors for the vector, only the
+  words of an error. *Seen and left* (each reproduced; none is this
+  entry's). Two VECTORS: `mul(v, v)` is the product component by
+  component, (1, 4, 9) for `v` = (1, 2, 3), typed a vector; HLSL's is the
+  dot product, 14, a float -- the two dialects part on the answer, as
+  they do on `v == v` in the entry above, and it is left as a decision. A
+  matrix is filled by COLUMNS in both dialects: `float3x3 m =
+  float3x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);` gives `mul(m,
+  float3(1.0, 0.0, 0.0))` = (1, 2, 3) and `mul(float3(1.0, 0.0, 0.0), m)`
+  = (1, 4, 7), where HLSL, which fills by rows, answers them the other
+  way round (`m[1]` is (4, 5, 6) in both): the HLSL dialect is this
+  front-end's GLSL under other names, and what its matrices should mean
+  is a decision too. A vector out of a uniform array against a MATRIX
+  raises at every lane count, as it did -- `mul(m, U[1])`, `mul(U[1],
+  m)`, and the operator's `m * U[1]` and `U[1] * m`: the linear products
+  take (lanes, components), and so does one copied into a local (`float3
+  u = U[1];`). A MATRIX out of a uniform array (`uniform float3x3 A[2];`)
+  arrives bare the same way, (columns, rows): `A[1] * 2.0` raises, and
+  `mul(A[1], 2.0)` runs along the wrong axes at one lane and at three
+  (three rows where one lane was asked for) and raises at four -- it is
+  not the one array `scaled` asks for, so both do what they did. (Such a
+  bare value reaches a shader from a caller that hands `prog.run` a real
+  array, as the tests do. On the node a uniform array is given ONE socket
+  of its element's kind -- `compiler.socket_kind` reads the element's
+  width and not the array's size: read in the code, not probed.) Two
+  scalars keep `rt.mul`'s last line: `mul(x, 3)` of a float and an int is
+  float64 where `x * 3` is float32, and `mul(pow(2.0, v), int3(1, 2, 3))`
+  likewise. `pow(2.0, v) * x` -- a float that holds a vector with a real
+  scalar, by the operator -- raises at four lanes and at three puts lane
+  r's scalar on component r, (2, 8, 24) on every lane for `v` = (1, 2,
+  3), and `mul(pow(2.0, v), x)` does with it: the looseness of `pow`'s
+  type itself, typed by its first argument alone, and the same misfit one
+  step earlier than this entry reaches. `out ivec3 Q; ... Q = ivec3(1, 2,
+  3);` is float64: a declared int vector starts as a float32 array of
+  zeros (`Interpreter.zero`) and the select against ints widens it. And a
+  float handed in for a `uniform float3x3` (the node's socket, the entry
+  above) is not taken for a matrix by the call either: `float3x3 k =
+  mul(M, 2.0);` runs as it did and a use of `k` raises as it did. Pinned
+  in `tests/test_shaders.py` (two tests, 30 checks: the reported shader,
+  `mul(2.0, m)` and `mul(v, 2.0)` at 1, 3, 4 and 7 lanes; `mat2`, `mat3`
+  and `mat4` with a scalar, a matrix and a vector that all differ by
+  lane, in each dialect, `mul(m, s)`, `mul(s, m)`, `mul(v, s)` and
+  `mul(s, v)`, nested and under a branch, bit for bit at 1, 2, 3, 4 and 7
+  lanes against one lane at a time and against the operator's own answer
+  in the same run; a float, an int, a uint and a bool on either side; an
+  `ivec3` by an int; the call in a function, on a struct field, in a
+  loop, with `s++` for the scalar; a scalar a builtin computes from
+  vectors; the swizzle that was refused and the one that is; one lane of
+  matrix against five of scalar; a vector out of a uniform array handed
+  over three ways. And what was left: `mul(m, pow(2.0, v))` and that
+  product halved, `mul(pow(2.0, v), m)`, the three linear products of a
+  matrix symmetric nowhere, two vectors and two scalars, a matrix with an
+  array typed as it was, a shader's own `mul`, and the float handed in
+  for a matrix uniform). Run against the unchanged front-end, the 22
+  checks of the first test fail and the 8 of the second, which hold what
+  was left, pass.
+- **The Coded Shader's assignments: a compound assignment evaluates its
+  right side once, and an assignment through a swizzle answers what it
+  wrote.** Two wrong values in how an assignment is evaluated, both
+  listed under *Seen and left* by the entry above. Neither raised on the
+  shader it was reported with, and `shaders/compiler.try_compile` passed
+  both with error `None`. Each was reproduced headless first
+  (`try_compile(src)`, then `prog.run({}, {}, 4)`) on `claude-cloud` at
+  `f959f6d`, the merge that brought the entry above in (its
+  `Interpreter.hold` is what this stands on). (1) *A compound assignment
+  evaluated its right side twice.* `int i = 0; float x = 0.0; x +=
+  float(i++); Color = vec4(x, float(i), 0.0, 0.0);` gave (1, 2, 0, 0)
+  where the language gives (0, 1, 0, 0). `Interpreter.assign` evaluated
+  the right side, and for every operator but `=` then evaluated the
+  target (the value unused) and ran `self.binary(('bin', op[:-1], target,
+  value), ...)`, which evaluates both sides itself. Whatever the right
+  side wrote, it wrote twice. *What the read found with it*, each
+  reproduced before anything changed: `x -= float(--i)` from 10 and 3
+  gave 9 and left `i` at 1 (8 and 2); an assignment on the right, `x +=
+  (y += 1.0)`, gave 2 and 2 (1 and 1); a call that writes a global, `x +=
+  bump()` twice over `float bump() { g += 1.0; return g; }`, gave 6 and
+  left `g` at 4 (3 and 2); the seed of a random number, `acc += next(s)`
+  three times round a loop over `float next(inout int s) { s = s * 5 + 1;
+  return float(s); }`, gave 20343 and left the seed at 19531 (193 and
+  156); `for (int i = 0; i < 9; i += k++)` ran three passes (four); and
+  the same slip in all ten compound operators the parser knows, into
+  every kind of target -- a variable, a swizzle, a component, an element,
+  a column, a field. A call whose one write is an `out` argument wrote
+  the same value twice and showed nothing. *It was a cost as well*: every
+  `acc += f()` in a loop called `f` twice, and a function called there
+  whose own body sums in a loop doubled again inside. Measured at 200000
+  lanes on the container's Xeon, the two front-ends turn about, best of
+  nine: `acc += fbm(q + float(i))` over eight passes, `fbm` five octaves
+  of `s += a * hash(q)`, 871 ms before and 282 after; forty statements of
+  `col *= 0.5; col += tint;`, whose right sides call nothing, 86 and 85.
+  *The fix.* `Interpreter.binary` is the evaluation of its two sides and
+  `Interpreter.combine`, the whole arithmetic of an operator on two
+  values already evaluated; `assign` holds the target's indices,
+  evaluates the right side ONCE, reads the target and hands the two to
+  `combine`. *The order is the one the values that were used came out
+  of*, so a right side that writes nothing gives the same bits (held
+  below). The target's indices first (`Interpreter.hold`): `a[i++] +=
+  float(i)` adds the `i` the index left behind, as it did -- the value it
+  was given came from the second evaluation, after the index -- and `a[i]
+  += float(i++)` writes the element `i` named before the `++` (it wrote
+  the next one, and added the next `i`). That is the language's rule:
+  "Expressions on the left of an assignment are evaluated before
+  expressions on the right of the assignment" (the GLSL specification, on
+  assignments). Then the right side, then the target is read, after
+  whatever the right side wrote to it: `x += (x = 5.0)` is 10 as it was,
+  `x += x++` from 1 is 3 (it was 4) and `g += bump()` is 2 (3). The
+  specification says `lvalue op= expression` is `lvalue = lvalue op
+  expression` and no more; the order is the one glslang emits
+  (`GlslangToSpv.cpp`: the l-value, the right side, the load of the left,
+  the operation, the store), read from its source and not run. (2) *The
+  value of an assignment through a swizzle or a vector component was the
+  vector as it was.* `vec3 a = vec3(0.0); vec3 b = vec3(0.25); a.x = b.x
+  = 1.0; Color = vec4(a.x, b.x, 0.0, 0.0);` gave (0.25, 1, 0, 0) for (1,
+  1, 0, 0). In `Interpreter.store` the swizzle branch and the
+  vector-component tail of the index branch both ended `return base, bt`:
+  the whole vector read BEFORE the write, typed as the vector, where a
+  variable, a field, an element and a column answer what was written.
+  *What the read found with it*: `a.xy = b.yz = vec2(0.5, 0.75)` left
+  `a.xy` at the old `b.xy`; `a[1] = b[2] = 1.0`, by a number or by a
+  variable index, the same; `float f = (a.x = 0.5)` read 0.25; `(a.x +=
+  1.0)` answered the `a.x` from before the sum; `if ((a.x = 0.75) > 0.5)`
+  was not taken; `sq(a.x = 0.5)` squared 0.25; `m[1].x = m[0].y = 2.0`
+  and `m[1][0] = m[0][1] = 2.0` wrote the inner one alone (the outer got
+  the column as it was); `s.f = a.x = arr[1].y = 0.5` left `s.f` and
+  `a.x` at 0. *And a text every driver compiles raised.* The value was
+  typed as the whole vector, so `vec2 c = p + (a.xy = vec2(0.5));` was
+  `ShaderError: cannot combine vec2 with vec3` when a lane reached it,
+  and `m * (a.zy = v)` and `dot(p, a.xy = v)` were NumPy's `ValueError`
+  on the two shapes. Both branches answer what a read of the target finds
+  after the write, as the other four do: the components written, typed as
+  the swizzle (`rt.sw(merged, idx)`, `GType(bt.base, len(idx))`), and the
+  component read back through the same index (`subscript`: a per-lane
+  index answers per lane). It is what was written, not what was handed
+  over -- "an r-value with the type and precision of lvalue-expression":
+  `(k.x = 2.5)` of an `int3` in the HLSL dialect is 2, and `(k.x = 7) /
+  2` of an `ivec3` is 3. *The value is read back only when something
+  reads it.* A statement, the step of a `for` and the left of a comma
+  (`Interpreter.effect`), `++` and `--`, an `out` argument written back,
+  and each write on the way to a nested target (`a[i].y = x` writes
+  `a[i]` back) read no value: `store` is told (`used`) and answers
+  nothing there. Read back every time, the fix charged a statement for a
+  read nobody makes: twenty writes through a per-lane component index
+  (`v[k] = s;`, measured as above) went from 255 ms to 280, a tenth,
+  three rounds running. Told, they are 255 and 259 at the best of thirty
+  and 270 and 269 at the median: the work they did. (An element or a
+  column written through an index fetched its answer every time and
+  dropped it; a statement no longer does.) *The name check.*
+  `shaders/names.py` types an assignment to anything but a plain variable
+  as nothing it judges, before and now, and is the file it was, byte for
+  byte: no text is refused that compiled (held below). What its silence
+  leaves to the run: a text that used the old vector AS a vector -- no
+  driver compiles one -- ran, and is told the width when a lane reaches
+  it. `vec3 c = b + (a.xy = v)` is `cannot combine vec3 with vec2` (it
+  added the old `a`), and `(a.x = 1.0).y` is NumPy's `IndexError` (it
+  read the old `a.y`); in a branch no lane takes both still run. The
+  run's type for every assignment is now the type the name check computes
+  for its target, so it could say both where they are written: left,
+  below. *Nothing that compiled and ran correctly is refused or moves.*
+  Held five ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head and on the changed tree, the checks compared line by
+  line: 13737 checks pass and 32 FAIL lines are printed before (each the
+  `halcyon-1.89.0.zip` no fresh container has beside the package), 13793
+  pass and the same 32 lines are printed after, character for character
+  and in the same order; no check is lost, the 13737 stand in the order
+  they stood in (35 of their lines print a run's own detail after the
+  check -- a timing, a thread id, a temporary directory, the order a set
+  prints in -- and differ in that alone) and the 56 more are the new
+  ones. Every compile and every run the suite makes, repeated by the
+  unchanged front-end imported beside the changed one on the same
+  uniforms and inputs: 4035 distinct sources through `try_compile` (3523
+  compile in both to the same outputs, uniforms, inputs and warnings, 512
+  are refused in both in the same words, none differs) and 10637 runs of
+  2709 distinct programs. Outside the three new tests every run returns
+  the same arrays -- values, shapes and dtypes -- and the same discard
+  mask (5 raise, the same error in both): 10402 runs of 2482 programs.
+  The other 235 are the new tests' shaders, 211 of which answered
+  otherwise before. The suite's runs execute 102734 compound assignments
+  over 115.7 million live lanes; each evaluated its right side twice
+  before. *The engine's own GLSL*, asked because the simulators run it
+  through this interpreter: does any pass hold a compound assignment
+  whose right side writes? The enumeration of `tests/glsl_strict.py` with
+  a recorder standing where glslang stands (every engine model at every
+  rate, shadows off and on, every console type and option, the cel
+  masters, the shadow kinds, the post stages, the sky and raster
+  fragments, the coded shaders by node name, the emission routes: 561
+  distinct texts, 551 fragment and 10 compute) holds 19335 compound
+  assignments in the fragments, parsed by this front-end and walked for
+  what writes -- `++` and `--`, an assignment, and a call of any function
+  that has an `out` parameter, or that writes a global or discards,
+  itself or through what it calls -- and 50 in the compute texts, which
+  this front-end does not parse (their right sides were read as tokens:
+  no `++`, no `--`, no assignment, no call at all). None writes, and none
+  uses the value of an assignment through a field, a swizzle or an index.
+  The same walk over every source the suite hands the compiler and the
+  compiler takes (3523: the simulators' own pass texts, the ray kernels,
+  the ink pass, the sky, the twins, the tests') finds 43912 compound
+  assignments in the 1391 the engine itself asks for, none writing; 4117
+  in the 633 the other test modules ask for, ONE text writing; and in
+  `tests/test_shaders.py` the 152 sources of the three new tests and no
+  other. The one is an engine text off the deferred road: the
+  per-material shader `gpu/material.assemble` builds
+  (`capability.material_shader`, which nothing calls at run time; the
+  suite compiles it in `test_assembled_material_shader_matches_cpu`) sums
+  its lights as `total += hal_one_light(...)`, and `hal_one_light`
+  reaches `hal_evaluate2`, which leaves a coloured diffuse in the global
+  `hal_dif_rgb` for its caller to read. Evaluated twice it wrote the same
+  value twice: the frame is the same bits before and after, and each
+  light was computed twice. (The deferred pass calls it in a declaration,
+  `vec4 ds = hal_evaluate(...)`, and adds to its sums on lines of their
+  own.) 6000 seeded random programs of what ran correctly before (every
+  scalar, vector and matrix type, the ten compound operators, plain and
+  chained assignments through variables, fields, elements and columns,
+  swizzle and component writes as statements, branches and loops: 36385
+  compound assignments, no right side writing) were compiled and run by
+  the unchanged front-end and the changed one: all compile and run in
+  both, to the same bits and dtypes. 6000 more with `i++`, calls that
+  write and assignments on the right, and the value of swizzle and
+  component assignments, mixed in (42814 compound assignments): the 629
+  in which the scan above finds neither are the same bits; of the other
+  5371, 405 are the same bits, 2782 differ and 2184 raised before and run
+  (the vector's width, as above); none is newly refused and none newly
+  raises. Switched off one at a time, the first fix alone moves 1925 of
+  them, each with a writing right side, and the second alone 4383, each
+  using such a value; with both off all 12000 are the old run bit for bit
+  -- the split of `binary`, `effect` and `used` move nothing by
+  themselves. And 42 of 44 mutations of the fix each fail the tests; the
+  two that do not change nothing a shader can observe (the sum handed to
+  `store` under the right side's type, which a conversion passes through;
+  the swizzle's value answered for the lanes outside the branch, which
+  nothing stores) -- no one of the 12000 seeded programs tells either
+  from the fix. What IS newly refused is nothing, at compile time; when
+  run, the two texts above that no driver compiles. What changes value
+  is, by intent: a compound assignment whose right side writes, and an
+  expression that uses the value of an assignment through a swizzle or a
+  vector component -- and what such a text raised on, runs. *Seen and
+  left* (each reproduced; none is one of the two): a PLAIN assignment
+  still evaluates its right side before the index of its target, where
+  the language -- and `op=` here -- takes the left first: `a[i++] =
+  float(i) + 1.0` from 0 writes 1 to `a[0]` (a driver: 2) and `a[i] =
+  float(i++) + 1.0` writes `a[1]` (a driver: `a[0]`); only a target whose
+  index writes, or reads what the right side writes, can tell. `?:`
+  evaluates both of its arms for every lane and selects, and `&&` and
+  `||` evaluate both sides: `true ? i++ : j++` moves both, `false && (i++
+  > 0)` moves `i` (the language evaluates one arm, and the right side
+  only when the left has not settled it). `switch (i++)` evaluates its
+  selector once for every `case` it is compared with -- the parser lowers
+  a switch to an if / else-if chain that repeats the expression -- so
+  from 1 `i` ends at 4 and no case runs; and a `case` with no statement
+  does not fall into the next (`case 0: case 1: x = 2.0;` leaves `x`
+  alone for 0). A swizzle that names a component twice is accepted as a
+  target (`a.xx = vec2(0.5, 0.75)` leaves 0.75), which the language
+  refuses. The name check does not type the value of an assignment
+  through a field, a swizzle or an index, so the two texts above are
+  refused by the run and not where they are written. `m *= 2.0` raises
+  with `m * 2.0`, as the entry above left it. And a component of a `uvec`
+  at 2^31 or above reads back negative (`uvec3 u = uvec3(0xfffffffeu);
+  float(u.x)` is -2 for 4294967294): an unsigned vector is held as int32,
+  where a `uint` is held wide. Pinned in `tests/test_shaders.py` (three
+  tests, 56 checks: each reported shader at 1, 2, 3, 4 and 7 lanes; every
+  compound operator the parser knows and every kind of target with `i++`
+  on the right; the order, by seven texts; a seed advanced under a
+  per-lane trip count and `++` on the right under a branch; the calls
+  counted; float, vector, int and uint chains whose right sides write
+  nothing held to NumPy's float32 operation for operation; chains through
+  swizzles, components, columns, fields and elements; the value's type
+  and width; per-lane chains under a branch; the reads counted, fourteen
+  statements; and 150 seeded programs of plain, chained and compound
+  assignments, 1811 of them, every lane equal to a plain-Python run of
+  the same program). On the unchanged interpreter 49 of the 56 fail; the
+  7 that pass are the ones that hold what must not move.
+- **A float vector the Coded Shader builds from ints is float32 (it was
+  held as an int array, and arithmetic on it ran in float64).** `int q =
+  3; vec2 g = vec2(q, q) * 0.1 * 0.7;` answered 0.21 -- both products
+  taken in float64 and rounded once, where the value was stored -- where
+  two float32 products answer 0.21000001. The entry above lists it under
+  *Seen and left*; reproduced headless (`try_compile(src)`, then
+  `prog.run({}, {}, 4)`) on `claude-cloud` at `f959f6d`, the merge of
+  that entry's branch (measured on the same tree before `claude-cloud`
+  held it: `31aa3f1` with `2dcc4aa` merged in). It is the drift R243
+  removed for `float(u)` and for a vector with a Python literal in it
+  (`Interpreter.constructor`, `builtins._f32_only`), left standing for
+  the vector that has no float part at all. *The root.*
+  `Interpreter.constructor` builds a vector with `rt.vec(t.n, *parts)`
+  and converted the int, uint and bool vectors alone. `rt.vec` joins the
+  parts and `_f32_only` converts a FLOAT join: ints alone stayed the
+  int32 array NumPy made of them (uints an int64 one, bools a bool one),
+  typed `vec2`. `Interpreter.coerce` converted where the source's BASE
+  differs from the destination's, and both said float; so the int32
+  array met a float32 scalar, NumPy answered float64, and the chain ran
+  on at that precision until something stored it. A vector with one
+  float part was float32 already. A declaration hid most of it -- `vec2
+  g = vec2(q, q);` converts, because there the two types are the same
+  OBJECT and `coerce` held its rule for that case alone -- so the ints
+  survived only in a vector USED where it is built, or reached through a
+  swizzle, a ternary or a binary result, whose types are equal and not
+  the same object. *It was not only a last bit.* The same array gave
+  other NUMBERS wherever it was used as the float it was typed: a
+  component written into one was cut to an integer (`vec2 g = vec2(1,
+  2).yx; g.x = 0.5;` read 0, and so in a function's parameter and after
+  a ternary); two of them added or multiplied as int32 and wrapped
+  (`vec2(2000000000, 1) + vec2(2000000000, 1)` gave -294967296,
+  `vec2(100000, 3) * vec2(100000, 3)` 1410065408); an int no float32
+  holds was never rounded (`vec2(16777217, 3).x - 16777216.0` gave 1);
+  two built from bools added as bools (`vec2(true, true) + vec2(true,
+  true)` gave 1) and one negated raised `TypeError` out of NumPy; and a
+  vector written whole to an `out` left the program as a float64 array.
+  *Measured before anything was decided.* Converting changes the last
+  bit of any shader that builds a float vector from ints and computes on
+  it, and the suite compares the GLSL simulators with the CPU bitwise:
+  so, first, does any engine pass do that? The whole suite (`python3 -m
+  halcyon.tests.run_all`) was run with the unchanged front-end imported
+  beside the changed one. Every `Program.run` -- the engine's texts
+  reach it from `gpu/shade`, `gpu/sky`, `gpu/ink`, `gpu/craster`,
+  `gpu/rtrace`, `core/nodeeval` and `tests/fakedevice`, and from the
+  tests that run an engine text by hand; `device.preflight` compiles and
+  runs nothing -- was repeated by the unchanged front-end on the very
+  same uniforms and inputs, the two results compared as bytes (values,
+  shapes, dtypes, the discard mask), and in both every expression's
+  value was checked against its type where it was evaluated: outside the
+  shader tests 9651 runs of 1977 distinct sources, 47.4 million lanes.
+  Those sources were also typed by the front-end's own name check for
+  where such a vector is WRITTEN, a lane reaching it or not. The answer
+  is yes: the engine's GLSL builds one and computes on it in eight
+  statements, three idioms. (a) *A texel address taken from a uv*, four
+  times: `ivec2 gbsz = textureSize(hal_gb_ids, 0); ivec2 gbpx =
+  ivec2(clamp(screen_uv * vec2(gbsz), vec2(0.0), vec2(gbsz) -
+  vec2(1.0)));` in the G-buffer read (`gpu/gbuffer.py`) and the same in
+  `gpu/material.py` over `hal_uvgrad` (twice) and `hal_gb_idslin` --
+  built by a lane in 1447 of the 1977 sources, 9136 times. `vec2(gbsz)`
+  was an int array, and the product, the difference and the clamp ran in
+  float64. Nothing computed from it moves: the result goes straight into
+  an `ivec2`, whose constructor cuts it, and at a texel centre -- the
+  only place these reads are asked, `(x + 0.5) / W` -- the float32
+  product is `x + 0.5` to a few parts in ten million, nowhere near the
+  half texel that would cut it to another `x`. (On a texel EDGE, `uv = k
+  / W`, which the reads never ask for, the float64 product fell a texel
+  short of a driver's float32 one at 3364 of the 7199 edges of a
+  7200-pixel row; the simulator is the driver's there now.) (b) *An int
+  vector over 255*, `Color = vec4(vec3(o) / 255.0, t.a);`, three times
+  in the two N64 Video Interface stages (`gpu/stages_vi.py`), written in
+  three of the sources and built by a lane in one. It does not move
+  either: it is ONE division, and a float64 quotient rounded once to
+  float32 is the float32 quotient. (c) *The Blender Internal Voronoi's
+  feature point*, `vec3 pt = bi_hpntv(hi) + vec3(c);` of an `ivec3 c`
+  (`gpu/procedural.py`, `bi_voronoi`): a hash point plus its cell.
+  `vec3(c)` was an int array, the sum was float64, and `pt` stayed
+  float64 through the distance taken from it and into the `pa[]` it is
+  stored in -- its declaration converted nothing, the sum's type being
+  equal to `vec3` and not the same object. **This one moves**, and it is
+  all that does. Seven of the sources carry the statement and a lane
+  reaches it in one, which returns other bytes in 2 of its 13 runs:
+  `tests/test_legacy.py`'s twin of the BI textures against
+  `core/bitex.py` (thirteen modes at 256 points), in the two modes that
+  reach `bi_voronoi`. Both move TOWARD the CPU's NumPy float32, the
+  reference the twin is held to. Voronoi (Minkowski): 215 lanes move,
+  every one of them nearer; 41 lanes were the CPU's bits before and all
+  256 are now; the largest distance goes from 4.17e-07 to 0. Crackle: 70
+  lanes move, 59 nearer and 11 farther; 186 lanes were the CPU's bits
+  and 231 are; the largest distance goes from 1.85e-05 to 1.43e-05 (what
+  is left is its near-ties, as the test says). The other eleven modes do
+  not move by a bit. Both checks pass at their 1e-4 bar before and
+  after; what changes is the distance they print (`GPU twin: voronoi
+  minkowski  max diff 4.17e-07` prints `0.00e+00`, `GPU twin: crackle
+  max diff 1.85e-05` prints `1.43e-05`), and the constructor alone,
+  switched on over the unchanged code, gives exactly these values. One
+  more engine text held a float as float64 without building a vector:
+  the node emitters write a whole-number socket value as an int
+  (`Emitter._m` formats 1.0 as `1`), so the Hue/Saturation node's
+  `mix(c.rgb, rgb, clamp(1, 0.0, 1.0))` and the Map Range node's
+  `max(abs((1) - (0)), 1e-8)` handed a builtin an int beside floats, in
+  the two sources that two tests assemble by hand (the deferred pass
+  lifts such a constant into a texel, `hal_MV`, and no pass it runs
+  holds one). Those are (5) below, and their outputs do not move. (The
+  emitters write a whole-number colour the same way -- `vec4 _v18 =
+  vec4(1, 1, 1, 1);` in four sources a third test assembles by hand, and
+  a palette's unrolled entry `e = vec3(0, 0, 0);` (`gpu/emit.py`) in one
+  deferred pass. Each is declared or assigned where it is built, which
+  converted it then as now, and nothing was computed from the ints.)
+  Every other run outside the shader tests -- all but those 2 of the
+  9651 -- returns the same bytes and dtypes from both front-ends, and
+  nothing else the suite runs there held a float as anything else,
+  before or after. `gpu/stages.py` knew: its gamma-2 resolve writes
+  `vec3(float(ii.r), float(ii.g), float(ii.b))` with a comment naming
+  the simulator's `vec3(ivec3)` as "a front-end blind spot this pack's
+  twin test found" -- the one place an engine pass had met it and
+  written around it. The text stays as it is pinned; the comment says
+  the blind spot is gone. *The change.* A value typed float is held as
+  float32, and five places make it so. (1) `Interpreter.constructor`
+  converts a float vector where it is built, whatever its parts -- the
+  root, and by itself the reported shader and the Voronoi above. (2)
+  `Interpreter.coerce` converts for a float destination whichever type
+  object names it: every operand of an operator, every declaration,
+  assignment, argument, returned value, field and ternary arm goes
+  through it, so nothing typed float reaches arithmetic as another dtype
+  whatever built it (its comment already said "a float destination is
+  float32, full stop", and the rule held for one object). The other
+  three are where an int array, rightly typed int, met a float without
+  being converted, and NumPy answered float64 in the same way: (3) a
+  write to an array's element was merged in as it came, where a variable
+  and a struct's field are converted (`float a[3]; a[0] = q;` left the
+  element float64) -- `store` converts it to the element's type; (4) a
+  matrix times a vector ran its sum in float64 for an `ivec3`
+  (`mat2(0.1, 0.1, 0.7, 0.7) * ivec2(3, 7)` gave 5.1999998 where the
+  same matrix times `vec2(3.0, 7.0)` gives 5.2000003) -- `binary` hands
+  the vector over as floats; (5) a builtin was handed its arguments as
+  they were evaluated, so `clamp(x, 0, 5)`, `max(x, 1)`, `max(q, 0.5)`,
+  `mix(x, 3, t)` and `smoothstep(0, 1, x)` came back float64 and
+  `outerProduct` of two `ivec2` was a matrix of ints -- `call` converts
+  the numbers of a builtin that answers a float, as a driver converts an
+  int argument on the way in. A bool is left a bool (`mix` selects by
+  one), a builtin that answers an int keeps its ints (`max(a, b)` of two
+  ints), and nothing is converted where a sampler is read (`texelFetch`
+  addresses a texel with its ints: 16777217 is not a float32). *The
+  quotient of two ints is held as it was.* The entry above kept it
+  NumPy's float64 so that `vec2(n / 2, n / 2) * 0.1 * 0.7` would not
+  move, because from an int32 quotient the constructor would have built
+  an int array. That reason is gone -- the vector is float32 from either
+  -- and the pin holds bit for bit as it stands; its comment says so
+  now, and a second check beside it runs the same chain from the
+  quotient through an `int` variable and from the plain `int` the
+  float64 stood in for. How the quotient is held is no longer tied to
+  this, and is left (below). *What moves, and which way.* No check
+  changes state. Two print another number, the Voronoi twin's two
+  distances above, both smaller: toward the float32 reference. Beyond
+  the suite, what moves is a Coded Shader on the CPU road, and always
+  toward float32: 240 seeded chains (a vector of two ints, then two to
+  five of `+ - * /` against written floats and int-built vectors, in one
+  expression) are NumPy's float32 chain bit for bit, where the unchanged
+  front-end answered 107 of them and rounded the other 133 from float64.
+  The moves are a last bit wherever the old value was a float64 chain
+  rounded once (the vector, a component or swizzle of it, a ternary of
+  it, a matrix times it or times an `ivec`, an int stored in a float
+  array, a builtin given an int beside a float); the number itself in
+  the cases under *It was not only a last bit*; and a float32 array
+  where an `out` was float64. The deferred pass, which inlines the same
+  text for a driver, always computed the new value: the two roads
+  disagreed and now do not. Three side effects of (3), each what a
+  variable of the type already did: an `int` element given a float is
+  cut (`int a[2]; a[1] = 2.75;` held 2.75), a `uint` element given a
+  negative int wraps, and a scalar or a wider vector written to a vector
+  element fills or is cut where it raised `ValueError`. The cost is a
+  dtype test where a conversion is asked: on 120 of the seeded shaders
+  below, 5 % at 64 lanes and nothing measurable at 20000. *Nothing that
+  compiled and ran is refused, and nothing else moved.* The change is in
+  five methods the run calls; nothing a compile reads is touched. Held
+  four ways. The suite on the unchanged head and on the changed tree,
+  the checks compared name by name and in order: 13737 pass and 32 FAIL
+  lines are printed before (each the `halcyon-1.89.0.zip` no fresh
+  container has beside the package), 13785 pass and the same 32 lines
+  after, character for character and in the same order; no check is lost
+  and the 48 more are the new ones. (What a check prints beside its name
+  differs in 39 of them between the two runs: timings, thread ids,
+  temporary paths, the order of a printed set -- and the two distances.)
+  Every run the suite makes, as above; in the shader tests themselves,
+  1588 runs of 792 sources, the 338 that differ are the new checks' own
+  shaders. In the changed front-end no value typed float is held as
+  anything else at any node of any source the suite runs, the engine's
+  included -- but for the one check that hands a float array uniform
+  over as ints, to show its uses convert. 6000 seeded random shaders
+  written the way a driver accepts and the old constructor mishandled --
+  ints, uints and bools as the parts of float vectors, written ints in
+  `min`, `max`, `clamp`, `mix`, `step` and `smoothstep`, an `ivec` times
+  a matrix, ints stored in a float array, through swizzles, ternaries,
+  functions, branches and loops -- were compiled and run by both: 2049
+  return the same bits and dtypes, 1367 the same values with a float64
+  output now float32, 2567 other values, and 17 raised `TypeError`
+  before and run (a bool-built vector negated or subtracted). With the
+  five conversions switched off in the changed front-end all 3951 are
+  the old result bit for bit, so the five are all that changed (each
+  alone, switched on over the old code, moves 1985, 3726, 6, 782 and
+  2806 of them in the order above; `coerce` and the array element can be
+  switched off alone without one result moving, because what they leave
+  is converted at its next use -- they are what keeps the value float32
+  where it is HELD, which the check on every node pins). The unchanged
+  front-end held some float as another dtype in 5996 of the 6000 and the
+  changed one in none. And 6000 more with an int nowhere it went wrong
+  (a float part in every float vector, floats to the builtins, float
+  vectors to the matrices) -- all 6000 the same bits and dtypes from
+  both, and every float float32 in both. 17 of 17 mutations of the
+  change each fail the tests: every conversion removed in turn, the
+  constructor leaving ints, uints or bools, the argument rule leaving a
+  float, an int or a uint, converting a bool, converting where a sampler
+  is read, skipping a matrix result, or converting for an int result.
+  What changes value is, by intent: a float vector with no float part
+  and what is computed from it; an int beside a float in an array
+  element, a matrix product or a builtin; and what is stored into an
+  array's element. *Seen and left* (each reproduced; all but the last
+  three are a value typed INT held as something else, the opposite
+  looseness, and none is asked for here): a declared `ivec2 p;` is a
+  float32 array (`Interpreter.zero` makes every vector one), so `p.x =
+  16777217;` reads back 16777216; `uvec2(4000000000u, 1u)` goes through
+  int32 and `u.x == 4000000000u` is false, where a `uint` scalar holds
+  it; a builtin typed by its first argument answers a float typed int
+  when handed an int beside floats (`int z = clamp(q, 0.5, 2.5);` holds
+  2.5, `mix(1, 2, 0.3)` is 1.3 typed int -- a driver takes the float
+  overload); the quotient of two ints is still held as float64, exact
+  and typed int, so `int h = 6 / 2; h * 1000000000` is 3e9 where an int
+  wraps to -1294967296; a bit operator with a float operand (`3 & 1.0`,
+  which no driver compiles) is typed float and held as ints until the
+  next operator converts it; and a float array uniform is bound as the
+  caller hands it -- its uses convert, the binding does not, and on the
+  node an array uniform is one socket, as a `uniform mat3` is; and the
+  node emitters' `1` for 1.0, which a driver converts and the simulator
+  now does too. Pinned in `tests/test_shaders.py`
+  (`test_a_float_vector_is_float32_whatever_it_is_built_from`, 47
+  checks, and one more beside the exact-quotient pin: the reported
+  shader and 23 other ways to 3 * 0.1 * 0.7, each the float32 chain bit
+  for bit; the numbers that were wrong; 511 ints across the 32-bit range
+  lane by lane; the 240 seeded chains; every value typed float at every
+  node of 548 shaders; a float array uniform handed over as ints; what
+  stays -- the int, uint and bool constructors, an int-answering
+  builtin, `mix` by a bool, a texel address past 2^24 -- and the
+  engine's own two: the Voronoi feature point as the float32 sum at 256
+  points, and the texel address at every centre of five frame sizes up
+  to 16384 across). 42 of the 48 fail on the unchanged front-end; the
+  other 6 pin what did not change, and that the two references differ.
+- **The Coded Shader's arrays sized by a constant expression.** `const int
+  N = 3; float a[N];` declared ONE float -- the first of the *Seen and
+  left* of the entry above, and what that entry kept two refusals loud for.
+  The source went through `shaders/compiler.try_compile` with error `None`;
+  then `a[0] = 0.5; Color = vec4(a[0], a[2], 0.0, 1.0);` answered (0.5,
+  0.5, 0, 1) -- `a[2]` read `a[0]` -- `a[1] = 0.5` raised `ShaderError:
+  index 1 is out of range for float`, and the loop that fills the array
+  (`for (int i = 0; i < N; i++) a[i] = ...`) raised `float is not an array,
+  a vector or a matrix: a variable index cannot write to it`. A read
+  through any index answered the one float without a word. `#define N 3`
+  worked: the preprocessor had put the number there before the parser
+  looked. Reproduced headless first (`try_compile(src)`, then `prog.run({},
+  {}, 4)`) on `claude-cloud` at `31aa3f1` with the entry above merged in
+  (`d289722`, which is tree for tree what `claude-cloud` became at
+  `f959f6d`; on `31aa3f1` alone, which that entry had not reached, the same
+  float under the older errors). *The root.* `Parser.parse_array_suffix`
+  (`shaders/parser.py`) handed the expression in the brackets to
+  `_const_int`, which knew a number, and a minus in front of one, and
+  answered 0 for anything else -- and 0 is how a declarator WITHOUT
+  brackets is told apart. So a size the parser could not read was no array
+  at all: a plain `float`, in each of the four places the one suffix parser
+  serves (a global, a local, a parameter, a struct's field). The expression
+  itself was dropped where it was parsed, so the name check
+  (`shaders/names.py`), which walks the tree, never saw it: `float
+  a[UNDECLARED];` compiled too. *A size is a constant expression, computed
+  where it is parsed* (`Parser.array_size`). It is what the language says
+  it is (GLSL 4.3.3): a number; a `const` declared above the brackets with
+  a constant initialiser, global or local; and an operator, a constructor
+  or a builtin function applied to those -- `N`, `N * 2`, `N + 1`, `(N + 1)
+  / 2`, `N > 2 ? N : 2`, `int(R) + 1`, `max(A, B)`, a component, an element
+  or a field of a constant (`D.y`, `T[1]`, `K.n`), and constants made of
+  constants to any depth (followed with a list, not by recursion: 3000 deep
+  is pinned). Its type has to be int or uint and its value at least 1. The
+  size written in an array constructor's brackets (`float[N](...)`) is a
+  size by the same rule -- it was parsed and dropped as well, and
+  `float[UNDECLARED](1.0, 2.0)` compiled -- and then informative, as it
+  was: the array is as long as its arguments. *One arithmetic.* The parser
+  does not compute a size with an evaluator of its own: it hands the
+  expression to the interpreter's `Interpreter.expr` (`interp.fold`), each
+  constant first converted to its declared type as its declaration converts
+  it. The number in the brackets is therefore the number the same
+  expression gives in the body of the shader -- `N / 2` is cut toward zero
+  in both, by the one line the entry above put in `binary` -- and a loop
+  bound written like a size is that size. *On seven lanes, not one*: more
+  lanes than a vector or a matrix has components, columns or rows, as a
+  frame has. What this interpreter cannot compute in a frame -- a matrix
+  divided by a scalar, which the entry above left raising, and HLSL's
+  `fmod` of a vector and a scalar -- goes through on one or two lanes,
+  where the shapes happen to fit, and a size taken there (3, for `const
+  mat2 M = mat2(4.0) / 2.0; const int N = int(M[0][0]) + 1;`) is a number
+  the same constant never runs to in a frame (1: its failed initialiser
+  reads zero). On seven lanes it raises as it does in a frame and the size
+  is refused (`array size cannot be evaluated (ValueError: ...)`). The name
+  check walks the expression before it is computed
+  (`names.check_constant`), so what is wrong in a size is refused in the
+  words it is refused in anywhere else (`swizzle 'z' out of range for
+  ivec2`, `max() takes 2 arguments, got 1`). *Which constant a name is.*
+  The parser keeps the scopes the interpreter and the name check build --
+  the root, a function's parameters, a block, the head of a loop; an `if`
+  arm and a `switch` case are blocks of their own -- and records EVERY
+  declared name in them (`Parser.declare`): its constant, or the words for
+  why it is not one. So an `int N` in a block hides the `const int N` above
+  it, and a size that names it there is refused for what it is instead of
+  given the outer 3; a constant is in scope from the statement after its
+  declaration, whose initialiser still saw the outer name (`const int N = N
+  + 1;` is 4 below a global 3); a constant of a block, a loop or another
+  function is gone outside it. *The scopes cost no depth of Python's
+  stack*: each is opened and closed in line, never through a helper that
+  calls the parse. (The first cut used one, a frame per level of nesting,
+  and the independent read of that commit found what it cost: a chain of
+  400 `else if`, which compiled, was `shader too deeply nested`.) The
+  deepest nesting that compiles is the same number in both trees for each
+  shape measured: 484 levels of `else if`, of `if`, `for`, `while`, `do`
+  and of blocks, 329 of `switch`, 52 and 53 of parentheses in a block and
+  in a function, 990, 988 and 908 terms of a `const` initialiser at the
+  top, in a function and forty blocks down. *Nothing is computed for a
+  shader whose sizes are numbers.* A `const` is recorded when it is
+  declared -- a walk of its initialiser that finds the constants it names,
+  no arithmetic -- and evaluated the first time a size names it, once
+  (`Parser.compute`). A number in the brackets takes the road it took
+  (`_const_int`). *Decided: what is not a size is a compile error.* Each of
+  these declared a float, compiled, and ran for as long as the shader
+  touched `a[0]` alone; a driver compiles none of them, and on the GPU road
+  -- where the Coded Shader's text is inlined in the deferred pass (`float
+  a[_cn0_N];`) and the driver computes the size itself -- the port handed
+  the text over as it was written. Each is refused at the line of its
+  bracket now, wherever that stands (a function nothing calls, a branch no
+  lane takes), and `gpu/emit._port_code_node` refuses the same source
+  before a driver sees it (`the coded shader does not parse: ...`). *A name
+  nothing above the brackets declares*: `line 3: undeclared identifier
+  'UNDECLARED'`, the name check's words without the hint a varying gets
+  there (declaring one would not make it a constant). That includes a
+  constant declared BELOW the size, which is a driver's answer too (the
+  body of a function reads a global wherever it is written, here; a size
+  does not). *A size that is not a compile-time constant*, GLSL's own rule:
+  `line 4: array size is not a compile-time constant: 'count' is a uniform`
+  -- and `is an input`, `is not declared const`, `is a parameter` (const or
+  not), `is a cbuffer's member`, `'n' has no initialiser`, `the initialiser
+  of 'n' is not constant ('count' is a uniform)`, `three() is the shader's
+  own function`, `nope() is not declared above it`, `texture() is not
+  evaluated at compile time`, `it assigns`, `it writes (++ or --)`, `it
+  holds a comma`. *A constant that is not an int*: `array size must be an
+  int, this is a float` (a `const float`, `N * 1.5`, a bool, a vector). *An
+  int that is no size*: `array size must be at least 1, not 0` -- a
+  constant that is zero or below, and the number 0 written out, which
+  declared the same float (`float a[-1];` was `float a[];`); and `1 / 0` is
+  `array size does not fit an int`. *A number in the brackets is the size
+  it was*: `3`, `3u`, and -- this front-end's own latitude, no driver's --
+  `3.0` as 3; `[]` is sized by its initialiser. One spelling is new: `float
+  a[0x10];` failed the compile with `TypeError: float expected at most 1
+  argument, got 2` (`_const_int` called `float(text, 0)`) and is 16. *The
+  builtins a constant may call* are the ones written down as such
+  (`builtins.CONSTANT`: the trigonometric, exponential, common, geometric,
+  matrix and relational functions, and their HLSL spellings) -- not a
+  texture read, a screen-space derivative, `clip`, or Halcyon's own
+  extensions, which no driver has to fold. The shader's own function is
+  never a constant, by the language's rule; and since a function the shader
+  defines hides the builtin of its name in every call when it runs,
+  wherever it is defined, a size computed through `max` in a shader that
+  goes on to define `max` is refused with it. *A uniform array and its
+  socket.* The one place a named size had been doing something a shader
+  could lean on: `uniform float w[N];` was a float uniform, the node gave
+  it its one float socket, and every `w[i]` read that socket. As the array
+  it now is, it would have met on the node what an array sized by a number
+  met already. The node's evaluator (`core/nodeeval.n_halcyon_code`) handed
+  the program the socket's value as it came, one float per lane, where the
+  program takes an array's elements; the run indexes what it is handed as
+  the list an array is, so `w[1]` of a `uniform float w[3]` was LANE 1's
+  value for every lane. The evaluator now hands an array its socket's value
+  as every element, each converted as a uniform of the element's own type
+  is (`Interpreter.adapt`), as a scalar fills a vector: `uniform float
+  w[N]` draws on the node what it drew, and `uniform float w[3]` draws it
+  too. (The node still has one socket for an array: its elements cannot be
+  set apart there.) The interpreter itself is as it was -- a program run
+  with the array's own elements reads them element by element, a list of
+  them or one array with an element a row (the older latitude
+  `builtins.sel` speaks of), and a named size reads them as a numbered one
+  does. (The fill was first put in `Interpreter.adapt`, where it took an
+  array of rows for one value: caught before it was pushed further, by that
+  comment, and pinned.) *Nothing that compiled and ran correctly is
+  refused, and nothing else moved.* Held six ways. The suite, `python3 -m
+  halcyon.tests.run_all` on the unchanged head (`d289722`, the tree of
+  `claude-cloud` at `f959f6d`) and on the changed tree, the checks compared
+  line by line: 13737 checks pass and 32 FAIL lines are printed before
+  (each the `halcyon-1.89.0.zip` no fresh container has beside the
+  package), 13862 pass and the same 32 lines are printed after, character
+  for character and in the same order; no check is lost and the 125 more
+  are the new ones (`claude-cloud` at `31aa3f1` alone: 13671 and the same
+  32 lines; the 66 between are the entry above's). Every source the suite
+  hands the parser, parsed by the unchanged parser imported beside the
+  changed one: 4583 distinct sources (text, dialect and defines). Outside
+  the new tests 3807 give the same tree and the same struct table, node for
+  node, and 4 are refused by both in the same words; all 379 that differ
+  are the new tests' own (177 parse to an array where they parsed to a
+  float, 200 are refused where they parsed, 2 sizes in hex parse where they
+  failed; the other 393 of the new tests' sources give the same tree). The
+  tree is all the rest of the front-end is handed, so the same tree is the
+  same program; and the one line outside the front-end, the evaluator's, is
+  reached by a uniform ARRAY alone, which no source of the engine's and no
+  other test declares. Every size those sources declare was counted where
+  it is read: 367 (a declarator's or an array constructor's) outside the
+  new tests, each a number of 1 or more, and not one expression computed
+  for them -- the engine's own passes size their arrays with numbers, as
+  the grep said. 4000 seeded programs (globals, uniforms, a struct's field,
+  a parameter and locals in nested blocks, branches, loops and switches,
+  six element types, one in five in the HLSL dialect), each written twice.
+  With numbers for sizes, both parsers build the same tree, 4000 of 4000,
+  and the unchanged and the changed front-end run them to the same bytes.
+  With each size spelled through the constants in scope (`K1`, `K2 + 1`,
+  `K3 - 2`, `K1 * 3`, `(K2 * 2 - K2) / 4 * 5`) the changed parser builds
+  the tree of the numbered spelling, 4000 of 4000 -- a size is a number in
+  the tree -- and the program runs to the numbered program's bytes; the
+  unchanged front-end compiled 835 of those 4000, ran 384, and answered the
+  numbered program's bytes for 365 and other numbers for 19: the aliasing,
+  in silence. 240,000 generated and token-scrambled programs, from the
+  generator the independent read wrote: 238,935 size their arrays with
+  numbers of 1 or more or have none, and of those 60,855 give the same tree
+  in both parsers, 178,001 are refused by both in the same words and 79
+  differ -- each by the size in an array constructor's brackets (with that
+  one check switched off the parsers agree on all 238,935), and each
+  refused by both front-ends: 70 by both parsers, the changed one naming
+  the size where the unchanged one went on to another error, and 9 by the
+  unchanged name check. The depth of nesting, above. And 70 of 70 mutations
+  of the fix each fail the tests. *What IS newly refused* is, by intent, a
+  text no driver compiles: a size that is not a constant int of at least 1,
+  in the words above, in a declarator or in an array constructor; and a
+  member taken from an array sized by a name (`a.x`: `'x' of float[3]: an
+  array is indexed first (a[0].x)`, as for one sized by a number -- it was
+  a float, and a float has an `.x`). *What changes value* is, by intent: a
+  read past element 0 of an array sized by a name, which answered element
+  0; and, on the node, an element of a `uniform` array sized by a NUMBER,
+  which answered another lane's socket value. With sizes resolved the two
+  refusals fire for what they name alone: `a[6] = x` of a `float a[N * 2]`
+  is `index 6 is out of range for float[6]`, and `f[i] = x` is a variable
+  index into a float. *Seen and left* (each reproduced; none is this
+  defect): a `const` can be assigned -- `N = 5;` compiles and `N` reads 5
+  after it, where a driver refuses the text -- and declared twice (the body
+  of a function reads the last global of a name); a size is the initialiser
+  of the constant above it, whatever is assigned or declared later. An
+  index written as a constant expression (`a[N] = x` of a `float a[N]`) is
+  a variable index to the write: past the size it is clamped onto the last
+  element, where the number written out is refused by name. What the
+  interpreter forgives in the body it forgives in a size: an index past a
+  constant array is clamped (`T[5]` of an `int T[3]` is its last element)
+  and `5 % 0` is 0. A builtin of ints is typed int by the interpreter's own
+  rule, so a whole result is a size (`pow(2, 3)` is 8, `sqrt(4)` is 2)
+  where the language makes it a float and a driver refuses it; a fraction
+  is refused (`sqrt(2)`: `array size must be an int, this is 1.41421`).
+  `float a[2][3];` is an array of three -- the last suffix wins; there are
+  no arrays of arrays. `float[3] a;`, the size written on the type, does
+  not parse (`expected ';', found '3'`). The size in an array constructor
+  is not held against its arguments: `float a[3] = float[3](0.25, 0.5);`
+  holds two elements. A float written as a size (`a[3.0]`; `a[2.5]` is two
+  elements) still declares the array where a driver refuses it. `float
+  b[];` with no initialiser is one element. A size is held to nothing a
+  machine can hold: `float a[1000000000];` compiles, as it did, and the run
+  ends in `MemoryError`. Arithmetic on a whole array (`a + 1.0`, `a = 0.5`
+  of a `float a[3]`) compiles and raises NumPy's `ValueError` when run. A
+  screen-space derivative of a constant is a constant in the language
+  (zero) and is not folded here (`dFdx() is not evaluated at compile
+  time`); a `static const` inside an HLSL cbuffer is the cbuffer's member,
+  a uniform, as every declaration in one is. A uniform array reaches the
+  deferred pass declared as its element type, as it did (`_port_code_node`
+  reads the type and not the size). Pinned in `tests/test_shaders.py`
+  (three tests, 125 checks: each reported shader at 1, 2, 3, 4 and 7 lanes;
+  26 ways to write a size, each compiled beside the same program with the
+  number written out and run per lane -- every lane changes the element its
+  own index names -- to the same arrays, to NumPy's, and to the number in
+  the tree; the seven places a declarator stands; a uniform array on the
+  node, its socket in every element, and run with its own elements as a
+  list and as rows; a constructor's size; the HLSL dialect; the scopes; 64
+  refusals, each by its whole message; the numbers a size could always be;
+  400 levels of each nesting; a constant 3000 constants deep; nothing
+  computed for sizes written as numbers, and no NumPy warning from one that
+  is; 300 seeded constant expressions whose declared size, value in the
+  body of the shader at 1, 4 and 7 lanes, and value in plain Python agree;
+  what a frame cannot compute being no size).
   dividend times 1e30. A float vector built from ints alone is held as an
   int array and arithmetic on it runs in float64 -- why the quotient
   keeps its dtype. Pinned in `tests/test_shaders.py` (four tests, 66
@@ -4439,8 +6946,9 @@ What headless cannot prove, per feature (the fakebpy / fakeblender stubs validat
   `gpu/device.duplicate_definitions` / `lint_declaration_order` prove the
   text; `tests/glsl_strict` needs a glslang binary, absent here).
 - Light styles over a real animation playback (`scene.time` from
-  `frame_current / fps` in export.py), the flares and beams flickering in
-  sync, and the viewport's frame-change invalidation of the light texels.
+  `export.scene_time`: the frame and its subframe over fps / fps_base), the
+  flares and beams flickering in sync, and the viewport's frame-change
+  invalidation of the light texels.
 - The visual read of a square spot's widened shadow buffer at the field's
   map sizes (corner coverage, no clipped corners) and of a ClipEnd cutting
   a receiver mid-floor.
@@ -4655,6 +7163,63 @@ What headless cannot prove, per feature (the fakebpy / fakeblender stubs validat
   a coded shader never reached a driver either: a matrix uniform is
   refused for the deferred pass by name, a local matrix is inlined as
   written.
+- A matrix scaled, stepped and compared in a coded shader of a live file
+  (proven against the headless evaluator alone): a node whose source
+  builds a `mat3`, multiplies and divides it by a varying (`m * vUV.x`,
+  `m / (1.0 + vUV.y)`), adds a float to it and compares it with a copy
+  (`if (m == k)`), shading an F12 frame on the CPU road, where `prog.run`
+  raised; `(m * 2.0).xyz` drawing `line N: 'xyz' of mat3: a matrix is
+  indexed first` in the box under the Compile button. NOT run on a
+  driver: the same source inlined in the deferred pass, where a local
+  matrix is inlined as written and the driver's own `m * 2.0` and `m ==
+  k` answer -- the frame the CPU road should now match. And a `uniform
+  mat3` on a node in a live file: the float socket it is given, and the
+  error a use of it raises, are as they were.
+- `mul()` with a scalar in a coded shader of a live file (proven against
+  the headless evaluator alone): a node set to HLSL whose source builds a
+  `float3x3`, scales it by a varying (`mul(m, vUV.x)`, `mul(1.0 + vUV.y,
+  m)`), scales a `float3` the same way and multiplies a normal by the
+  result, shading an F12 frame on the CPU road, where `prog.run` raised;
+  and `mul(m, 2.0).xyz` drawing `line N: 'xyz' of mat3: a matrix is
+  indexed first` in the box under the Compile button (the name is GLSL's,
+  `mat3`, whichever dialect the node is set to). No driver is asked: the
+  deferred pass refuses an HLSL node by name (`HALCYON_CodeNode HLSL
+  needs translating first`) and a GLSL node that calls `mul` by name
+  (`HLSL-flavoured GLSL (mul)`), so every such frame is the CPU's, on
+  either device.
+- The Coded Shader's assignments on a driver (proven against the headless
+  evaluator alone, and against glslang's source, which was read and not
+  run): a node whose loop sums a random number through an `inout` seed
+  (`acc += next(seed)`), or that chains through swizzles (`a.x = b.x =
+  1.0`), inlined in the deferred pass on a real GPU against the CPU frame
+  of the same file. The two roads disagreed on both -- the CPU road
+  advanced the seed twice a pass -- and should agree now; no driver was
+  asked. The case to look at is the one order this takes from glslang and
+  not from the text of the language: `x += (x = 5.0)`, `x += x++` and `g
+  += f()` where `f` writes `g` read the target AFTER the right side has
+  run. A driver with a front-end of its own may read it before; a shader
+  whose compound assignment writes its own target on the right is the
+  only one that can tell.
+- The Coded Shader's arrays sized by a constant in a live file (proven
+  against the headless evaluator alone): a node whose source declares
+  `const int R = 2;` and `float w[2 * R + 1];`, fills the array in a loop
+  and sums it, shading an F12 frame on the CPU road; `float a[count];` of a
+  `uniform int count` drawing `line N: array size is not a compile-time
+  constant: 'count' is a uniform` in the box under the Compile button, and
+  how the longest of the new lines (the one that quotes an initialiser's
+  own reason) reads at the node's width, where a label is clipped rather
+  than wrapped; a `uniform float w[3];` growing its one float socket and
+  every element following a texture wired into it. NOT run on a driver: the
+  same source inlined in the deferred pass (`float w[2 * _cn0_R + 1];`),
+  where the driver computes the size itself, against the CPU frame of the
+  same file -- the two roads mean the same array now, and no driver was
+  asked; the console's `the coded shader does not parse: ...` line for a
+  size the front-end refuses, which used to reach the driver; a uniform
+  array, which the port still declares as its element (`float _cn0_w;`
+  under `_cn0_w[0]`: no driver takes that text, so the node shades on the
+  CPU); and what a driver says to the two latitudes this front-end keeps, a
+  float written as a size and a `const` assigned after a size was taken
+  from it.
 - The release machine itself, where the zips are (the cloud-container
   fix was proven on the container's one Xeon, with the kernel varied by
   `OPENBLAS_CORETYPE` and the previous engine stood in for by this
@@ -15902,7 +18467,8 @@ any of them — the R78 rule, enforced at birth).
   after visibility and before the clamp, the CPU's exact order, and
   hits carry it identically (ctx.object_index_raw is set for trace
   contexts too). A new matrix row runs both modes at once; more than
-  64 linked objects refuses by name (the one honest refusal left).
+  64 linked objects refuses by name (the one honest refusal left; since
+  1.92 it counts runs of neighbouring objects, not objects).
 - **What still routes, named plainly** (the remaining GPU endgame):
   the affine RASTER (craster bary_lin carry); 16-bit depth + vertex
   snap (the raster tie referral — quantised ties fall to the driver's
@@ -16744,6 +19310,9 @@ then measured: a concentrated high-poly object sits INSIDE most map
 frustums, so the cull kept ~100% of triangles and its own gather cost
 made the stage 15% slower. The measurement wins; the code is out. The
 rasteriser's early discard already handles the faces that see nothing.
+(1.92.0: back as a per-map reject, `core/raster.frustum_keep` -- this
+measurement was taken on maps that enclose the scene; a cube face keeps
+0 to 36% of the test mesh.)
 
 Combined, on the 2-core build machine at 820k triangles: 5.2s → 3.2s
 for a full shadowed frame, pictures bit-identical throughout. High-poly

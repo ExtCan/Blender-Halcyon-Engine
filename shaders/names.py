@@ -24,15 +24,22 @@ call and the type of every expression:
              vec3`): `gtypes.promote` raised when the operator ran. The
              types here are the interpreter's own, rule for rule, so the
              operator is refused exactly where the run would raise. Where
-             the interpreter's type is not the language's -- a matrix
-             times a scalar (typed as a vector), two functions of one
-             name and argument count (the first is taken, whatever the
-             argument types) -- the type is kept, marked `_Loose`, and no
-             width is judged on it or on anything computed from it: a
-             text a driver compiles is not refused on this front-end's
-             own shortcut. (Not modelled: the type table has one sampler
-             type, so `texture()` of a sampler2DShadow is a vec4 here as
-             it is when the shader runs.)
+             the interpreter's type is not the language's -- two functions
+             of one name and argument count (the first is taken, whatever
+             the argument types), a matrix times a value typed one number
+             that the run may hold as a vector (`m * pow(2.0, v)`: the
+             run multiplies by what it holds) -- the type is kept, marked
+             `_Loose`, and no width is judged on it or on anything
+             computed from it: a text a driver compiles is not refused on
+             this front-end's own shortcut. (A matrix times a scalar was
+             one of these while the interpreter typed the product a
+             vector. It is the matrix now, here and there:
+             `gtypes.matrix_and_scalar` -- and HLSL's `mul(m, s)` is that
+             product by another spelling, typed here by the operator's
+             lines as the run evaluates it by the operator's code:
+             `builtins.AS_OPERATOR`.) (Not modelled: the type table
+             has one sampler type, so `texture()` of a sampler2DShadow is
+             a vec4 here as it is when the shader runs.)
   members    a field or a swizzle is taken from a struct, a vector or a
              scalar -- never from a matrix or an array, which is indexed
              first (`m[0].xyz`). The swizzle check used to step around
@@ -40,6 +47,18 @@ call and the type of every expression:
              struct's field is typed with its array size (`float w[3]` is
              an array of three), by the same `field_type` the interpreter
              builds the struct from.
+
+One thing a shader names is not in the tree this walks: the size of an
+array. A size is a number by the time the parser hands the tree over -- it
+is a constant expression, and the parser computes it where it stands
+(parser.Parser.array_size), resolving its names in scopes of its own that
+follow the rules below. A name nothing above the brackets declares is the
+parser's to refuse -- `undeclared identifier`, without the hint a varying
+gets here: declaring one would not make it a constant. Everything else
+this walk refuses in an expression it refuses in a size too, in the same
+words: `check_constant`, at the foot of this module, is the walk over that
+one expression, called by the parser before it computes it. (A size was
+read as a number or not at all, so `float a[UNDECLARED];` compiled.)
 
 It is a walk of the same tree with the scopes `Interpreter.run`,
 `call_user`, `block` and `loop` build, holding a type where they hold a
@@ -63,10 +82,10 @@ binds to, not a list of names that exist without one. The error for one of
 them says what to write.
 """
 
-from .builtins import BUILTINS
+from .builtins import AS_OPERATOR, BUILTINS
 from .codegen import FRAG_OUTS, VARYINGS
-from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType, promote,
-                     swizzle_indices)
+from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType,
+                     matrix_and_scalar, promote, swizzle_indices)
 from .interp import field_type, param_default, param_type, struct_type
 from .lexer import ShaderError
 
@@ -339,14 +358,26 @@ class NameCheck:
         if op == '*' and (at.is_matrix or bt.is_matrix):
             if at.is_matrix and bt.is_matrix:
                 return _loose(at, bt), at.n
+            mt = matrix_and_scalar(at, bt)
+            if mt is not None:
+                # matrix * scalar, scalar * matrix: the matrix, in the
+                # language and by the interpreter's rule (it typed the
+                # product a vector, could not run it, and this marked the
+                # type loose). The run holds the rule to the VALUE as well:
+                # one typed a number that may hold a vector (`pow(2.0, v)`,
+                # the width says) is multiplied as that vector, so the
+                # product may be either and is not judged
+                if (bw if mt is at else aw) > 1:
+                    return _mark(mt), max(mt.n, mt.rows, aw, bw)
+                return _loose(mt, at, bt), mt.n
             if at.is_matrix:
                 t, w = GType(at.base, at.rows), max(at.rows, bw)
             else:
                 t, w = GType(bt.base, bt.n), max(bt.n, aw)
             other = bt if at.is_matrix else at
             if other.n == 1:
-                # matrix * scalar: a vector by the interpreter's rule (which
-                # cannot run it), a matrix in the language
+                # what is left with one component is no number -- a struct,
+                # a sampler, an array -- and the run raises on it
                 return _mark(t), w
             return _loose(t, at, bt), w
         return self._promote(at, bt, max(aw, bw), line)
@@ -397,6 +428,17 @@ class NameCheck:
         width = max([v[1] for v in vals] or [1])
         if any(a is None for a in types):
             return UNKNOWN
+        op = AS_OPERATOR.get(name)
+        if op is not None and \
+                matrix_and_scalar(types[0], types[1]) is not None:
+            # mul(m, s), mul(s, m): the operator, typed by the operator's
+            # own lines -- the matrix, marked loose where the scalar may
+            # hold a vector, which the run multiplies as one. (The rule
+            # below typed it a vector: a column of it was a float, and
+            # `mul(m, 2.0)[1].xyz` was refused.) A vector with a scalar is
+            # the operator too, and needs nothing here: the rule answers
+            # the type `binary` would
+            return self.binary(op, vals[0], vals[1], line)
         rule = impl[1]
         try:
             rtype = rule(types) if callable(rule) else rule
@@ -412,3 +454,21 @@ class NameCheck:
         if rtype is None:
             rtype = types[0] if types else FLOAT
         return _loose(rtype, *types), max(rtype.n, width)
+
+
+def check_constant(node, types, structs, hlsl=False):
+    """This walk over ONE constant expression -- the size of an array, or
+    the initialiser of a `const` a size names -- before the parser computes
+    it (parser.Parser.fold). `types` is {name: type} for the constants in
+    it; the parser has already refused every other name.
+
+    A size is parsed and gone before the check above walks the tree: it is
+    a number in every node that carries one. So what is wrong in the
+    brackets is refused from here, by the same rules in the same words (a
+    swizzle past the width, a field the struct does not have, a call with
+    the wrong count, two widths that cannot be combined), where computing
+    it would answer with whatever NumPy raised."""
+    from .interp import Interpreter
+    scope = _Scope()
+    scope.names.update(types)
+    NameCheck(Interpreter([], structs, hlsl=hlsl)).expr(node, scope)
