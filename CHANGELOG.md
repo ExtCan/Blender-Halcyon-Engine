@@ -5697,7 +5697,8 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   run in the whole suite compares two vectors with `==` or `!=` (0
   sites), so nothing the suite holds would move. It is left because the
   two dialects part on the answer (GLSL: one bool, every component; HLSL:
-  a bool a component), which is a decision and not a repair. The type
+  a bool a component), which is a decision and not a repair -- closed
+  since, in the next entry: each dialect by its own language. The type
   table has square matrices alone (`mat2x3 m;` is `expected ';', found
   'm'`), and a product of two matrices is typed as its left operand,
   which is the language's type while both are square (`outerProduct` and
@@ -6844,6 +6845,247 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   frames of one export on the stand-in driver: two plans, where a ramp,
   pre-baked before the plan, makes one); the pictures are the same. And
   the world's node context still has no clock (the world-tree entry).
+- **The Coded Shader's vectors compared, each dialect by its own
+  language.** `Color = vec4(vec3(1.0, 2.0, 3.0) == vec3(1.0, 5.0, 6.0) ?
+  1.0 : 0.0);` went through `shaders/compiler.try_compile` with error
+  `None` and answered (1, 1, 1, 1) at every lane count, and `!=` of the
+  same two answered false: two vectors were equal when their FIRST
+  components were. It is what the matrix-with-a-scalar entry above listed
+  under *Seen and left*, left there because the two dialects part on the
+  answer. Reproduced headless first (`try_compile(src)`, then
+  `prog.run({}, {}, n)` at 1, 3, 4 and 7 lanes) on `claude-cloud` at
+  `f959f6d` with that entry on it (`2a2d993`: this stands on its
+  `rt.mat_equal`, and that is the tree whose suite counts 13763). *The
+  root.* `Interpreter.binary`, after `promote` and `coerce`: `if t.n > 1:
+  x, y = rt.sw(x, [0]), rt.sw(y, [0])` -- component [0] of each side, for
+  all six comparison operators, in both dialects. The retired generator
+  asked every component (`rt.all_comp(rt.equal(...))` in
+  `codegen.Generator.e_bin`, which nothing calls); the interpreter that
+  replaced it did not carry that over. *Found by the same root,
+  reproduced the same way*: the comparison stored in a `bool` and in an
+  `if`; `ivec`, `uvec` and `bvec` pairs; a `vec3` against an `ivec3`; and
+  under `lang='HLSL'`, where `all(a == b)` of that pair was true and
+  `any(a != b)` false, `bool3 e = a == b;` was three copies of the first
+  bool, `(a < b) ? x : y` chose whole by the first component and `(a ==
+  b).y` was a compile error (`swizzle 'y' out of range for bool`). *The
+  decision: one rule per dialect, each the language's own.* GLSL (4.60,
+  5.9): `==` and `!=` of two vectors of one width are ONE bool, true
+  where every component is equal (`!=`: where any differs) --
+  `rt.vec_equal` and its negation -- whatever the bases (an `ivec3`
+  against a `vec3` is converted first, as it was). HLSL: all six
+  operators with a vector on either side (a scalar on the other is
+  compared with every component) answer a bool PER COMPONENT, a `boolN`,
+  and `all()` / `any()` ask one bool of it. One rule for both was weighed
+  and not taken, for three reasons. A dialect that answers by the other's
+  rule is wrong in its own words, without a word: under GLSL's rule
+  HLSL's `any(a == b)` is `all` and its `all(a != b)` is `any`; under
+  HLSL's, GLSL's `if (a == b)` reads one component, which is the fault
+  reported. What was RIGHT in HLSL stays right only under HLSL's rule:
+  `bool s = a == b;` and `float f = (a == b) ? 1.0 : 0.0;` are the first
+  component there (HLSL cuts a vector stored in a scalar to it, with a
+  warning) -- what they answered and still answer, and GLSL's rule would
+  have moved both. And the roads: a GLSL node's text is inlined in the
+  deferred pass and a driver answers by GLSL, so the CPU road disagreed
+  with it on every shader that compares two vectors whose first
+  components agree, and should not now; an HLSL node never reaches a
+  driver (`gpu/emit.e_code_node` refuses it by name, `HLSL needs
+  translating first`), so this interpreter is all the HLSL there is.
+  `gtypes.vector_compare` is the rule -- which comparison is whole, which
+  is per component and which is left as it was -- asked by
+  `Interpreter.binary` and by `NameCheck.binary`, so the two cannot
+  disagree. *What a bool per component needs downstream* -- in HLSL
+  alone, each behind `Interpreter.hlsl`, which no line of the interpreter
+  had read. `!` of a vector is a `boolN` (it was typed one bool whatever
+  it held). `&&`, `||` and `^^` with a vector on either side are per
+  component, a scalar side against every one, and typed `boolN`
+  (`Interpreter.both_each`): typed one bool, the value was stored whole
+  in a `bool`, (lanes, n) in a (lanes,) slot. A ternary a vector chooses
+  in is chosen per component (`Interpreter.vector_cond`): two sides of
+  its width as they always were (`rt.sel`), two SCALARS as every
+  component of a vector of that width -- `v < w ? 1.0 : 0.0` is a
+  `float3`, where it was (lanes,) under (lanes, n), an error at most lane
+  counts. Where ONE bool is wanted of a vector it is the first component,
+  as it was: `coerce` already cuts a vector to a scalar destination (a
+  `bool`, a `float`, a parameter, a return, a struct's field, `float()`),
+  `as_lane_mask` already reads the first component for an `if` and a
+  loop, and an array's element, the one destination that converted
+  nothing, is converted like the rest since the float32 entry above
+  (`store`) -- `bool f[2]; f[0] = a != b;` stays one bool. Sides a vector
+  cannot choose between per component (another width, a matrix, a struct)
+  and two vectors of different widths under `&&` take the first component
+  too, which is what two comparisons were. `NameCheck` types all of it as
+  the run does -- `(a < b).y` resolves, `(a == b).w` is `out of range for
+  bvec3` -- and marks the type loose where the run asks the value before
+  it believes the type. GLSL takes none of this: a `bvec3` under `&&` or
+  choosing in a ternary there does what it did. *Held to the value as
+  well as the type*, as the matrix rules are: both sides must be (lanes,
+  n) (`rt.is_vec`), and a value that is not the vector its type says goes
+  down the road it went. *What changes value*, by intent. GLSL: `==` and
+  `!=` of two vectors of one width, on every lane where the first
+  components agree and another differs -- and nothing else: the answer is
+  typed one bool, as it was, and no source compiles or is refused that
+  was not. HLSL: a comparison with a vector in it wherever more than its
+  first component is read (stored in a `boolN` or a `floatN`, under
+  `all()` / `any()`, in arithmetic, choosing in a ternary), and `!`, `&&`
+  and `||` of one. *Newly refused, by intent, in HLSL alone*: two vectors
+  of different widths are not combined by an operator in this front-end,
+  in either dialect -- `float4 * float3` is `cannot combine vec4 with
+  vec3`, pinned for HLSL in the widths test, where HLSL itself cuts the
+  wider with a warning -- and a comparison of two `float3` is a `bool3`
+  now. `float4 q = v4 * (a == b);` is `line N: cannot combine vec4 with
+  bvec3` where it multiplied by the first component's bool, and `(a < b)
+  == (c.xy < d.xy)` is refused the same way. That is all that is newly
+  refused, and it is the one place where text that ran is: HLSL takes two
+  widths with a truncation warning, and the first component this
+  front-end answered was HLSL's own answer where the result ended in one
+  bool or one float (not where it ended in a vector). Cutting the wider
+  to the narrower as HLSL does would lift it, and the pinned refusal of
+  `float2 / float3` with it: one decision, left with that pin. *Nothing
+  else that compiled and ran is refused, and nothing else moved.* Held
+  four ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head and on the changed tree, the checks compared line by
+  line: 13763 pass and 32 FAIL lines are printed before (each the
+  `halcyon-1.89.0.zip` no fresh container has beside the package), 13807
+  pass and the same 32 lines are printed after, character for character
+  and in the same order; no check is lost and the 44 more are the new
+  ones (34 other lines print a timing, a temporary path, an id or a set
+  in another order and differ in that alone). A second run of the suite
+  with a recorder on the changed roads (`gtypes.vector_compare` as the
+  interpreter calls it, `both_each` and `vector_cond`; hooked from
+  outside, the tree untouched) re-measures what the matrix entry counted:
+  a comparison with a vector on either side is reached 954 times and the
+  two HLSL helpers 140, every one from the two new tests. Outside them it
+  is 0: no engine pass, no scene the suite renders and no earlier test
+  compares a vector by an operator at all -- not two with `==` or `!=`,
+  and not the forms left as they were. HLSL is compiled 17 times outside
+  the new test (13 tests, three of them outside `tests/test_shaders.py`)
+  and reaches none of the three. 48000 seeded programs, 6000 in each of
+  eight families, were each compiled and run at 1, 2, 3, 4 and 7 lanes by
+  the unchanged head (a worktree at `2a2d993`) and by the changed tree,
+  in separate processes: float, int and bool vectors of 2, 3 and 4 whose
+  components are 0 or 1 by lane, so that two are equal on some lanes and
+  not on others, every value ending in a ternary, a stored bool, an `if`,
+  a loop's condition, a bool parameter, an array's element or a vector
+  summed into the output. Four families are valid in their dialect and
+  are held to a reference that evaluates ONE LANE AT A TIME, a component
+  at a time, by that dialect's rules. Valid GLSL with `==` / `!=` of two
+  vectors: the changed tree is the reference in all 30000 runs, the
+  unchanged head in 8505 (another answer in 21495, an error in none).
+  Valid GLSL with no vector under a comparison operator, and HLSL with no
+  vector at any operator this touches: 30000 runs each, the reference in
+  both trees, the same arrays to the bit, no changed road reached. Valid
+  HLSL (the six operators on two vectors and on a vector and a scalar,
+  `!`, `&&` and `||` per component, ternaries a vector chooses in, a
+  vector cut where it is stored in a `bool` or a `float`): the changed
+  tree compiles all 6000 and is the reference in all 30000 runs, where
+  the unchanged head refused 1362 at compile (a component of a
+  comparison) and of the other 23190 runs raised in 9988, was the
+  reference in 6699 and answered otherwise in 6503. A fifth family is
+  HLSL in which every vector comparison ends where one bool or one float
+  is wanted (a `bool`, an `if`, a loop, a bool parameter, an array's
+  element, the float of a ternary): 30000 runs, 29965 of them through a
+  changed road, every one the same arrays (values, shapes, dtypes) and
+  the same discard mask in both trees -- the first component, before and
+  after. Three families are anything the grammar takes, valid or not (a
+  comparison of vectors where one bool is wanted, bool vectors under
+  every operator, widths that do not fit). In GLSL, 12000 programs: the
+  compile outcome is the same for every one (7980 compile, 4020 are
+  refused in the same words), and of the 39900 runs the 26693 that never
+  reach the changed line (`rt.vec_equal`, hooked from outside) return the
+  same arrays (7568) or raise the same error in the same words (19125);
+  of the 13207 that reach it 3778 answer another value and none that ran
+  raises. In HLSL, 6000 programs: 3010 compile in both trees, 1560 are
+  refused in the same words and 308 in other words (the same two
+  refusals, two widths and a component out of range, worded by the type a
+  comparison has now), 357 compile that were refused (a component of a
+  comparison) and 765 are newly refused -- every one `cannot combine`,
+  two widths under one operator with a comparison among them; 391 of
+  those raised at every lane count before, 255 ran at one count of the
+  five, 64 at two and 55 at all five. Of the 15050 runs of the 3010,
+  10645 raised and run now, 2275 answer another value, 1927 return the
+  same arrays, 188 raise in both and 15 ran and raise now: 9 `cannot
+  combine` from the run (two widths again, where the name check held the
+  type loose and left it to the run) and 6 a vector stored in a WIDER
+  variable, which HLSL refuses (below). And 41 of 43 mutations of the fix
+  each fail the tests; the two that do not (the comparison not asking one
+  side's VALUE) change only what a value that is not the vector its type
+  says does, one error for another. *Merged with the four entries above*
+  (`claude-cloud` at `f79addd`: the matrix entry, `mul()`, the
+  assignments, the float32 vectors and the array sizes, with the light
+  audit). The operator is `Interpreter.combine` there, which a compound
+  assignment enters as well with its right side already evaluated, so the
+  rules above answer `t op= r` too: no compound operator is a comparison,
+  but HLSL's comparison can be its right side. One more test holds a
+  compound assignment to its operator spelled out (25 forms at 1, 3, 4
+  and 7 lanes, 200 runs: a matrix with a scalar and with a matrix, a
+  vector with a matrix, an int vector divided, and five whose right side
+  is HLSL's comparison of two vectors). This entry cut a vector written
+  to an array's element itself until it met the float32 entry's
+  conversion there; the cut is gone and its pin unchanged. On the merged
+  tree `run_all` prints 14689 passing checks and the same 32 FAIL lines,
+  character for character. Run with the recorder, a comparison with a
+  vector on either side is reached 995 times and the two HLSL helpers
+  140: all from this entry's four tests but one comparison, `c[1] == x`
+  of two equal `vec2` in the float32 entry's test, whose answer is the
+  same under either rule -- still no engine pass and no scene the suite
+  renders. HLSL is compiled 82 times outside them (20 tests) and reaches
+  neither helper. The eight families again, the unchanged side `f79addd`
+  itself: the four with a reference are the reference in all 30000 runs
+  each on the merged tree (`f79addd` in 8505 and 6699 of the two it gets
+  wrong, as before), the 30000 first-component runs are the same arrays
+  in both, no GLSL compile outcome differs and no GLSL run that ran
+  raises, and HLSL counts the same (765 newly refused, every one two
+  widths; 15 runs that ran and raise). 40 of 42 mutations fail the tests
+  there, the same two surviving. *Seen and left* (each reproduced; none
+  is this entry's). GLSL's `<`, `>`, `<=` and `>=` of two vectors, and a
+  vector against a scalar under any of the six, are not the language's --
+  `lessThan()` and the rest are, and a driver refuses the text -- and
+  compile here and compare first components, as they did: `vec3(1.0, 9.0,
+  9.0) < vec3(2.0, 0.0, 0.0)` is true. Refusing them is a compile error
+  for text that compiles today, which is a decision and not a repair;
+  until it is taken the two roads part on such a node (the emitter
+  refuses HLSL-flavoured names by name, not this). HLSL's `if (a == b)`
+  and a loop on a vector read the first component, as they did; HLSL
+  refuses a condition that is not one bool, and the same decision stands
+  there. A vector stored in a WIDER variable is stored as it is and never
+  refused, in either dialect (`vec4 v = vec3(1.0);` compiles and raises
+  from NumPy when a lane reaches it; a narrower destination cuts it), so
+  HLSL's `bool4 e = a == b;` of two `float3` holds three bools where it
+  held four copies of the first, and `float4((a == b) ? 1.0 : 0.0)` is
+  the three and a zero (the constructor pads). HLSL refuses both. Two
+  structs and two arrays under `==`, which GLSL compares whole, raise
+  from NumPy at four lanes as they did. Two matrices compare whole in
+  HLSL too, by the matrix entry above; HLSL's answer is a bool per
+  component, and the type table has no such type. `pow(2.0, v) < 5.0` is
+  typed by `pow`'s first argument, one float, so it is no vector's
+  comparison and raises at four lanes as it did. A `uniform vec3 U[2]`
+  handed over as ONE (2, 3) array -- as the engine's own simulated passes
+  hand theirs; a node's socket cannot -- has elements of (3,), not
+  (lanes, 3), and they compare as they did (an error at most lane
+  counts); unbound, they are (lanes, 3) and compare whole. A bool vector
+  that was assigned is held as float32 zeros and ones (`Interpreter.zero`
+  makes every vector float32), so an `out bool3` arrives float32, its
+  values right. And the HLSL here is fxc's, Cg's and ShaderLab's: HLSL
+  2021 keeps the comparison per component and moved the vector forms of
+  `?:`, `&&` and `||` to `select()`, `and()` and `or()`, which are
+  unknown functions here. Pinned in `tests/test_shaders.py` (three tests,
+  44 checks): the reported pair in each dialect at 1, 3, 4 and 7 lanes; a
+  copy that differs in one component on alternate lanes, each component
+  in turn, of a `vec2`, `vec3`, `vec4`, `ivec3`, `uvec2` and `bvec3` at
+  those four counts -- in a ternary, a stored bool and an `if` under GLSL
+  (68 runs), and as that component's bool alone, in a `boolN`, under
+  `all()` / `any()` and in a ternary under HLSL (68 runs); the six
+  operators on two vectors and on a vector and a scalar on either side,
+  every component against its own lane's numbers (72 runs); `!`, `&&`,
+  `||`, the ternary and arithmetic per component; every place one bool is
+  wanted of a vector; the compile errors and the components that resolve;
+  one text under the two dialects; the rule as a table of 22 pairs of
+  types; and what is left as it was. Run against the unchanged front-end,
+  34 of the 44 fail or raise; the 10 that pass are the ones that hold
+  what must not move (the first component where one bool is wanted,
+  GLSL's `<` of two vectors and its comparison typed one bool, a `bvec3`
+  under GLSL's `&&` and ternary, a side wider than its type left to the
+  run).
 - **Findings judged and left.** The review also named: the cel converters
   landing an Emission shader's colour twice (paint plus self-illumination)
   and the Cartoon era presets overwriting the flat-paint extras; the Toon
@@ -7330,6 +7572,20 @@ What headless cannot prove, per feature (the fakebpy / fakeblender stubs validat
   CPU); and what a driver says to the two latitudes this front-end keeps, a
   float written as a size and a `const` assigned after a size was taken
   from it.
+- Two vectors compared in a coded shader of a live file (proven against
+  the headless evaluator alone): a GLSL node whose source compares two
+  vectors (`if (vNormal == vec3(0.0, 0.0, 1.0))`, `vUV != vec2(0.5)`), an
+  F12 frame on the CPU road against the same file on the deferred pass,
+  where the node's text is inlined and the driver's own `==` answers --
+  the two frames parted wherever the first components agreed and another
+  differed, and should match now; no driver was asked here. An HLSL node
+  with `all(a == b)`, a `bool3` and a ternary a vector chooses in, on the
+  CPU road (an HLSL node is refused for the deferred pass by name), and
+  `(a == b).y` compiling under the Compile button where it drew `swizzle
+  'y' out of range for bool`. And a GLSL node that writes `<` of two
+  vectors, which the CPU road still answers by the first component: what
+  the deferred pass does with a text its driver refuses was not looked
+  at.
 - The release machine itself, where the zips are (the cloud-container
   fix was proven on the container's one Xeon, with the kernel varied by
   `OPENBLAS_CORETYPE` and the previous engine stood in for by this

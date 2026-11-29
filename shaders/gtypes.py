@@ -156,6 +156,59 @@ def same_matrix(a, b):
             and (a.n, a.rows) == (b.n, b.rows))
 
 
+#: the bases a vector's components and a scalar have
+_NUMBERS = ('float', 'int', 'uint', 'bool')
+
+#: how a comparison with a vector in it is answered (`vector_compare`)
+WHOLE, EACH = 'whole', 'each'
+
+
+def vector_pair(a, b):
+    """The width K of a pair of numbers with a vector among them -- two
+    vectors of one width, or a vector and a scalar -- and 0 for any other
+    pair: two scalars, two vectors of different widths, and anything with
+    a matrix, a struct, a sampler or an array of anything in it."""
+    if a.rows or b.rows or a.array or b.array:
+        return 0
+    k = max(a.n, b.n)
+    if k < 2 or min(a.n, b.n) not in (1, k):
+        return 0
+    if a.base not in _NUMBERS or b.base not in _NUMBERS:
+        return 0
+    return k
+
+
+def vector_compare(op, a, b, hlsl=False):
+    """How `a op b` of a comparison operator is answered when a vector is
+    compared: each dialect by its own language.
+
+      WHOLE   GLSL's `==` and `!=` of two vectors of one width: ONE bool,
+              true where every component is equal (`!=`: where any
+              differs). GLSL 4.60, 5.9 -- `equal()` and `notEqual()` are
+              the component-wise forms.
+      EACH    HLSL's six operators with a vector on either side (a scalar
+              on the other is compared with every component): a bool PER
+              COMPONENT, a `boolN` -- `all()` and `any()` ask one bool of
+              it. Stored where one bool is wanted it is cut to its first
+              component, as HLSL cuts any vector.
+      None    the comparison is not the dialect's and is left as it was,
+              the first component of each side: GLSL's `<`, `>`, `<=` and
+              `>=` of vectors (`lessThan()` and the rest are the
+              language's) and a vector against a scalar in GLSL. (And two
+              scalars, which were never in question.)
+
+    The interpreter (`Interpreter.binary`) and the name check
+    (`NameCheck.binary`) both ask this, so the two cannot disagree on
+    which comparison is which."""
+    if not vector_pair(a, b):
+        return None
+    if hlsl:
+        return EACH
+    if op in ('==', '!=') and a.n == b.n:
+        return WHOLE
+    return None
+
+
 def promote(a, b, line=0):
     """Result type of an arithmetic binop. A matrix on either side answers
     the matrix: the type of matrix + matrix and of a matrix with a scalar
