@@ -67,10 +67,12 @@ NODE_SUN_COLOR = (1.0, 0.95, 0.85)
 #: the widest Sun angle the light is given, radians (the default Bryce
 #: disc, 2 x 0.03). The shadow softness follows the disc the sky draws up
 #: to here and no further: a 'cinema' sun or a low-resolution skybox's
-#: blob spans many degrees, and the engine's map shadows blur away to
-#: nothing as a Sun lamp's Angle passes about 0.1 -- a sky that showed a
-#: sun and cast no shadow would be the dead control this feature exists
-#: to remove.
+#: blob spans many degrees. The cap was set when the engine's map shadows
+#: blurred away to nothing as a Sun lamp's Angle passed about 0.1 -- a sky
+#: that showed a sun and cast no shadow would be the dead control this
+#: feature exists to remove. The light audit of the same release (R254)
+#: removed that cause: a mapped Sun keeps its shadow as its Angle grows.
+#: The cap and its value are kept as the World Light's own choice.
 MAX_ANGLE = 0.06
 
 #: MANUAL's shadow softness: the real sun's angular diameter, radians

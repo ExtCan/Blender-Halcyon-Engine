@@ -50,11 +50,15 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   Colour as set -- no reddening is added, the sky adds none to its disc.
   Shadow softness = the disc's angular diameter (2 x Sun Size) through the
   Sun lamp's own Angle, up to `MAX_ANGLE` = 0.06 rad (the default Bryce
-  disc) and no further: measured here, the engine's map shadows blur away
-  to nothing as ANY Sun lamp's Angle passes about 0.1 (884 shadowed pixels
-  at 0.06, 270 at 0.10, none at 0.15 on the demo scene), and a sky that
-  showed a cinema sun and cast no shadow would be the dead control this
-  feature exists to remove. The light fades linearly as the disc crosses the
+  disc) and no further. The cap was set when this was measured: the engine's
+  map shadows then blurred away to nothing as ANY Sun lamp's Angle passed
+  about 0.1 (884 shadowed pixels at 0.06, 270 at 0.10, none at 0.15 on the
+  demo scene), and a sky that showed a cinema sun and cast no shadow would
+  be the dead control this feature exists to remove. The light audit below
+  removed that cause in this release -- a mapped Sun keeps its shadow as its
+  Angle grows (mass at 0.06 / 0.10 / 0.15 / 0.30: 675 / 676 / 680 / 694,
+  traced 634 / 636 / 638 / 650) -- and the cap is kept, at its value, as the
+  World Light's own choice. The light fades linearly as the disc crosses the
   horizon (none below, half with its centre on it) so a sunset dims out
   instead of popping; image and Manual suns are not cut at the horizon (a
   space skybox has no ground). An image sun's energy is pi x World Strength
@@ -886,13 +890,13 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
     size softens them", and Softness greys beside it; on an Area lamp the
     traced note no longer claims the size is ignored (its Size shapes the lit
     field at any Samples).
-  - *Dead halves of pairs.* Samples greys on a traced lamp of size 0 (what Add
-    > Light makes in this Blender); Bias under a Midpoint map; Near
-    Attenuation Start while End is 0; the Distance of Blender Internal's Lin /
-    Quad slider law while both sliders are 0; Normalize on a Sun of Angle 0;
-    Beam Occlusion while the render draws no beam; Caustics under a projected
-    image; the Shadow Colour and a hemi's Ground Colour on a Specular Only
-    lamp.
+  - *Dead halves of pairs.* Samples greys on a traced lamp of size 0 (what
+    Add > Light makes in this Blender); Bias under a Midpoint map; Near
+    Attenuation Start while End is 0; the Distance of Blender Internal's Lin
+    / Quad slider law while both sliders are 0; Normalize on a Sun of Angle
+    0; Beam Occlusion while the render draws no beam; Caustics under a
+    projected image; the Shadow Colour and a hemi's Ground Colour on a
+    Specular Only lamp.
   - *Lamps that read only a few of their dials grey the rest.* A hemi: its
     Angle, Cast Shadow and the Shadows menu. A Screen Spotlight: the falloff,
     cone, shadow, projection and caustics rows -- and the one distance its
@@ -2291,8 +2295,11 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   extension, sun angle and point/spot radius soft shadows, the area shapes,
   diffuse / specular / ambient-only lamps and light linking, BI shadow
   colour, negative, only-shadow, per-lamp flares and caustics, the hemi
-  flag, the 3ds Max decay Start and LightWave's linear falloff, the R252
-  per-material light limit); eight were missing and are built here, every
+  flag, LightWave's linear falloff, the R252 per-material light limit --
+  and, counted then as "the 3ds Max decay Start", the inverse laws'
+  division by (d - Falloff Start), which R254 removed as the defect it
+  was: Max's Decay with a Start is the two Nominal Distance laws of (D)
+  below); eight were missing and are built here, every
   one a new `Light` field (core/scene.py) that is bitwise inert at its
   default -- `tests/test_r253_light_options.py::test_a_identity_at_defaults`
   renders the demo, gobo, negative, soft, area and hemi scenes bitwise the
@@ -2306,8 +2313,10 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   from `cookie_frame` so a projected slide fills the square corner to
   corner). `spot_falloff` swaps the cosine before the cone law, so every
   law -- BI blend, GL11, POV, the six GX functions -- gets a square version.
-  The shadow buffer widens to the square's diagonal (`_build_shadow_maps`,
-  `tan(size/2) * sqrt(2)`); the flag is in `_light_shadow_signature`. GPU:
+  The shadow buffer widens to the square's diagonal
+  (`core/lights.spot_map_fov`, `tan(size/2) * sqrt(2)`; a Square cone wider
+  than 90.1 degrees bakes the Point lamp's cube since R254); the flag is in
+  `_light_shadow_signature`. GPU:
   the `sq_*` statements after `cosang` in `gpu/material._one_light_source`,
   the lamp's side / up axes on hal_lights texels 10 / 11; the arithmetic
   tail is bitwise through the GLSL front-end (`d == 0.0`), the full block
@@ -2410,11 +2419,16 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   every site.
 - **The texel texture.** `gpu/material.LIGHT_TEXEL_STRIDE` 8 -> 16: texel 8
   = (specular_color.rgb, near start), 9 = (hemi_ground.rgb, near span),
-  10 / 11 = the SPOT frame's side / up, 12-15 reserved zeros. Every reader
-  goes through `_lref` and the symbol, so texels 0-7 move no bit (the R251
-  spot-law, decay-law and screen-spot pins still read them where they were).
+  10 / 11 = the SPOT frame's side / up, 12-15 reserved zeros (the light
+  audit above fills them: 10.w / 11.w carry an unevenly scaled Spot's
+  squeeze, 12-15 the lamp's shadow values, and a scene with an ambient
+  lamp appends a three-texel ambient tail past the last lamp's block).
+  Every reader goes through `_lref` and the symbol, so texels 0-7 move no
+  bit (the R251 spot-law, decay-law and screen-spot pins still read them
+  where they were).
 - **The panel** (`ui.HALCYON_PT_light`): Specular Color and Light Style (+
-  Style Rate, active off NORMAL) under Energy; "Nominal Distance" for the
+  Style Rate, active off NORMAL) at the top (Colour and Power are the Light
+  panel's rows since the light audit above); "Nominal Distance" for the
   two new falloffs and Near Attenuation Start / End for non-hemi lamps in
   the decay block; Square after Hotspot; Shadow Clip Start / End (active
   under MAP, "the map's near and far planes; 0 = automatic") for Spot and
@@ -5618,8 +5632,9 @@ What headless cannot prove, per feature (the fakebpy / fakeblender stubs validat
   `gpu/device.duplicate_definitions` / `lint_declaration_order` prove the
   text; `tests/glsl_strict` needs a glslang binary, absent here).
 - Light styles over a real animation playback (`scene.time` from
-  `frame_current / fps` in export.py), the flares and beams flickering in
-  sync, and the viewport's frame-change invalidation of the light texels.
+  `export.scene_time`: the frame and its subframe over fps / fps_base), the
+  flares and beams flickering in sync, and the viewport's frame-change
+  invalidation of the light texels.
 - The visual read of a square spot's widened shadow buffer at the field's
   map sizes (corner coverage, no clipped corners) and of a ClipEnd cutting
   a receiver mid-floor.
@@ -17068,7 +17083,8 @@ any of them — the R78 rule, enforced at birth).
   after visibility and before the clamp, the CPU's exact order, and
   hits carry it identically (ctx.object_index_raw is set for trace
   contexts too). A new matrix row runs both modes at once; more than
-  64 linked objects refuses by name (the one honest refusal left).
+  64 linked objects refuses by name (the one honest refusal left; since
+  1.92 it counts runs of neighbouring objects, not objects).
 - **What still routes, named plainly** (the remaining GPU endgame):
   the affine RASTER (craster bary_lin carry); 16-bit depth + vertex
   snap (the raster tie referral — quantised ties fall to the driver's
@@ -17910,6 +17926,9 @@ then measured: a concentrated high-poly object sits INSIDE most map
 frustums, so the cull kept ~100% of triangles and its own gather cost
 made the stage 15% slower. The measurement wins; the code is out. The
 rasteriser's early discard already handles the faces that see nothing.
+(1.92.0: back as a per-map reject, `core/raster.frustum_keep` -- this
+measurement was taken on maps that enclose the scene; a cube face keeps
+0 to 36% of the test mesh.)
 
 Combined, on the 2-core build machine at 820k triangles: 5.2s → 3.2s
 for a full shadowed frame, pictures bit-identical throughout. High-poly
