@@ -136,6 +136,19 @@ def matrix_and_scalar(a, b):
     return None
 
 
+def vector_and_scalar(a, b):
+    """The vector of a pair that is one vector and one scalar, or None for
+    any other pair: what `matrix_and_scalar` answers for a matrix, for the
+    one place that has to ask it of a vector too. The `*` operator never
+    does -- `promote` and a conversion widen the scalar -- but HLSL's
+    `mul(v, s)` is a call, and a call hands its builtin the two values as
+    they are (`Interpreter.call`)."""
+    for v, s in ((a, b), (b, a)):
+        if v.is_vector and not v.array and s.is_scalar and not s.array:
+            return v
+    return None
+
+
 def same_matrix(a, b):
     """Whether both are matrices of one shape: the pair `==` and `!=`
     compare whole, to one bool (all components equal, or any different)."""

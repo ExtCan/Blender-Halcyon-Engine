@@ -34,7 +34,10 @@ call and the type of every expression:
              this front-end's own shortcut. (A matrix times a scalar was
              one of these while the interpreter typed the product a
              vector. It is the matrix now, here and there:
-             `gtypes.matrix_and_scalar`.) (Not modelled: the type table
+             `gtypes.matrix_and_scalar` -- and HLSL's `mul(m, s)` is that
+             product by another spelling, typed here by the operator's
+             lines as the run evaluates it by the operator's code:
+             `builtins.AS_OPERATOR`.) (Not modelled: the type table
              has one sampler type, so `texture()` of a sampler2DShadow is
              a vec4 here as it is when the shader runs.)
   compares   a comparison is one bool, in GLSL always: `==` and `!=` of
@@ -55,6 +58,18 @@ call and the type of every expression:
              struct's field is typed with its array size (`float w[3]` is
              an array of three), by the same `field_type` the interpreter
              builds the struct from.
+
+One thing a shader names is not in the tree this walks: the size of an
+array. A size is a number by the time the parser hands the tree over -- it
+is a constant expression, and the parser computes it where it stands
+(parser.Parser.array_size), resolving its names in scopes of its own that
+follow the rules below. A name nothing above the brackets declares is the
+parser's to refuse -- `undeclared identifier`, without the hint a varying
+gets here: declaring one would not make it a constant. Everything else
+this walk refuses in an expression it refuses in a size too, in the same
+words: `check_constant`, at the foot of this module, is the walk over that
+one expression, called by the parser before it computes it. (A size was
+read as a number or not at all, so `float a[UNDECLARED];` compiled.)
 
 It is a walk of the same tree with the scopes `Interpreter.run`,
 `call_user`, `block` and `loop` build, holding a type where they hold a
@@ -78,7 +93,7 @@ binds to, not a list of names that exist without one. The error for one of
 them says what to write.
 """
 
-from .builtins import BUILTINS
+from .builtins import AS_OPERATOR, BUILTINS
 from .codegen import FRAG_OUTS, VARYINGS
 from .gtypes import (BOOL, BY_NAME, EACH, FLOAT, INT, UINT, VOID, GType,
                      matrix_and_scalar, promote, swizzle_indices,
@@ -465,6 +480,17 @@ class NameCheck:
         width = max([v[1] for v in vals] or [1])
         if any(a is None for a in types):
             return UNKNOWN
+        op = AS_OPERATOR.get(name)
+        if op is not None and \
+                matrix_and_scalar(types[0], types[1]) is not None:
+            # mul(m, s), mul(s, m): the operator, typed by the operator's
+            # own lines -- the matrix, marked loose where the scalar may
+            # hold a vector, which the run multiplies as one. (The rule
+            # below typed it a vector: a column of it was a float, and
+            # `mul(m, 2.0)[1].xyz` was refused.) A vector with a scalar is
+            # the operator too, and needs nothing here: the rule answers
+            # the type `binary` would
+            return self.binary(op, vals[0], vals[1], line)
         rule = impl[1]
         try:
             rtype = rule(types) if callable(rule) else rule
@@ -480,3 +506,21 @@ class NameCheck:
         if rtype is None:
             rtype = types[0] if types else FLOAT
         return _loose(rtype, *types), max(rtype.n, width)
+
+
+def check_constant(node, types, structs, hlsl=False):
+    """This walk over ONE constant expression -- the size of an array, or
+    the initialiser of a `const` a size names -- before the parser computes
+    it (parser.Parser.fold). `types` is {name: type} for the constants in
+    it; the parser has already refused every other name.
+
+    A size is parsed and gone before the check above walks the tree: it is
+    a number in every node that carries one. So what is wrong in the
+    brackets is refused from here, by the same rules in the same words (a
+    swizzle past the width, a field the struct does not have, a call with
+    the wrong count, two widths that cannot be combined), where computing
+    it would answer with whatever NumPy raised."""
+    from .interp import Interpreter
+    scope = _Scope()
+    scope.names.update(types)
+    NameCheck(Interpreter([], structs, hlsl=hlsl)).expr(node, scope)

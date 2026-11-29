@@ -20,7 +20,8 @@ bare (N,) against (N, C, R) is NumPy's last axis against the rows: an error
 at most lane counts, and at N == R the scalar of lane r applied to row r of
 every lane without a word. Two matrices compare whole (`mat_equal`), and
 so do two vectors in GLSL (`vec_equal`); what a vector IS for that question
-is `is_vec`.
+is `is_vec`. HLSL's `mul` with a scalar is that operator, not a road of its
+own (`AS_OPERATOR`).
 """
 
 import numpy as np
@@ -110,7 +111,12 @@ def _f32_only(out):
     literal component (vec3(h, 0.0, 0.0)) used to promote the whole
     vector to float64, and everything downstream of it ran at a
     precision no GPU has -- R243 caught it when a Max noise twin drifted
-    by 1e-3 from a zero-weighted velocity term."""
+    by 1e-3 from a zero-weighted velocity term.
+
+    A join of ints, uints or bools alone is NOT converted here: `vec` builds
+    the int and bool vectors too and is not told which it is building. The
+    caller that knows the type converts it (`Interpreter.constructor`: a
+    float vector is float32 whatever it is built from)."""
     if out.dtype.kind == 'f' and out.dtype != F32:
         return out.astype(F32)
     return out
@@ -820,7 +826,19 @@ def luminance(v):
 
 
 def mul(a, b):
-    """HLSL mul(): dispatches on the operand shapes."""
+    """HLSL mul(): dispatches on the operand shapes -- the three linear
+    products, and `a * b` for what is left.
+
+    What is left is two scalars and two vectors. A matrix or a vector with
+    a SCALAR does not come here from a shader: that pair is the `*`
+    operator (`AS_OPERATOR`, below), and the interpreter takes it there
+    before it calls this. (It came here, and the last line multiplied
+    (lanes, columns, rows) or (lanes, components) by a bare (lanes,) --
+    NumPy's last axis against the lanes: an error at most lane counts, and
+    at the count that fits lane r's scalar on row r, or on component r, of
+    every lane without a word.) The last line is kept as it is for what is
+    neither: a pair whose values are not what its types say goes down the
+    road it went."""
     a = np.asarray(a)
     b = np.asarray(b)
     if a.ndim == 3 and b.ndim == 3:
@@ -907,6 +925,12 @@ def _promote2(a):
 
 
 def _mul_rule(a):
+    """The type of mul()'s LINEAR products, and of the two pairs that have
+    none (two scalars, two vectors: `promote`). A matrix with anything but
+    a matrix is typed the vector here, which is the product's type while
+    the other argument holds a vector -- and is all this rule is asked for:
+    a matrix with a scalar is `AS_OPERATOR`'s, below, in the run and in the
+    name check alike."""
     x, y = a[0], a[1]
     if x.is_matrix and y.is_matrix:
         return x
@@ -915,6 +939,26 @@ def _mul_rule(a):
     if y.is_matrix:
         return GType('float', y.n)
     return _promote2(a)
+
+
+#: name -> operator: a builtin of two arguments that IS that operator where
+#: one argument is a matrix or a vector and the other a scalar. HLSL's
+#: `mul(m, s)`, `mul(s, m)`, `mul(v, s)` and `mul(s, v)` are the product on
+#: every component -- `m * s`, typed the matrix; `v * s`, typed the vector.
+#:
+#: A rule in the table below reads its arguments' TYPES, and a type can be
+#: looser than its value: `pow(2.0, v)` is typed float and holds a vector,
+#: and `mul(m, pow(2.0, v))` has always run, as matrix * vector. So no rule
+#: of types can say which product a call is, and none is asked to. The two
+#: readers of this table ask what the operator's own code asks, each of what
+#: it holds: `Interpreter.call` the types AND the values (the matrix the one
+#: array it is, the scalar one number a lane -- then the call is evaluated
+#: by `Interpreter.binary` itself, so the two spellings cannot part), and
+#: `NameCheck.call` the types and the width it keeps (`NameCheck.binary`,
+#: which marks the product loose where the scalar may hold a vector). A call
+#: that is not such a pair goes to its runtime function and its rule, as
+#: every call of it did.
+AS_OPERATOR = {'mul': '*'}
 
 
 BUILTINS = {
@@ -983,6 +1027,30 @@ BUILTINS = {
     'hsv2rgb': ('hsv2rgb', _vec3, 1, 1), 'rgb2hsv': ('rgb2hsv', _vec3, 1, 1),
     'luminance': ('luminance', _float, 1, 1),
 }
+
+#: The builtins a constant expression may call (`float a[int(max(A, B))]`,
+#: parser.Parser.not_constant): the ones the language itself folds, each a
+#: function of its arguments and nothing else. A name is here by being
+#: written here -- a builtin added to the table above is not one until it
+#: is. Left out: every texture read, the screen-space derivatives (they
+#: read the neighbouring lanes), `clip`, and Halcyon's own extensions,
+#: which no driver has to fold (`dither4x4` reads the frame besides).
+CONSTANT = frozenset((
+    'radians', 'degrees', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+    'atan2', 'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+    'pow', 'exp', 'log', 'log10', 'exp2', 'log2', 'sqrt', 'inversesqrt',
+    'rsqrt',
+    'abs', 'sign', 'floor', 'ceil', 'trunc', 'round', 'roundEven', 'fract',
+    'frac', 'mod', 'fmod', 'min', 'max', 'clamp', 'saturate', 'mix', 'lerp',
+    'step', 'smoothstep', 'isnan', 'isinf',
+    'length', 'distance', 'dot', 'cross', 'normalize', 'faceforward',
+    'reflect', 'refract',
+    'matrixCompMult', 'outerProduct', 'transpose', 'determinant', 'inverse',
+    'mul', 'mad',
+    'lessThan', 'lessThanEqual', 'greaterThan', 'greaterThanEqual', 'equal',
+    'notEqual', 'any', 'all', 'not',
+    'asfloat', 'asint',
+))
 
 
 # ------------------------------------------------- operators used by codegen

@@ -4848,6 +4848,10 @@ def n_halcyon_code(ev, node):
             outs[o.get('name')] = coerce(None, o.get('type', RGBA), ev.n)
         return outs
     uniforms = {}
+    #: the uniforms the program declares as ARRAYS, by name
+    arrays = {name: t for name, t, _d in getattr(prog, 'uniforms', ())
+              if t.array}
+    interp = getattr(prog, 'interp', None)
     for s in node.get('inputs', []):
         nm = s.get('identifier') or s.get('name')
         gl = s.get('uniform') or nm
@@ -4862,6 +4866,19 @@ def n_halcyon_code(ev, node):
             uniforms[gl] = np.asarray(val, np.float32)
         else:
             uniforms[gl] = np.asarray(val, np.float32)
+        t = arrays.get(gl)
+        if t is not None and interp is not None:
+            # `uniform float w[3];` has ONE socket on the node (it has no
+            # other to give), and what arrives here is that socket's value,
+            # a float per lane -- where the program takes an array's
+            # elements, a list. Every element is the socket's value, as a
+            # scalar fills a vector. (Handed over as it came, the run
+            # indexed it as that list: `w[1]` was LANE 1's value for every
+            # lane. An array sized by a named constant was a float until
+            # the parser read its size, and read its socket: this is what
+            # keeps it reading it.)
+            one = interp.adapt(uniforms[gl], t.elem(), c.n)
+            uniforms[gl] = [one] * max(t.array, 1)
     inputs = _shader_inputs(c)
     from ..shaders.builtins import Ctx as SCtx
     from .texture import sample_opts as _sample_opts
