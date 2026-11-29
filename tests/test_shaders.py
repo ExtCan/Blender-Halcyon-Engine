@@ -977,6 +977,16 @@ def test_vector_widths_are_checked_at_compile_time():
          '    vec2 v = vec2(0.5);\n    bool c = v.x < 1.0;\n'
          '    Color = vec4(v * i, c ? v + i : v - i);\n}\n',
          [0.5, 1.0, 1.5, 2.5]),
+        # this one stood among the loosely typed below: a matrix times a
+        # scalar was typed a vector (and raised from einsum when run), so a
+        # 2x3 matrix doubled, times a vec2, was a vec3 times a vec2 by that
+        # rule and had to be stepped around. It is the matrix now, and runs
+        ('a matrix times a scalar is the matrix: a 2x3 doubled, times a '
+         'vec2, is a vec3',
+         'out vec4 Color;\nvoid main() {\n    vec3 c = vec3(1.0);\n'
+         '    vec2 r = vec2(0.5);\n'
+         '    vec3 w = (outerProduct(c, r) * 2.0) * r;\n'
+         '    Color = vec4(w, 1.0);\n}\n', [1.0, 1.0, 1.0, 1.0]),
     ]
     for what, src, want in fine:
         got, err = _first(src)
@@ -993,12 +1003,13 @@ def test_vector_widths_are_checked_at_compile_time():
          'out vec4 Color;\nvec2 f(vec2 x) { return x; }\n'
          'vec3 f(vec3 x) { return x; }\nvoid main() {\n'
          '    vec3 v = vec3(1.0);\n    Color = vec4(f(v) + v, 1.0);\n}\n'),
-        ('a matrix times a scalar is typed as a vector here: a 2x3 matrix '
-         'doubled, times a vec2, is a vec3 times a vec2 by that rule',
-         'out vec4 Color;\nvoid main() {\n    vec3 c = vec3(1.0);\n'
+        ('a matrix times a value typed one number that holds a vector '
+         '(pow(2.0, v)): the run multiplies by the vector, so the product '
+         'is a vec3 there and its swizzle, plus a vec2, is the run\'s',
+         'out vec4 Color;\nvoid main() {\n    vec3 v = vec3(1.0);\n'
          '    vec2 r = vec2(0.5);\n'
-         '    vec3 w = (outerProduct(c, r) * 2.0) * r;\n'
-         '    Color = vec4(w, 1.0);\n}\n'),
+         '    vec2 w = (mat3(2.0) * pow(2.0, v)).xy + r;\n'
+         '    Color = vec4(w, 0.0, 1.0);\n}\n'),
     ]
     for what, src in loose:
         prog, err = try_compile(src)
@@ -2066,9 +2077,16 @@ def test_signed_integers_divide_to_an_integer():
           str(outs['Q'][:12]))
 
     # the cut is all that changes. A quotient that had no fraction is the
-    # number it was, held as it was: a float vector built from it computes
-    # at float32 as it did (held as an int32 the same chain would run in
-    # float64 -- the 0.1 * 0.7 below rounds the other way there)
+    # number it was, held as it was, and a float vector built from it
+    # computes at float32 as it did. (When this was written the quotient
+    # HAD to stay as it was held for that: a float vector built from ints
+    # alone was kept an int array, and from an int32 quotient this chain
+    # would have run in float64 -- the 0.1 * 0.7 below rounds the other way
+    # there. A float vector is float32 however it is built now,
+    # test_a_float_vector_is_float32_whatever_it_is_built_from, so the
+    # chain is this one whichever way the quotient is held: in the second
+    # check `h` is the same quotient through an int variable, and `q` the
+    # int32 this one stood in for.)
     got, err = _first(_body(
         '    int n = 6;\n    vec2 g = vec2(n / 2, n / 2) * 0.1 * 0.7;\n'
         '    Color = vec4(g, float(n / 2), float(n / 3 * 3));\n'))
@@ -2079,6 +2097,14 @@ def test_signed_integers_divide_to_an_integer():
           got is not None and chain != wide
           and np.array_equal(got, np.array([chain, chain, 3.0, 6.0],
                                            np.float32)),
+          str(err if got is None else [float(v) for v in got]))
+    got, err = _first(_body(
+        '    int n = 6;\n    int h = n / 2;\n    int q = 3;\n'
+        '    Color = vec4(vec2(h, h) * 0.1 * 0.7, vec2(q, q) * 0.1 * 0.7);\n'))
+    check('int division: the same chain from the quotient through an int '
+          'variable, and from the int32 it stood in for',
+          got is not None and got.dtype == np.float32
+          and np.array_equal(got, np.full(4, chain, np.float32)),
           str(err if got is None else [float(v) for v in got]))
 
     # the ends of the range, compared as ints inside the shader (a float
@@ -2091,6 +2117,2090 @@ def test_signed_integers_divide_to_an_integer():
           got is not None and np.array_equal(got, [1, 1, 1, 1]),
           str(err if got is None else got))
 
+
+# --------------------------- a matrix with a scalar, two matrices compared
+#
+# R253 (review): valid GLSL on a matrix that try_compile accepted (error
+# None) and the run raised on -- or, at the lane count that happens to equal
+# the matrix's rows, answered along the wrong axis without a word. Each
+# shader named "the reported shader" is the text the defect was reproduced
+# with.
+
+#: (what, statements reading m into Color, the Color of diag(1, 2, 3)).
+#: `k * vec3(1.0)` is the sum of k's columns, so every component is in it
+_MATRIX_SCALED = [
+    ('m * 2.0',
+     '    mat3 k = m * 2.0;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [2, 4, 6, 4]),
+    ('2.0 * m',
+     '    mat3 k = 2.0 * m;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [2, 4, 6, 4]),
+    ('m * 2, an int',
+     '    mat3 k = m * 2;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [2, 4, 6, 4]),
+    ('m / 2.0',
+     '    mat3 k = m / 2.0;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [0.5, 1, 1.5, 1]),
+    ('m / 4, an int',
+     '    mat3 k = m / 4;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [0.25, 0.5, 0.75, 0.5]),
+    ('6.0 / (m + 1.0), the scalar on the left of a division',
+     '    mat3 k = 6.0 / (m + 1.0);\n'
+     '    Color = vec4(k[0][0], k[1][1], k[2][2], k[0][1]);\n',
+     [3, 2, 1.5, 6]),
+    ('m + 1.0',
+     '    mat3 k = m + 1.0;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [4, 5, 6, 3]),
+    ('1.0 + m',
+     '    mat3 k = 1.0 + m;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [4, 5, 6, 3]),
+    ('m - 1.0',
+     '    mat3 k = m - 1.0;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [-2, -1, 0, 1]),
+    ('1.0 - m',
+     '    mat3 k = 1.0 - m;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [2, 1, 0, -1]),
+    ('m *= 2.0',
+     '    m *= 2.0;\n    Color = vec4(m * vec3(1.0), m[1][1]);\n',
+     [2, 4, 6, 4]),
+    ('m /= 2.0',
+     '    m /= 2.0;\n    Color = vec4(m * vec3(1.0), m[1][1]);\n',
+     [0.5, 1, 1.5, 1]),
+    ('m += 1.0',
+     '    m += 1.0;\n    Color = vec4(m * vec3(1.0), m[1][1]);\n',
+     [4, 5, 6, 3]),
+    ('m -= 1.0',
+     '    m -= 1.0;\n    Color = vec4(m * vec3(1.0), m[1][1]);\n',
+     [-2, -1, 0, 1]),
+    ('m++, whose value is the matrix as it was',
+     '    mat3 k = m++;\n    Color = vec4(m * vec3(1.0), k[1][1]);\n',
+     [4, 5, 6, 2]),
+    ('++m, whose value is the matrix as it is',
+     '    mat3 k = ++m;\n    Color = vec4(m * vec3(1.0), k[1][1]);\n',
+     [4, 5, 6, 3]),
+    ('m--, then --m',
+     '    m--;\n    mat3 k = --m;\n'
+     '    Color = vec4(m * vec3(1.0), k[1][1]);\n', [-5, -4, -3, 0]),
+    ('a chain: (m * 2.0 + 1.0) / 2.0 - 0.5 is m again',
+     '    mat3 k = (m * 2.0 + 1.0) / 2.0 - 0.5;\n'
+     '    Color = vec4(k * vec3(1.0), k[0][1]);\n', [1, 2, 3, 0]),
+    ('the negative, scaled',
+     '    mat3 k = -m * 2.0;\n    Color = vec4(k * vec3(1.0), k[1][1]);\n',
+     [-2, -4, -6, -4]),
+    ('a column, a component and a swizzle of a product',
+     '    Color = vec4((m * 2.0)[1].xy, (2.0 * m)[2][2], '
+     '(m / 2.0)[0].x);\n', [0, 4, 6, 0.5]),
+    ('scaled, then times a vector, times a matrix, a vector times it',
+     '    Color = vec4(((m * 2.0) * vec3(1.0)).xy, ((m * 2.0) * m)[2].z, '
+     '(vec3(1.0) * (0.5 * m)).y);\n', [2, 4, 18, 1]),
+    ('by a scalar a builtin answers',
+     '    mat3 k = m * dot(vec3(1.0), vec3(1.0, 0.0, 1.0)) '
+     '/ length(vec3(0.0, 2.0, 0.0));\n'
+     '    Color = vec4(k * vec3(1.0), k[2][2]);\n', [1, 2, 3, 3]),
+    ('m == m, m != m, and against what was computed from it',
+     '    Color = vec4(m == m ? 1.0 : 0.0, m != m ? 1.0 : 0.0, '
+     'm == m * 1.0 ? 1.0 : 0.0, m * 2.0 == m + m ? 1.0 : 0.0);\n',
+     [1, 0, 1, 1]),
+    ('equal to a copy until one component of the copy is written',
+     '    mat3 k = m;\n    bool before = m == k;\n    k[2][1] = 0.5;\n'
+     '    Color = vec4(before ? 1.0 : 0.0, m == k ? 1.0 : 0.0, '
+     'm != k ? 1.0 : 0.0, k == m ? 1.0 : 0.0);\n', [1, 0, 1, 0]),
+    ('compared in an if',
+     '    mat3 k = m;\n    k[1][2] = 0.5;\n    Color = vec4(0.0);\n'
+     '    if (m == k) { Color.x = 1.0; }\n'
+     '    if (m != k) { Color.y = 1.0; }\n'
+     '    if (m == m && !(m != m)) { Color.z = 1.0; }\n', [0, 1, 1, 0]),
+]
+
+
+def _lane_matrix(size, x, y):
+    """A matrix that differs by lane and is symmetric nowhere, twice: the
+    GLSL constructor, and the same numbers as [lane, column, row] -- filled
+    one number at a time, so the reference owes nothing to broadcasting."""
+    parts, ref = [], np.zeros((len(x), size, size), np.float32)
+    for c in range(size):
+        for r in range(size):
+            k = c * size + r + 1
+            parts.append(f'{k}.0 + ' + ('x' if (c + r) % 2 == 0 else 'y'))
+            for lane in range(len(x)):
+                ref[lane, c, r] = np.float32(k) + (
+                    x[lane] if (c + r) % 2 == 0 else y[lane])
+    return f'mat{size}(' + ', '.join(parts) + ')', ref
+
+
+def _per_lane(fn, *arrays):
+    """`fn` of each lane's own values, one lane at a time."""
+    return np.stack([fn(*[a[i] for a in arrays])
+                     for i in range(len(arrays[0]))])
+
+
+def test_a_matrix_and_a_scalar_combine_component_by_component():
+    """`mat3 k = m * 2.0;` compiled and raised ValueError from einsum: every
+    `*` with a matrix on one side went to the linear product, the scalar
+    handed over as if it were a vector (and the result typed a vector).
+    `m / 2.0`, `m + 1.0` and `m - 1.0` raised 'operands could not be
+    broadcast together': the scalar is (lanes,) and the matrix (lanes,
+    columns, rows), which NumPy lines up with the rows -- so at three lanes
+    of a mat3 they RAN, lane r's scalar on row r of every lane. `m == m`
+    compared the first column of each side, a bool per lane and row."""
+    reported = [
+        ('mat3 k = m * 2.0',
+         _body(_DIAG + '    mat3 k = m * 2.0;\n'
+               '    Color = vec4(k * vec3(1.0), 1.0);\n'), [2, 4, 6, 1]),
+        ('mat3 k = 2.0 * m',
+         _body(_DIAG + '    mat3 k = 2.0 * m;\n'
+               '    Color = vec4(k * vec3(1.0), 1.0);\n'), [2, 4, 6, 1]),
+        ('m *= 2.0',
+         _body(_DIAG + '    m *= 2.0;\n'
+               '    Color = vec4(m * vec3(1.0), 1.0);\n'), [2, 4, 6, 1]),
+        ('mat3 k = m / 2.0',
+         _body(_DIAG + '    mat3 k = m / 2.0;\n'
+               '    Color = vec4(k * vec3(1.0), 1.0);\n'), [0.5, 1, 1.5, 1]),
+        ('m == m ? 1.0 : 0.0',
+         _body(_DIAG + '    Color = vec4(m == m ? 1.0 : 0.0);\n'),
+         [1, 1, 1, 1]),
+    ]
+    for what, src, want in reported:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'matrix and scalar: {what} (the reported shader, at 1, 3, 4 '
+              'and 7 lanes)', not bad, '; '.join(bad))
+
+    # every form, on a matrix made every way a matrix is made
+    bad, ran = [], 0
+    for made, head, make in _MATRIX_MADE:
+        for used, use, want in _MATRIX_SCALED:
+            for n in (1, 3, 4, 7):
+                got, err = _first(_body(make + use, head), n=n)
+                ran += 1
+                if got is None or not np.allclose(got, want, atol=1e-6):
+                    bad.append(f'{made} / {used} / {n} lanes: '
+                               f'{err if got is None else got}')
+    check(f'matrix and scalar: {len(_MATRIX_SCALED)} forms on a matrix made '
+          f'{len(_MATRIX_MADE)} ways, at 1, 3, 4 and 7 lanes ({ran} '
+          'shaders)', not bad, f'{len(bad)} wrong: ' + '; '.join(bad[:4]))
+
+    # per lane, and this is the check the lane counts are chosen for. The
+    # scalar and the matrix both differ by lane, and the matrix is
+    # symmetric nowhere, so an operator applied along another axis is
+    # another number. The count at which the wrong axis FITS is the
+    # matrix's own row count -- 2 lanes of a mat2, 3 of a mat3, 4 of a mat4
+    # -- and there the old `/`, `+` and `-` answered without a word. Held
+    # bit for bit: the same float32 operation, one lane at a time.
+    f32 = np.float32
+    for size in (2, 3, 4):
+        mt = f'mat{size}'
+        outs_decl = ''.join(f'out {mt} {name};\n' for name in (
+            'Mul', 'Lmul', 'Div', 'Rdiv', 'Add', 'Radd', 'Sub', 'Rsub',
+            'Comp', 'Step', 'Branch'))
+        bad, counts = [], (1, 2, 3, 4, 7)
+        for n in counts:
+            x = (np.arange(n) + 1.0).astype(f32)
+            y = (np.arange(n) * 0.5 + 0.75).astype(f32)
+            make, m = _lane_matrix(size, x, y)
+            src = ('in vec3 vPosition;\n' + outs_decl + 'out vec4 Color;\n'
+                   'void main() {\n    float x = vPosition.x;\n'
+                   '    float y = vPosition.y;\n'
+                   f'    {mt} m = {make};\n'
+                   '    Mul = m * x;\n    Lmul = y * m;\n    Div = m / y;\n'
+                   '    Rdiv = x / m;\n    Add = m + x;\n    Radd = y + m;\n'
+                   '    Sub = m - y;\n    Rsub = x - m;\n'
+                   f'    {mt} c = m;\n    c *= x;\n    c += y;\n'
+                   '    c /= 4.0;\n    c -= x;\n    Comp = c;\n'
+                   f'    {mt} s = m;\n    s++;\n    ++s;\n    s--;\n'
+                   '    Step = s;\n'
+                   f'    {mt} b = m;\n'
+                   '    if (x > 2.5) { b *= y; } else { b = b - x; }\n'
+                   '    Branch = b;\n    Color = vec4(1.0);\n}\n')
+            p = np.zeros((n, 3), f32)
+            p[:, 0], p[:, 1] = x, y
+            prog, err = try_compile(src)
+            try:
+                outs = prog.run({}, {'position': p}, n)[0]
+            except Exception as exc:                            # noqa: BLE001
+                bad.append(f'{n} lanes: {err or repr(exc)}')
+                continue
+            want = {
+                'Mul': _per_lane(lambda a, s, t: a * s, m, x, y),
+                'Lmul': _per_lane(lambda a, s, t: t * a, m, x, y),
+                'Div': _per_lane(lambda a, s, t: a / t, m, x, y),
+                'Rdiv': _per_lane(lambda a, s, t: s / a, m, x, y),
+                'Add': _per_lane(lambda a, s, t: a + s, m, x, y),
+                'Radd': _per_lane(lambda a, s, t: t + a, m, x, y),
+                'Sub': _per_lane(lambda a, s, t: a - t, m, x, y),
+                'Rsub': _per_lane(lambda a, s, t: s - a, m, x, y),
+                'Comp': _per_lane(
+                    lambda a, s, t: (a * s + t) / f32(4.0) - s, m, x, y),
+                'Step': _per_lane(
+                    lambda a, s, t: a + f32(1.0) + f32(1.0) - f32(1.0),
+                    m, x, y),
+                'Branch': _per_lane(
+                    lambda a, s, t: a * t if s > 2.5 else a - s, m, x, y),
+            }
+            for name, ref in want.items():
+                got = outs[name]
+                if got.shape != (n, size, size) or got.dtype != f32 \
+                        or not np.array_equal(got, ref):
+                    bad.append(f'{name} at {n} lanes')
+        check(f'matrix and scalar: {mt} per lane -- * / + - with the scalar '
+              'on either side, the compound forms, ++ and --, under a '
+              f'branch -- bit for bit at {", ".join(map(str, counts))} '
+              f'lanes ({size} is where the row axis fitted)',
+              not bad, '; '.join(bad[:6]))
+
+    # the rule itself: a matrix with one number of any base, either side of
+    # each operator, is that operator on every component -- and float32
+    # whatever the number is (an int, left an int, carried the matrix into
+    # float64: a precision no GPU has)
+    diag = np.diag([1.0, 2.0, 3.0]).astype(f32)
+    ops = {'*': np.multiply, '/': np.divide, '+': np.add, '-': np.subtract}
+    bad, ran = [], 0
+    for text, value in (('2.0', 2.0), ('2', 2.0), ('2u', 2.0),
+                        ('true', 1.0)):
+        for op, fn in ops.items():
+            for left in (True, False):
+                expr = f'(m + 1.0) {op} {text}' if left \
+                    else f'{text} {op} (m + 1.0)'
+                src = ('out mat3 K;\nout vec4 Color;\nvoid main() {\n'
+                       + _DIAG + f'    K = {expr};\n'
+                       f'    Color = vec4(({expr})[1].xyz, 1.0);\n}}\n')
+                ref = fn(diag + f32(1.0), f32(value)) if left \
+                    else fn(f32(value), diag + f32(1.0))
+                prog, err = try_compile(src)
+                for n in (3, 4):
+                    ran += 1
+                    try:
+                        outs = prog.run({}, {}, n)[0]
+                    except Exception as exc:                    # noqa: BLE001
+                        bad.append(f'{expr}: {err or repr(exc)}')
+                        continue
+                    if outs['K'].dtype != f32 \
+                            or outs['K'].shape != (n, 3, 3) \
+                            or not np.array_equal(outs['K'][n - 1], ref) \
+                            or not np.array_equal(outs['Color'][0, :3],
+                                                  ref[1]):
+                        bad.append(f'{expr} at {n} lanes: '
+                                   f'{outs["K"].dtype} {outs["K"][n - 1]}')
+    check('matrix and scalar: a float, an int, a uint and a bool on either '
+          f'side of * / + - ({ran} runs): the operator on every component, '
+          'a float32 (lanes, columns, rows) array, and the result indexed '
+          'and swizzled as the matrix it is', not bad, '; '.join(bad[:4]))
+
+    # wherever a matrix can stand
+    fine = [
+        ('returned by and passed to a function',
+         _body(_DIAG + '    Color = vec4(twice(m) * vec3(1.0), '
+               'twice(m / 2.0)[2].z);\n',
+               'mat3 twice(mat3 x) { return x * 2.0; }\n'), [2, 4, 6, 3]),
+        ('a struct field, by a field',
+         _body(_DIAG + '    T t;\n    t.m = m;\n    t.k = 2.0;\n'
+               '    t.m *= t.k;\n'
+               '    Color = vec4(t.m * vec3(1.0), (t.m / t.k)[1].y);\n',
+               'struct T { mat3 m; float k; };\n'), [2, 4, 6, 2]),
+        ('an array element, written through a variable index',
+         _body(_DIAG + '    mat3 a[2];\n    int i = 1;\n    a[i] = m;\n'
+               '    a[i] *= 2.0;\n    a[i - 1] = a[i] / 4.0;\n'
+               '    Color = vec4(a[1] * vec3(1.0), a[0][2][2]);\n'),
+         [2, 4, 6, 1.5]),
+        ('by a uniform and by a loop counter',
+         _body(_DIAG + '    for (int i = 0; i < 3; i++) { m += float(i); }\n'
+               '    Color = vec4((m * gain)[0], (gain * m)[1].y);\n',
+               'uniform float gain = 0.5;\n'), [2, 1.5, 1.5, 2.5]),
+        ('a mat4 and a mat2',
+         _body('    mat4 a = mat4(2.0) * 0.5 + 1.0;\n'
+               '    mat2 b = 3.0 - mat2(1.0) / 0.5;\n    b++;\n'
+               '    Color = vec4(a[3].wx, b[0]);\n'), [2, 1, 2, 4]),
+        ('the HLSL dialect',
+         'out float4 Color;\nvoid main() {\n    float3x3 m = float3x3(1.0, '
+         '0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0);\n'
+         '    float3x3 k = m * 2.0;\n    k /= 4.0;\n'
+         '    Color = float4(mul(k, float3(1.0, 1.0, 1.0)), '
+         'k == m * 0.5 ? 1.0 : 0.0);\n}\n', [0.5, 1, 1.5, 1]),
+        # what the run held to the VALUE, as it did: pow(2.0, v) is typed
+        # float and holds a vector, and a matrix times it is the linear
+        # product it always was
+        ('a matrix times a value typed float that holds a vector is still '
+         'matrix * vector',
+         _body(_DIAG + '    vec3 v = vec3(1.0, 2.0, 3.0);\n'
+               '    Color = vec4((m * pow(2.0, v)).zyx, 1.0);\n'),
+         [24, 8, 2, 1]),
+    ]
+    for what, src, want in fine:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'HLSL' if 'float4' in src else 'GLSL',
+                              n=n)
+            if got is None or not np.allclose(got, want, atol=1e-6):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'matrix and scalar: {what}', not bad, '; '.join(bad))
+
+    # typed as the language types it. The product was typed a vector and
+    # marked loose, so nothing computed from it was judged -- and one thing
+    # was misjudged: a column of it was a float, and its swizzle refused
+    got, err = _first(_body(_DIAG + '    Color = vec4((m * 2.0)[1].xyz, '
+                            '(2.0 * m)[2].z);\n'))
+    check('matrix and scalar: (m * 2.0)[1].xyz compiles (it was refused: '
+          "swizzle 'xyz' out of range for float)",
+          got is not None and np.array_equal(got, [0, 4, 0, 6]),
+          str(err if got is None else got))
+    _refused('(m * 2.0).xyz, a swizzle of a matrix (it compiled, and raised '
+             'from einsum when run)',
+             _body(_DIAG + '    Color = vec4((m * 2.0).xyz, 1.0);\n'),
+             "line 4: 'xyz' of mat3: a matrix is indexed first")
+    _refused('a width computed from the product (nothing computed from it '
+             'was judged)',
+             _body(_DIAG + '    vec2 r = vec2(0.5);\n'
+                   '    Color = vec4((m * 2.0) * vec3(1.0) + r, 1.0);\n'),
+             'line 5: cannot combine vec3 with vec2')
+
+    # what is not the language's is left as it was: to the run. An array is
+    # the operand of no operator (`a * 2.0` of a `mat3 a[2]`, `m * w` of a
+    # `float w[3]`). Typed by the rule above each would be a matrix and a
+    # member of it refused -- where the text compiled and, in a branch no
+    # lane takes, ran
+    got, err = _first(_body(
+        _DIAG + '    mat3 a[2];\n    float w[3];\n    Color = vec4(1.0);\n'
+        '    if (Color.x > 2.0) {\n'
+        '        Color = vec4((a * 2.0).x, (m * w).x, (w * m).y, 1.0);\n'
+        '    }\n'))
+    check('matrix and scalar: an array is neither (a mat3[2] times a float, '
+          'a mat3 times a float[3]): not typed by this rule, and not '
+          'refused where it compiled',
+          got is not None and np.array_equal(got, [1, 1, 1, 1]),
+          str(err if got is None else got))
+
+    # a matrix handed in with one lane (a caller's uniform) against a
+    # scalar with many, and the other way about
+    src = ('uniform mat3 M;\nin vec3 vPosition;\nout mat3 K;\nout bool Same;'
+           '\nout vec4 Color;\nvoid main() {\n    K = M * vPosition.x;\n'
+           '    Same = M == M;\n    Color = vec4(M / 2.0 == 0.5 * M ? 1.0 '
+           ': 0.0);\n}\n')
+    p = _lanes(5, 5) + 1.0
+    outs, _, _ = run(src, uniforms={'M': diag[None]}, inputs={'position': p},
+                     n=5)
+    check('matrix and scalar: one lane of matrix against five of scalar; '
+          'the comparison answers a bool for every lane',
+          outs['K'].shape == (5, 3, 3)
+          and np.array_equal(outs['K'], _per_lane(lambda s: diag * s,
+                                                  p[:, 0]))
+          and outs['Same'].shape == (5,) and outs['Same'].dtype == bool
+          and outs['Same'].all() and np.array_equal(outs['Color'][:, 0],
+                                                    np.ones(5)),
+          str(outs['K'].shape))
+
+    # NOT this entry's: the Coded Shader node gives a `uniform mat3` a float
+    # socket, so the uniform arrives as one float a lane. What a float
+    # should mean there is undecided; until it is, a use of it is refused by
+    # the run as it was -- never multiplied as if a (lanes,) array were a
+    # matrix, which would answer a (lanes, 1, lanes) array without a word
+    prog, err = try_compile('uniform mat3 M;\nout vec4 Color;\nvoid main() '
+                            '{\n    mat3 k = M * 2.0;\n'
+                            '    Color = vec4(k * vec3(1.0), 1.0);\n}\n')
+    try:
+        prog.run({'M': np.full(4, 0.5, f32)}, {}, 4)
+        raised = None
+    except Exception as exc:                                    # noqa: BLE001
+        raised = exc
+    check('matrix and scalar: a float handed in for a `uniform mat3` (the '
+          'node\'s socket) still raises when it is used -- it is not taken '
+          'for a matrix', raised is not None, repr(raised))
+
+
+def test_two_matrices_compare_whole():
+    """`Color = vec4(m == m ? 1.0 : 0.0);` compiled and raised ValueError:
+    the comparison took component [0] of each side, which of a matrix is
+    its first column -- a bool per lane and ROW, flattened. In an `if`,
+    which cuts its condition to the lane count, that ran: `if (m == k)` was
+    taken for two matrices that differed anywhere outside their first
+    column (and read another lane's rows where they differed inside it)."""
+    # one component of the copy differs, on the odd lanes alone, for each of
+    # the nine in turn: `==` is all nine, `!=` any of them, per lane
+    bad, ran = [], 0
+    for c in range(3):
+        for r in range(3):
+            src = ('in vec3 vPosition;\nout vec4 Color;\nout bool Same;\n'
+                   'void main() {\n    float x = vPosition.x;\n'
+                   '    mat3 m = mat3(x, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, '
+                   '8.0);\n    mat3 k = m;\n'
+                   f'    if (mod(x, 2.0) > 0.5) {{ k[{c}][{r}] += 0.5; }}\n'
+                   '    Same = m == k;\n'
+                   '    Color = vec4(m == k ? 1.0 : 0.0, m != k ? 1.0 : 0.0,'
+                   ' 0.0, Same ? 1.0 : 0.0);\n'
+                   '    if (k == m) { Color.z = 1.0; }\n}\n')
+            for n in (1, 3, 4, 7):
+                p = np.zeros((n, 3), np.float32)
+                p[:, 0] = np.arange(n) + 1.0
+                ran += 1
+                try:
+                    outs, _, _ = run(src, inputs={'position': p}, n=n)
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'[{c}][{r}] at {n} lanes: {exc!r}')
+                    continue
+                same = (np.arange(n) + 1) % 2 == 0
+                col = outs['Color']
+                if outs['Same'].dtype != bool \
+                        or not np.array_equal(outs['Same'], same) \
+                        or not np.array_equal(col[:, 0], same) \
+                        or not np.array_equal(col[:, 1], ~same) \
+                        or not np.array_equal(col[:, 2], same) \
+                        or not np.array_equal(col[:, 3], same):
+                    bad.append(f'[{c}][{r}] at {n} lanes: {col[:, :2]}')
+    check('matrix ==: a copy that differs in one component on the odd lanes, '
+          f'each of the nine in turn, at 1, 3, 4 and 7 lanes ({ran} runs): '
+          'equal where all nine are, in a ternary, a bool and an if',
+          not bad, '; '.join(bad[:4]))
+
+    fine = [
+        ('a mat2 and a mat4; a product against its factors',
+         _body('    mat4 a = mat4(2.0);\n    mat2 b = mat2(1.0, 2.0, 3.0, '
+               '4.0);\n    mat2 t = transpose(b);\n'
+               '    Color = vec4(a == mat4(2.0), a * 0.5 != mat4(1.0), '
+               'b == t, transpose(t) == b && b != t);\n'), [1, 0, 0, 1]),
+    ]
+    for what, src, want in fine:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'matrix ==: {what}', not bad, '; '.join(bad))
+
+
+# HLSL's mul() with a scalar. The two tests above hold the operator (`m *
+# 2.0`, in either dialect); the builtin was left, because a call is typed
+# by a rule that reads its arguments' types alone, and `mul(m, pow(2.0,
+# v))` -- typed a matrix and a float, holding a vector -- runs, as matrix *
+# vector. The call asks what the operator asks now, of the types and the
+# values, and is the operator where the answer is yes.
+
+#: the shader the defect was reported with, as it was written
+_MUL_REPORTED = (
+    'float4 main() : SV_Target { float3x3 m = float3x3(1.0, 0.0, 0.0, 0.0, '
+    '2.0, 0.0, 0.0, 0.0, 3.0); float3x3 k = mul(m, 2.0); '
+    'return float4(mul(k, float3(1.0, 1.0, 1.0)), 1.0); }')
+
+_H9 = 'float3x3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0)'
+_HDIAG = f'    float3x3 m = {_H9};\n'
+_ONES = 'float3(1.0, 1.0, 1.0)'
+
+
+def _hbody(body, head=''):
+    return 'out float4 Color;\n' + head + 'void main() {\n' + body + '}\n'
+
+
+def test_mul_with_a_scalar_is_the_operator():
+    """`float3x3 k = mul(m, 2.0);` compiled and raised ValueError, 'operands
+    could not be broadcast together with shapes (4,3,3) (4,)': `rt.mul`
+    chose among the three linear products by its operands' shapes and
+    multiplied what was left as it stood -- (lanes, columns, rows) by
+    (lanes,), which NumPy lines up with the rows. At one lane that ran, and
+    at three of a float3x3, lane r's scalar on row r of every lane; and the
+    product was typed a vector. `mul(v, 2.0)` of a vector went through the
+    same line the same way, the scalar against the components."""
+    reported = [
+        ('float3x3 k = mul(m, 2.0), the reported shader', _MUL_REPORTED,
+         '__return', [2, 4, 6, 1]),
+        ('float3x3 k = mul(2.0, m)',
+         _MUL_REPORTED.replace('mul(m, 2.0)', 'mul(2.0, m)'), '__return',
+         [2, 4, 6, 1]),
+        ('float3 r = mul(v, 2.0), a vector by the same line',
+         _hbody('    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    float3 r = mul(v, 2.0);\n'
+                '    Color = float4(r, mul(0.5, v).z);\n'), 'Color',
+         [2, 4, 6, 1.5]),
+    ]
+    for what, src, key, want in reported:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'HLSL', key=key, n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'mul with a scalar: {what} (at 1, 3, 4 and 7 lanes)',
+              not bad, '; '.join(bad))
+
+    # per lane, and this is the check the lane counts are chosen for. The
+    # scalar, the matrix and the vector all differ by lane, and the matrix
+    # is symmetric nowhere, so a product along another axis is another
+    # number. The count at which the wrong axis FITS is the matrix's row
+    # count and the vector's width -- 2 lanes of a float2x2, 3 of a
+    # float3x3, 4 of a float4x4 -- and there the old mul() answered without
+    # a word. Held bit for bit against one lane at a time, and against the
+    # operator's own answer in the same run: the call IS the operator.
+    f32 = np.float32
+    for size in (2, 3, 4):
+        for lang in ('HLSL', 'GLSL'):
+            mt, vt = (f'float{size}x{size}', f'float{size}') \
+                if lang == 'HLSL' else (f'mat{size}', f'vec{size}')
+            mats = ('Mul', 'Lmul', 'OpMul', 'OpLmul', 'Chain', 'Branch')
+            vecs = ('Vmul', 'Vlmul', 'OpVmul', 'OpVlmul', 'Lin', 'OpLin')
+            decl = ''.join(f'out {mt} {name};\n' for name in mats) \
+                + ''.join(f'out {vt} {name};\n' for name in vecs)
+            bad, counts = [], (1, 2, 3, 4, 7)
+            for n in counts:
+                x = (np.arange(n) + 1.0).astype(f32)
+                y = (np.arange(n) * 0.5 + 0.75).astype(f32)
+                make, m = _lane_matrix(size, x, y)
+                make = make.replace(f'mat{size}(', f'{mt}(')
+                v = m[:, size - 1, :]
+                src = (f'in {"float3" if lang == "HLSL" else "vec3"} '
+                       'vPosition;\n' + decl + 'void main() {\n'
+                       '    float x = vPosition.x;\n'
+                       '    float y = vPosition.y;\n'
+                       f'    {mt} m = {make};\n'
+                       f'    {vt} v = m[{size - 1}];\n'
+                       '    Mul = mul(m, x);\n    Lmul = mul(y, m);\n'
+                       '    OpMul = m * x;\n    OpLmul = y * m;\n'
+                       '    Chain = mul(0.25, mul(mul(m, x), y));\n'
+                       f'    {mt} b = m;\n'
+                       '    if (x > 2.5) { b = mul(b, y); } '
+                       'else { b = mul(x, b); }\n    Branch = b;\n'
+                       '    Vmul = mul(v, x);\n    Vlmul = mul(y, v);\n'
+                       '    OpVmul = v * x;\n    OpVlmul = y * v;\n'
+                       '    Lin = mul(mul(m, x), mul(y, v));\n'
+                       '    OpLin = (m * x) * (y * v);\n}\n')
+                p = np.zeros((n, 3), f32)
+                p[:, 0], p[:, 1] = x, y
+                prog, err = try_compile(src, lang)
+                try:
+                    outs = prog.run({}, {'position': p}, n)[0]
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'{n} lanes: {err or repr(exc)}')
+                    continue
+                want = {
+                    'Mul': _per_lane(lambda a, w, s, t: a * s, m, v, x, y),
+                    'Lmul': _per_lane(lambda a, w, s, t: t * a, m, v, x, y),
+                    'Chain': _per_lane(
+                        lambda a, w, s, t: f32(0.25) * ((a * s) * t),
+                        m, v, x, y),
+                    'Branch': _per_lane(
+                        lambda a, w, s, t: a * t if s > 2.5 else s * a,
+                        m, v, x, y),
+                    'Vmul': _per_lane(lambda a, w, s, t: w * s, m, v, x, y),
+                    'Vlmul': _per_lane(lambda a, w, s, t: t * w, m, v, x, y),
+                }
+                for name, ref in want.items():
+                    got = outs[name]
+                    if got.shape != ref.shape or got.dtype != f32 \
+                            or not np.array_equal(got, ref):
+                        bad.append(f'{name} at {n} lanes')
+                for name in ('Mul', 'Lmul', 'Vmul', 'Vlmul', 'Lin'):
+                    if not np.array_equal(outs[name], outs['Op' + name]):
+                        bad.append(f'{name} is not Op{name} at {n} lanes')
+                # the product of the two products, a component at a time
+                lin = np.zeros((n, size), f32)
+                for lane in range(n):
+                    for r in range(size):
+                        lin[lane, r] = sum(
+                            (m[lane, c, r] * x[lane]) * (y[lane] * v[lane, c])
+                            for c in range(size))
+                if outs['Lin'].shape != (n, size) \
+                        or not np.allclose(outs['Lin'], lin, rtol=1e-5):
+                    bad.append(f'Lin at {n} lanes')
+            check(f'mul with a scalar: {mt} and {vt} per lane, {lang} -- '
+                  'mul(m, s), mul(s, m), mul(v, s), mul(s, v), nested and '
+                  'under a branch -- bit for bit at '
+                  f'{", ".join(map(str, counts))} lanes, and the bits of m * '
+                  f's ({size} is where the wrong axis fitted)',
+                  not bad, '; '.join(bad[:6]))
+
+    # the rule itself: one number of any base, either side, is the product
+    # on every component -- float32 for a matrix whatever the number is, and
+    # the vector's own promotion for a vector (an int by an int is an int)
+    diag = np.diag([1.0, 2.0, 3.0]).astype(f32)
+    vec = np.array([1.0, 2.0, 3.0], f32)
+    bad, ran = [], 0
+    for text, value in (('2.0', 2.0), ('2', 2.0), ('2u', 2.0),
+                        ('true', 1.0)):
+        for left in (True, False):
+            km = f'mul(m + 1.0, {text})' if left else f'mul({text}, m + 1.0)'
+            kv = f'mul(v, {text})' if left else f'mul({text}, v)'
+            src = ('out float3x3 K;\nout float3 V;\nout float4 Color;\n'
+                   'void main() {\n' + _HDIAG
+                   + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                   f'    K = {km};\n    V = {kv};\n'
+                   f'    Color = float4({km}[1].xyz, {kv}.y);\n}}\n')
+            prog, err = try_compile(src, 'HLSL')
+            for n in (3, 4):
+                ran += 1
+                try:
+                    outs = prog.run({}, {}, n)[0]
+                except Exception as exc:                        # noqa: BLE001
+                    bad.append(f'{km}: {err or repr(exc)}')
+                    continue
+                ref = (diag + f32(1.0)) * f32(value)
+                if outs['K'].dtype != f32 or outs['K'].shape != (n, 3, 3) \
+                        or not np.array_equal(outs['K'][n - 1], ref) \
+                        or outs['V'].dtype != f32 \
+                        or outs['V'].shape != (n, 3) \
+                        or not np.array_equal(outs['V'][n - 1],
+                                              vec * f32(value)) \
+                        or not np.array_equal(outs['Color'][0],
+                                              list(ref[1]) + [2.0 * value]):
+                    bad.append(f'{km} at {n} lanes: {outs["K"].dtype} '
+                               f'{outs["V"].dtype} {outs["Color"][0]}')
+    check('mul with a scalar: a float, an int, a uint and a bool on either '
+          f'side ({ran} runs): the product on every component, float32, the '
+          "matrix's indexed and swizzled as the matrix it is",
+          not bad, '; '.join(bad[:4]))
+    got, err = _first(_body('    ivec3 q = mul(ivec3(7, 8, 9), 3);\n'
+                            '    Color = vec4(vec3(mul(1, q) / 2), '
+                            'float(mul(q, 2).y));\n'))
+    check('mul with a scalar: an ivec3 by an int is the ivec3 that ivec3 * '
+          'int is (and divides as one)',
+          got is not None and np.array_equal(got, [10, 12, 13, 48]),
+          str(err if got is None else got))
+
+    # wherever a call can stand
+    fine = [
+        ('returned by and passed to a function',
+         _hbody(_HDIAG + f'    Color = float4(mul(twice(m), {_ONES}), '
+                'mul(0.5, twice(m))[2].z);\n',
+                'float3x3 twice(float3x3 x) { return mul(x, 2.0); }\n'),
+         [2, 4, 6, 3]),
+        ('a struct field, by a field',
+         _hbody(_HDIAG + '    T t;\n    t.m = m;\n    t.k = 2.0;\n'
+                '    t.m = mul(t.m, t.k);\n'
+                f'    Color = float4(mul(t.m, {_ONES}), '
+                'mul(1.0 / t.k, t.m)[1].y);\n',
+                'struct T { float3x3 m; float k; };\n'), [2, 4, 6, 2]),
+        ('by a uniform and by a loop counter',
+         _hbody(_HDIAG + '    for (int i = 0; i < 3; i++) '
+                '{ m = mul(m, float(i + 1)); }\n'
+                f'    Color = float4(mul(mul(gain, m), {_ONES}), '
+                'mul(m, gain)[2].z);\n', 'uniform float gain = 0.5;\n'),
+         [3, 6, 9, 9]),
+        ('its arguments are evaluated once (the scalar is s++)',
+         _hbody(_HDIAG + '    float s = 2.0;\n'
+                '    float3x3 k = mul(m, s++);\n    float3 r = mul(s++, '
+                f'{_ONES});\n    Color = float4(mul(k, r), s);\n'),
+         [6, 12, 18, 4]),
+        ('a float4x4 and a float2x2',
+         _hbody('    float4x4 a = mul(float4x4(2.0), 0.5);\n'
+                '    float2x2 b = mul(3.0, float2x2(1.0, 2.0, 3.0, 4.0));\n'
+                '    Color = float4(a[3].wx, b[1]);\n'), [1, 0, 9, 12]),
+        ('in the GLSL dialect, which takes the name as well',
+         _body(_DIAG + '    mat3 k = mul(m, 2.0);\n'
+               '    Color = vec4(k * vec3(1.0), '
+               'mul(vec3(1.0, 2.0, 3.0), 0.5).z);\n'), [2, 4, 6, 1.5]),
+        ("a scalar a builtin computes from vectors: the matrix's product, "
+         'left to the run by the name check',
+         _hbody(_HDIAG + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    Color = float4(mul(m, dot(v, v))[2], '
+                'mul(length(v.xx - v.yy), m)[1].y);\n'),
+         [0, 0, 42, 2 * np.sqrt(np.float32(2.0))]),
+    ]
+    for what, src, want in fine:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'GLSL' if 'vec4' in src else 'HLSL', n=n)
+            if got is None or not np.allclose(got, want, atol=1e-6):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'mul with a scalar: {what}', not bad, '; '.join(bad))
+
+    # typed the matrix it is: a column of the product was a float to the
+    # name check, and its swizzle refused
+    got, err = _first(_hbody(_HDIAG + '    Color = float4(mul(m, 2.0)[1].xyz, '
+                             'mul(2.0, m)[2].z);\n'), 'HLSL')
+    check('mul with a scalar: mul(m, 2.0)[1].xyz compiles (it was refused: '
+          "swizzle 'xyz' out of range for float)",
+          got is not None and np.array_equal(got, [0, 4, 0, 6]),
+          str(err if got is None else got))
+    _refused('mul(m, 2.0).xyz, a swizzle of a matrix (it compiled, and '
+             'raised when run)',
+             _hbody(_HDIAG + '    Color = float4(mul(m, 2.0).xyz, 1.0);\n'),
+             "line 4: 'xyz' of mat3: a matrix is indexed first", 'HLSL')
+
+    # a matrix handed in with one lane (a caller's uniform) against a scalar
+    # with many
+    src = ('uniform float3x3 M;\nin float3 vPosition;\nout float3x3 K;\n'
+           'out float4 Color;\nvoid main() {\n    K = mul(M, vPosition.x);\n'
+           '    Color = float4(mul(vPosition.x, M)[2], 1.0);\n}\n')
+    p = _lanes(5, 5) + 1.0
+    try:
+        outs, _, _ = run(src, uniforms={'M': diag[None]},
+                         inputs={'position': p}, n=5, lang='HLSL')
+        err = str(outs['K'].shape)
+    except Exception as exc:                                    # noqa: BLE001
+        outs, err = None, repr(exc)
+    check('mul with a scalar: one lane of matrix against five of scalar',
+          outs is not None and outs['K'].shape == (5, 3, 3)
+          and np.array_equal(outs['K'], _per_lane(lambda s: diag * s,
+                                                  p[:, 0]))
+          and np.array_equal(outs['Color'][:, 2], 3.0 * p[:, 0]), err)
+
+    # a vector read out of a uniform array arrives bare, (components,) with
+    # no lane axis, whichever way the caller hands the array over: the
+    # operator has always taken it, and mul() multiplied it by the LANES --
+    # (6, 1, 0, 0) for the (4, 5, 6, 1) asked for at one lane
+    src = ('uniform float3 U[2];\nin float3 vPosition;\nout float4 Color;\n'
+           'out float3 A;\nout float3 B;\nout float3 Op;\nvoid main() {\n'
+           '    float x = vPosition.x;\n    float3 u = U[1];\n'
+           '    A = mul(U[1], x);\n    B = mul(x, u);\n    Op = U[1] * x;\n'
+           '    Color = float4(mul(u, 2.0), 1.0);\n}\n')
+    rows = np.array([[1, 2, 3], [4, 5, 6]], f32)
+    bad = []
+    for how, handed in (('one (2, 3) array', rows),
+                        ('a list of (3,)', [rows[0], rows[1]]),
+                        ('a list of (1, 3)', [rows[0][None], rows[1][None]])):
+        for n in (1, 3, 4, 7):
+            p = _lanes(n, n) + 1.0
+            try:
+                outs, _, _ = run(src, uniforms={'U': handed},
+                                 inputs={'position': p}, n=n, lang='HLSL')
+            except Exception as exc:                            # noqa: BLE001
+                bad.append(f'{how} at {n} lanes: {exc!r}')
+                continue
+            want = _per_lane(lambda s: rows[1] * s, p[:, 0])
+            if not (np.array_equal(outs['A'], want)
+                    and np.array_equal(outs['B'], want)
+                    and np.array_equal(outs['Op'], want)
+                    and np.array_equal(outs['Color'][0], [8, 10, 12, 1])):
+                bad.append(f'{how} at {n} lanes: {outs["A"][0]}')
+    check('mul with a scalar: a vector read out of a uniform array, handed '
+          'over three ways, at 1, 3, 4 and 7 lanes -- what U[1] * x is',
+          not bad, '; '.join(bad[:4]))
+
+
+def test_mul_without_a_scalar_is_as_it_was():
+    """What the call above must not touch. `mul(m, pow(2.0, v))` is typed a
+    matrix and a float and HOLDS a vector -- pow is typed by its first
+    argument and computed across the second -- and has always run, as
+    matrix * vector: the reason a rule of types could not fix mul(), and
+    the pair the fix is held to the values for. With it, the three linear
+    products and the two pairs that have none."""
+    nine = 'float3x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)'
+    same = [
+        ('mul(m, pow(2.0, v)) is matrix * vector',
+         _hbody(_HDIAG + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    Color = float4(mul(m, pow(2.0, v)), 1.0);\n'),
+         [2, 8, 24, 1]),
+        ('mul(m, pow(2.0, v)) * 0.5 is that vector halved: the run types '
+         'the product by what it holds',
+         _hbody(_HDIAG + '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    float3 r = mul(m, pow(2.0, v)) * 0.5;\n'
+                '    Color = float4(r, (mul(pow(2.0, v), m) * 2.0).z);\n'),
+         [1, 4, 12, 48]),
+        ('mul(pow(2.0, v), m) is vector * matrix, and its swizzle compiles',
+         _hbody(f'    float3x3 m = {nine};\n'
+                '    float3 v = float3(1.0, 2.0, 3.0);\n'
+                '    Color = float4(mul(pow(2.0, v), m).zyx, '
+                'mul(m, pow(2.0, v)).x);\n'), [118, 76, 34, 74]),
+        ('mul(m, v), mul(v, m) and mul(m, m) of a matrix symmetric nowhere',
+         _hbody(f'    float3x3 m = {nine};\n'
+                '    float3 v = float3(1.0, 0.0, 2.0);\n'
+                '    Color = float4(mul(m, v).xy, mul(v, m).z, '
+                'mul(m, m)[0].z);\n'), [15, 18, 25, 42]),
+        ('two vectors and two scalars',
+         _hbody('    float3 v = float3(1.0, 2.0, 3.0);\n    float s = 1.5;\n'
+                '    Color = float4(mul(v, v), mul(s, s));\n'),
+         [1, 4, 9, 2.25]),
+    ]
+    for what, src, want in same:
+        bad = []
+        for n in (1, 3, 4, 7):
+            got, err = _first(src, 'HLSL', n=n)
+            if got is None or not np.array_equal(got, want):
+                bad.append(f'{n} lanes: {err if got is None else got}')
+        check(f'mul as it was: {what}', not bad, '; '.join(bad))
+
+    # an array is no scalar to the call, as it is none to the operator: a
+    # matrix with a `float w[3]` is typed by the rule as it was -- a vector,
+    # and a width computed from it is judged as it was
+    _refused('mul(m, w) + r of a float w[3] and a float2 r, typed as it was',
+             _hbody(_HDIAG + '    float w[3];\n    float2 r = float2(0.5, '
+                    '0.5);\n    Color = float4(1.0, 1.0, 1.0, 1.0);\n'
+                    '    if (Color.x > 2.0) { Color.xyz = mul(m, w) + r; }\n'),
+             'line 7: cannot combine vec3 with vec2', 'HLSL')
+
+    # a shader's own mul() still hides the builtin, scalar or not
+    got, err = _first(_hbody(
+        _HDIAG + '    Color = float4(mul(m, 2.0)[1], 1.0);\n',
+        'float3x3 mul(float3x3 a, float b) { return a + b; }\n'), 'HLSL')
+    check("mul as it was: a shader's own mul(float3x3, float) is the one "
+          'called', got is not None and np.array_equal(got, [2, 4, 2, 1]),
+          str(err if got is None else got))
+
+    # the float a `uniform float3x3` is handed by the node's socket is not
+    # taken for a matrix by the call either (the entry above, for `M * 2.0`),
+    # nor handed to the operator, which would raise on it: the call goes to
+    # the runtime as it did, and it is the USE of what comes back that
+    # raises, as it did
+    half = {'M': np.full(4, 0.5, np.float32)}
+    head = ('uniform float3x3 M;\nout float4 Color;\nvoid main() {\n'
+            + _HDIAG)
+    got, err = _first(head + '    float3x3 k = mul(M, 2.0);\n'
+                      '    Color = float4(1.0, 2.0, 3.0, 4.0);\n}\n',
+                      'HLSL', uniforms=half, n=4)
+    raised = []
+    for use in ('mul(M, 2.0)', 'mul(M, m)', 'mul(m, M)'):
+        prog, _err = try_compile(head + f'    float3x3 k = {use};\n'
+                                 f'    Color = float4(mul(k, {_ONES}), 1.0);'
+                                 '\n}\n', 'HLSL')
+        try:
+            prog.run(half, {}, 4)
+            raised.append(f'{use} ran')
+        except Exception:                                       # noqa: BLE001
+            pass
+    check('mul as it was: a float handed in for a `uniform float3x3` is not '
+          'taken for a matrix, nor for a scalar against one -- the call runs '
+          'as it did, and a use of what it answers still raises',
+          got is not None and np.array_equal(got, [1, 2, 3, 4])
+          and not raised, f'{err or got} / {raised}')
+
+
+# ------------------------------------------------------------- assignments
+#
+# R253 (review): two wrong values in how an assignment is evaluated, both
+# listed under "Seen and left" by the round above. Neither raised. Each
+# shader named "the reported shader" below is the text the defect was
+# reproduced with; the comment over each test says what the run did with it.
+
+#: functions that write when they are called: a global, an out argument,
+#: an inout argument (the seed of a random number)
+_WRITERS = ('int calls = 0;\nfloat g = 0.0;\n'
+            'float one() { calls += 1; return 1.0; }\n'
+            'float bump() { g += 1.0; return g; }\n'
+            'float into(out float o) { calls += 1; o = float(calls); '
+            'return 0.5; }\n'
+            'float next(inout int s) { s = s * 5 + 1; return float(s); }\n')
+
+#: `int j = 3; int a = 52; a OP j++;` -- what a holds, per operator. (With
+#: the right side evaluated twice it was 52 OP 4, and j 5.)
+_COMPOUND = {'+=': 55, '-=': 49, '*=': 156, '/=': 17, '%=': 1, '&=': 0,
+             '|=': 55, '^=': 55, '<<=': 416, '>>=': 6}
+
+
+def test_a_compound_assignment_evaluates_its_right_side_once():
+    """`int i = 0; float x = 0.0; x += float(i++);` compiled, raised
+    nothing, added 1 and left `i` at 2. `Interpreter.assign` evaluated the
+    right side, then ran `x + float(i++)` as a binary node -- which
+    evaluated it again. Whatever the right side wrote, it wrote twice, and
+    every `acc += f()` in a loop called `f` twice."""
+    reported = _body('    int i = 0;\n    float x = 0.0;\n'
+                     '    x += float(i++);\n'
+                     '    Color = vec4(x, float(i), 0.0, 0.0);\n')
+    bad = []
+    for n in (1, 2, 3, 4, 7):
+        got, err = _first(reported, n=n)
+        if got is None or not np.array_equal(got, [0, 1, 0, 0]):
+            bad.append(f'{n} lanes: {err if got is None else got}')
+    check('compound assignment: x += float(i++) adds 0 and leaves i at 1 '
+          '(the reported shader, at 1, 2, 3, 4 and 7 lanes)', not bad,
+          '; '.join(bad))
+
+    fine = [
+        ('-= of a pre-decrement',
+         _body('    int i = 3;\n    float x = 10.0;\n    x -= float(--i);\n'
+               '    Color = vec4(x, float(i), 0.0, 0.0);\n'), [8, 2, 0, 0]),
+        ('an assignment on the right, written once (x += (y += 1.0), then '
+         'x += y += 1.0)',
+         _body('    float y = 0.0;\n    float x = 0.0;\n'
+               '    x += (y += 1.0);\n    x += y += 1.0;\n'
+               '    Color = vec4(x, y, 0.0, 0.0);\n'), [3, 2, 0, 0]),
+        ('a call that writes a global',
+         _body('    float x = 0.0;\n    x += bump();\n    x += bump();\n'
+               '    Color = vec4(x, g, 0.0, 0.0);\n', _WRITERS),
+         [3, 2, 0, 0]),
+        ('a call that writes an out argument',
+         _body('    float o = 0.0;\n    float x = 0.0;\n    x += into(o);\n'
+               '    Color = vec4(x, o, float(calls), 0.0);\n', _WRITERS),
+         [0.5, 1, 1, 0]),
+        ('a call that advances an inout argument (the seed of a random '
+         'number, summed in a loop)',
+         _body('    int s = 1;\n    float acc = 0.0;\n'
+               '    for (int i = 0; i < 3; i++) { acc += next(s); }\n'
+               '    Color = vec4(acc, float(s), 0.0, 0.0);\n', _WRITERS),
+         [193, 156, 0, 0]),
+        ('acc += one() three times calls one() three times',
+         _body('    float acc = 0.0;\n'
+               '    for (int i = 0; i < 3; i++) { acc += one(); }\n'
+               '    Color = vec4(acc, float(calls), 0.0, 0.0);\n', _WRITERS),
+         [3, 3, 0, 0]),
+        ('the step of a for (i += k++)',
+         _body('    int k = 1;\n    int c = 0;\n'
+               '    for (int i = 0; i < 9; i += k++) { c++; }\n'
+               '    Color = vec4(float(c), float(k), 0.0, 0.0);\n'),
+         [4, 5, 0, 0]),
+        ('a vector, each component of the right side evaluated once',
+         _body('    vec3 v = vec3(1.0);\n    int i = 1;\n'
+               '    v *= vec3(float(i++), float(i++), float(i++));\n'
+               '    Color = vec4(v, float(i));\n'), [1, 2, 3, 4]),
+        ('the HLSL dialect',
+         'out float4 Color;\nvoid main() {\n    float x = 0;\n'
+         '    int i = 0;\n    x += i++;\n    x += i++;\n'
+         '    Color = float4(x, i, 0, 0);\n}\n', [1, 2, 0, 0]),
+    ]
+    for what, src, want in fine:
+        got, err = _first(src, 'HLSL' if 'float4' in src else 'GLSL')
+        check(f'compound assignment: {what}',
+              got is not None and np.array_equal(got, want),
+              str(err if got is None else got))
+
+    # an operator written in the source goes through the same arithmetic
+    # (`combine`) and evaluates each of its sides once, as it did
+    got, err = _first(_body(
+        '    int i = 0;\n    float x = float(i++) - float(i++) * 4.0;\n'
+        '    float y = one() * 2.0 + one();\n'
+        '    Color = vec4(x, float(i), y, float(calls));\n', _WRITERS))
+    check('compound assignment: a binary operator still evaluates each '
+          'side once, left then right',
+          got is not None and np.array_equal(got, [-4, 2, 3, 2]),
+          str(err if got is None else got))
+
+    # every compound operator the parser knows, the same slip in each
+    from ..shaders.parser import ASSIGN_OPS
+    ops = [op for op in ASSIGN_OPS if op != '=']
+    bad = []
+    for op in ops:
+        got, err = _first(_body(
+            f'    int j = 3;\n    int a = 52;\n    a {op} j++;\n'
+            '    Color = vec4(float(a), float(j), 0.0, 0.0);\n'))
+        if got is None or not np.array_equal(got, [_COMPOUND.get(op), 4,
+                                                   0, 0]):
+            bad.append(f'{op}: {err if got is None else got}')
+    check(f'compound assignment: all {len(ops)} operators the parser knows '
+          'evaluate `j++` on the right once',
+          not bad and set(ops) == set(_COMPOUND), '; '.join(bad))
+
+    # every kind of target
+    struct = 'struct S { float f; vec2 p[2]; };\n'
+    targets = [
+        ('a swizzle',
+         '    vec3 v = vec3(10.0);\n'
+         '    v.zx += vec2(float(i++), float(i++));\n'
+         '    Color = vec4(v, float(i));\n', [12, 10, 11, 3]),
+        ('a component',
+         '    vec3 v = vec3(10.0);\n    v[1] += float(i++);\n'
+         '    Color = vec4(v, float(i));\n', [10, 11, 10, 2]),
+        ('a component through a variable index',
+         '    vec3 v = vec3(10.0);\n    int c = 2;\n'
+         '    v[c] += float(i++);\n    Color = vec4(v, float(i));\n',
+         [10, 10, 11, 2]),
+        ('an element of an array',
+         '    float a[3] = float[3](10.0, 20.0, 30.0);\n'
+         '    a[2] += float(i++);\n'
+         '    Color = vec4(a[0], a[1], a[2], float(i));\n', [10, 20, 31, 2]),
+        ('a column of a matrix',
+         '    mat2 m = mat2(10.0);\n    m[1] += vec2(float(i++));\n'
+         '    Color = vec4(m[1], m[0].x, float(i));\n', [1, 11, 10, 2]),
+        ('a field of a struct',
+         '    S s;\n    s.f = 10.0;\n    s.f += float(i++);\n'
+         '    Color = vec4(s.f, float(i), 0.0, 0.0);\n', [11, 2, 0, 0]),
+        ('a component of an element of a field, twice',
+         '    S s;\n    s.p[1].y += float(i++);\n'
+         '    s.p[1].y += float(i++);\n'
+         '    Color = vec4(s.p[1], s.p[0].y, float(i));\n', [0, 3, 0, 3]),
+    ]
+    for what, stmts, want in targets:
+        got, err = _first(_body('    int i = 1;\n' + stmts, struct))
+        check(f'compound assignment: into {what}',
+              got is not None and np.array_equal(got, want),
+              str(err if got is None else got))
+
+    # the order. The target's indices come first (`hold`): the left of an
+    # assignment is evaluated before its right, so the index is the `i` the
+    # right side has not moved yet, and a right side reads the `i` the
+    # index left behind -- which is the value it was given before, by the
+    # second evaluation. Then the right side, then the target is read:
+    # what the right side wrote to the target is in the sum (glslang emits
+    # the l-value, the right side, the load, the operation, the store).
+    arr = ('    float a[3] = float[3](10.0, 20.0, 30.0);\n    int i = 1;\n',
+           '    Color = vec4(a[0], a[1], a[2], float(i));\n')
+    order = [
+        ('a[i] += float(i++) writes the element i named before the ++',
+         _body(arr[0] + '    a[i] += float(i++);\n' + arr[1]),
+         [10, 21, 30, 2]),
+        ('a[i++] += float(i) adds the i the index left (as it did: a right '
+         'side that writes nothing)',
+         _body(arr[0] + '    a[i++] += float(i);\n' + arr[1]),
+         [10, 22, 30, 2]),
+        ('a[i++] += float(i++)',
+         _body(arr[0] + '    a[i++] += float(i++);\n' + arr[1]),
+         [10, 22, 30, 3]),
+        ('x += (x = 5.0) reads x after the right side wrote it',
+         _body('    float x = 1.0;\n    x += (x = 5.0);\n'
+               '    Color = vec4(x, 0.0, 0.0, 0.0);\n'), [10, 0, 0, 0]),
+        ('x += x++',
+         _body('    float x = 1.0;\n    x += x++;\n'
+               '    Color = vec4(x, 0.0, 0.0, 0.0);\n'), [3, 0, 0, 0]),
+        ('g += bump(), the global the call writes',
+         _body('    g += bump();\n    Color = vec4(g, 0.0, 0.0, 0.0);\n',
+               _WRITERS), [2, 0, 0, 0]),
+        ('x += into(x), the out argument the call writes',
+         _body('    float x = 0.0;\n    x += into(x);\n'
+               '    Color = vec4(x, float(calls), 0.0, 0.0);\n', _WRITERS),
+         [1.5, 1, 0, 0]),
+    ]
+    for what, src, want in order:
+        got, err = _first(src)
+        check(f'compound assignment, the order: {what}',
+              got is not None and np.array_equal(got, want),
+              str(err if got is None else got))
+
+    # per lane: a right side that writes, under a loop whose trip count
+    # differs by lane and under a branch some lanes take
+    src = ('in vec3 vPosition;\nout vec4 Color;\nout vec4 More;\n'
+           'int calls = 0;\n'
+           'float next(inout int s) { calls += 1; s = s * 5 + 1; '
+           'return float(s % 7); }\n'
+           'void main() {\n    int k = int(vPosition.x);\n'
+           '    float f = vPosition.y;\n    int s = k + 1;\n'
+           '    int i = 0;\n    float acc = 0.0;\n    float x = 0.0;\n'
+           '    vec3 v = vec3(0.0);\n'
+           '    for (int j = 0; j < k; j++) { acc += next(s); }\n'
+           '    if (f > 1.0) { x += float(i++) + 0.5; '
+           'v.yz -= vec2(float(++i)); }\n'
+           '    Color = vec4(acc, float(s), float(calls), x);\n'
+           '    More = vec4(v, float(i));\n}\n')
+    p = _lanes(12, 4)
+    outs, _, _ = run(src, inputs={'position': p}, n=12)
+    want_c, want_m = [], []
+    for k, f in p[:, :2]:
+        s, i, acc, x, v, calls = int(k) + 1, 0, 0.0, 0.0, [0.0] * 3, 0
+        for _ in range(int(k)):
+            calls += 1
+            s = s * 5 + 1
+            acc += s % 7
+        if f > 1.0:
+            x += i + 0.5
+            i += 2
+            v[1] -= i
+            v[2] -= i
+        want_c.append([acc, s, calls, x])
+        want_m.append(v + [i])
+    hot = p[:, 1] > 1.0
+    check('compound assignment: per lane -- a seed advanced once a pass '
+          'under a per-lane trip count, ++ on the right under a branch',
+          np.array_equal(outs['Color'], np.array(want_c, np.float32))
+          and np.array_equal(outs['More'], np.array(want_m, np.float32))
+          and hot.any() and not hot.all(), str(outs['Color'][:5]))
+
+    # the cost: a function on the right is called once for each pass of
+    # the loop (it was called twice -- and so was everything inside it)
+    src = _body('    float acc = 0.0;\n    for (int i = 0; i < 5; i++) '
+                '{ acc += heavy(float(i)); }\n    Color = vec4(acc);\n',
+                'float heavy(float x) { return x * x; }\n')
+    prog, err = try_compile(src)
+    called, outs = [], {}
+    if prog is not None:
+        inner = prog.interp.call_user
+
+        def counted(fn, *args):
+            called.append(fn[2])
+            return inner(fn, *args)
+        prog.interp.call_user = counted
+        try:
+            outs = prog.run({}, {}, 4)[0]
+        finally:
+            del prog.interp.call_user
+    check('compound assignment: acc += heavy(x) over five passes calls '
+          'heavy five times (it called it ten times)',
+          called == ['heavy'] * 5 and 'Color' in outs
+          and np.array_equal(outs['Color'][0], [30, 30, 30, 30]),
+          str(err or f'{len(called)} calls'))
+
+    # a right side that writes nothing is the number it was, to the bit:
+    # each step below is one float32 operation, held against NumPy's
+    src = ('in vec3 vPosition;\nout vec4 Color;\nout vec4 Vec;\n'
+           'out vec4 Ints;\nvoid main() {\n'
+           '    float x = vPosition.x * 0.1;\n    x += 0.7;\n'
+           '    x *= 0.3;\n    x -= vPosition.y;\n    x /= 0.7;\n'
+           '    vec3 v = vec3(x, 0.1, 0.7);\n    v *= 0.3;\n'
+           '    v += vec3(0.1, x, 0.7);\n    v /= vec3(0.7, 3.0, 0.3);\n'
+           '    v -= 0.05;\n'
+           '    int a = 17 + int(vPosition.x);\n    a /= 5;\n    a *= 7;\n'
+           '    a %= 4;\n    a <<= 3;\n    a |= 5;\n    a ^= 3;\n'
+           '    a &= 30;\n    a >>= 1;\n    a += 2;\n    a -= 9;\n'
+           '    uint u = 0xffffffffu;\n    u += 2u;\n    u *= 3u;\n'
+           '    Color = vec4(x, v);\n    Vec = vec4(v, 1.0);\n'
+           '    Ints = vec4(float(a), float(u), 0.0, 1.0);\n}\n')
+    p = _lanes(9, 9)
+    outs, _, _ = run(src, inputs={'position': p}, n=9)
+    f32 = np.float32
+    x = p[:, 0] * f32(0.1)
+    x = (((x + f32(0.7)) * f32(0.3)) - p[:, 1]) / f32(0.7)
+    v = np.stack([x, np.full(9, 0.1, f32), np.full(9, 0.7, f32)], 1)
+    v = v * f32(0.3)
+    v = v + np.stack([np.full(9, 0.1, f32), x, np.full(9, 0.7, f32)], 1)
+    v = v / np.array([0.7, 3.0, 0.3], f32)
+    v = v - f32(0.05)
+    ints = []
+    for k in p[:, 0].astype(int):
+        a = int((17 + k) / 5) * 7 % 4
+        a = ((((a << 3) | 5) ^ 3) & 30) >> 1
+        ints.append([a + 2 - 9, 3, 0, 1])
+    check('compound assignment: a right side that writes nothing gives the '
+          'same bits (float, vector, int and uint chains against NumPy '
+          'float32, operation for operation)',
+          outs['Color'].dtype == np.float32
+          and np.array_equal(outs['Color'][:, 0], x)
+          and np.array_equal(outs['Vec'][:, :3], v)
+          and np.array_equal(outs['Ints'], np.array(ints, f32))
+          and len(set(x.tolist())) == 9, str(outs['Ints'][:4]))
+
+
+def test_an_assignment_through_a_swizzle_answers_what_it_wrote():
+    """`vec3 a = vec3(0.0); vec3 b = vec3(0.25); a.x = b.x = 1.0;` compiled,
+    raised nothing and left a.x at 0.25. The value of `b.x = 1.0` was the
+    whole of `b` as it stood BEFORE the write, typed vec3: `store` returned
+    its base for a swizzle and for a component of a vector, where a
+    variable, a field, an element and a column return what was written."""
+    reported = _body('    vec3 a = vec3(0.0);\n    vec3 b = vec3(0.25);\n'
+                     '    a.x = b.x = 1.0;\n'
+                     '    Color = vec4(a.x, b.x, 0.0, 0.0);\n')
+    bad = []
+    for n in (1, 2, 3, 4, 7):
+        got, err = _first(reported, n=n)
+        if got is None or not np.array_equal(got, [1, 1, 0, 0]):
+            bad.append(f'{n} lanes: {err if got is None else got}')
+    check('assignment value: a.x = b.x = 1.0 writes 1 to both (the '
+          'reported shader, at 1, 2, 3, 4 and 7 lanes)', not bad,
+          '; '.join(bad))
+
+    ab = '    vec3 a = vec3(0.0);\n    vec3 b = vec3(0.25);\n'
+    struct = 'struct S { float f; };\n'
+    fine = [
+        ('two components (a.xy = b.yz = v)',
+         _body(ab + '    a.xy = b.yz = vec2(0.5, 0.75);\n'
+               '    Color = vec4(a.xy, b.yz);\n'), [0.5, 0.75, 0.5, 0.75]),
+        ('a chain of three into one vector',
+         _body(ab + '    a.x = a.y = a.z = 0.5;\n'
+               '    Color = vec4(a, 1.0);\n'), [0.5, 0.5, 0.5, 1]),
+        ('a component by a number (a[1] = b[2] = 1.0)',
+         _body(ab + '    a[1] = b[2] = 1.0;\n'
+               '    Color = vec4(a.y, b.z, a.x, b.x);\n'), [1, 1, 0, 0.25]),
+        ('a component through a variable index',
+         _body(ab + '    int i = 1;\n    int j = 2;\n'
+               '    a[i] = b[j] = 1.0;\n'
+               '    Color = vec4(a.y, b.z, a.x, b.x);\n'), [1, 1, 0, 0.25]),
+        ('initialising a float',
+         _body(ab + '    float f = (b.x = 0.5);\n'
+               '    Color = vec4(f, b, 0.0).xyzy;\n'), [0.5, 0.5, 0.25, 0.5]),
+        ('its type is the swizzle\'s: a vec2 times a float',
+         _body(ab + '    vec2 c = (b.yz = vec2(0.5, 1.0)) * 2.0;\n'
+               '    Color = vec4(c, b.yz);\n'), [1, 2, 0.5, 1]),
+        ('...a vec2 plus it (the run raised: cannot combine vec2 with vec3)',
+         _body('    vec2 p = vec2(1.0);\n    vec3 a = vec3(0.0);\n'
+               '    vec2 c = p + (a.xy = vec2(0.5));\n'
+               '    Color = vec4(c, a.xy);\n'), [1.5, 1.5, 0.5, 0.5]),
+        ('...a matrix times it, a dot with it (the run raised from NumPy, '
+         'on the two shapes)',
+         _body('    mat2 m = mat2(2.0);\n    vec2 p = vec2(1.0, 2.0);\n'
+               '    vec3 a = vec3(0.0);\n'
+               '    vec2 c = m * (a.zy = vec2(0.5, 0.25));\n'
+               '    float d = dot(p, a.xy = vec2(0.5, 0.25));\n'
+               '    Color = vec4(c, d, a.z);\n'), [1, 0.5, 1, 0.5]),
+        ('...a swizzle of it',
+         _body(ab + '    float f = (b.zx = vec2(0.5, 0.75)).y;\n'
+               '    Color = vec4(f, b);\n'), [0.75, 0.75, 0.25, 0.5]),
+        ('...an int of an ivec3, divided as an int',
+         _body('    ivec3 k = ivec3(1);\n'
+               '    Color = vec4(float((k.x = 7) / 2), float(k.x), '
+               'float((k[1] = 9) / 2), float(k.y));\n'), [3, 7, 4, 9]),
+        ('a compound assignment (the sum, not the vector before it)',
+         _body(ab + '    float f = (b.x += 1.0);\n'
+               '    float h = (b[1] *= 3.0);\n'
+               '    Color = vec4(f, b.x, h, b.y);\n'),
+         [1.25, 1.25, 0.75, 0.75]),
+        ('in a condition',
+         _body(ab + '    float t = 0.0;\n'
+               '    if ((a.x = 0.75) > 0.5) { t = 1.0; }\n'
+               '    Color = vec4(t, a.x, 0.0, 0.0);\n'), [1, 0.75, 0, 0]),
+        ('as an argument',
+         _body(ab + '    float f = sq(b.x = 0.5);\n'
+               '    Color = vec4(f, b.x, 0.0, 0.0);\n',
+               'float sq(float x) { return x * x; }\n'), [0.25, 0.5, 0, 0]),
+        ('through a column of a matrix, by swizzle and by number',
+         _body('    mat2 m = mat2(0.0);\n    mat2 k = mat2(0.0);\n'
+               '    m[1].x = m[0].y = 2.0;\n    k[1][0] = k[0][1] = 3.0;\n'
+               '    Color = vec4(m[0].y, m[1].x, k[0].y, k[1].x);\n'),
+         [2, 2, 3, 3]),
+        ('a chain across a field, a swizzle and a component of an element',
+         _body('    S s;\n    vec3 a = vec3(0.0);\n    vec2 arr[2];\n'
+               '    s.f = a.x = arr[1].y = 0.5;\n'
+               '    Color = vec4(s.f, a.x, arr[1].y, arr[1].x);\n', struct),
+         [0.5, 0.5, 0.5, 0]),
+        ('an int written into a float vector',
+         _body(ab + '    a.x = b.x = 1;\n'
+               '    Color = vec4(a.x, b.x, a.y, b.y);\n'), [1, 1, 0, 0.25]),
+        ('every component in order (c = a.xyz = b)',
+         _body('    vec3 a = vec3(0.0);\n'
+               '    vec3 b = vec3(0.25, 0.5, 0.75);\n'
+               '    vec3 c = a.xyz = b;\n    Color = vec4(c, a.x);\n'),
+         [0.25, 0.5, 0.75, 0.25]),
+        ('what was written, converted to the target (HLSL: 2.5 into an '
+         'int3 is 2)',
+         'out float4 Color;\nvoid main() {\n    int3 k = int3(1, 1, 1);\n'
+         '    float f = (k.x = 2.5);\n    float h = (k[1] = 3.5);\n'
+         '    Color = float4(f, k.x, h, k.y);\n}\n', [2, 2, 3, 3]),
+        ('the HLSL dialect',
+         'out float4 Color;\nvoid main() {\n'
+         '    float3 a = float3(0, 0, 0);\n'
+         '    float3 b = float3(0.25, 0.25, 0.25);\n'
+         '    a.x = b.x = 1;\n    a.yz = b.zy = float2(0.5, 0.75);\n'
+         '    Color = float4(a, b.y);\n}\n', [1, 0.5, 0.75, 0.75]),
+    ]
+    for what, src, want in fine:
+        got, err = _first(src, 'HLSL' if 'float4' in src else 'GLSL')
+        check(f'assignment value: {what}',
+              got is not None and np.array_equal(got, want),
+              str(err if got is None else got))
+
+    # what answered the value written already, held where it was
+    was = [
+        ('a variable',
+         _body(ab + '    a = b = vec3(0.5);\n    float x = 0.0;\n'
+               '    float y = x = 0.75;\n    Color = vec4(a.x, b.y, x, y);\n'),
+         [0.5, 0.5, 0.75, 0.75]),
+        ('a field',
+         _body('    S s;\n    S t;\n    s.f = t.f = 0.5;\n'
+               '    Color = vec4(s.f, t.f, 0.0, 0.0);\n', struct),
+         [0.5, 0.5, 0, 0]),
+        ('an element and a column',
+         _body('    float r[2];\n    float q[2];\n    r[1] = q[0] = 0.5;\n'
+               '    mat2 m = mat2(0.0);\n    mat2 k = mat2(0.0);\n'
+               '    m[1] = k[0] = vec2(0.25, 0.75);\n'
+               '    Color = vec4(r[1], q[0], m[1].y, k[0].x);\n'),
+         [0.5, 0.5, 0.75, 0.25]),
+    ]
+    for what, src, want in was:
+        got, err = _first(src)
+        check(f'assignment value, as it was: {what}',
+              got is not None and np.array_equal(got, want),
+              str(err if got is None else got))
+
+    # per lane: a chain under a branch some lanes take, through an index
+    # that differs by lane
+    src = ('in vec3 vPosition;\nout vec4 Color;\nout vec4 More;\n'
+           'out vec4 Pair;\nvoid main() {\n'
+           '    int k = int(vPosition.x);\n    float f = vPosition.y;\n'
+           '    vec3 a = vec3(-1.0);\n    vec3 b = vec3(-2.0);\n'
+           '    float got = -3.0;\n    float comp = -5.0;\n'
+           '    vec2 pair = vec2(-4.0);\n    if (f > 1.0) {\n'
+           '        got = a.y = b.z = f + 0.5;\n'
+           '        pair = a.zx = b.xy = vec2(f, -f);\n'
+           '        comp = a[k] = b[2 - k] = f * 2.0;\n    }\n'
+           '    Color = vec4(a, got);\n    More = vec4(b, comp);\n'
+           '    Pair = vec4(pair, 0.0, 1.0);\n}\n')
+    p = _lanes(12, 3)
+    outs, _, _ = run(src, inputs={'position': p}, n=12)
+    want_a, want_b, want_p = [], [], []
+    for k, f in p[:, :2]:
+        a, b, got, comp, pair = [-1.0] * 3, [-2.0] * 3, -3.0, -5.0, [-4.0] * 2
+        if f > 1.0:
+            got = a[1] = b[2] = f + 0.5
+            b[0], b[1] = f, -f
+            a[2], a[0] = f, -f
+            pair = [f, -f]
+            comp = a[int(k)] = b[2 - int(k)] = f * 2.0
+        want_a.append(a + [got])
+        want_b.append(b + [comp])
+        want_p.append(pair + [0.0, 1.0])
+    hot = p[:, 1] > 1.0
+    check('assignment value: per lane -- chains through swizzles and '
+          'through a per-lane component, under a branch',
+          np.array_equal(outs['Color'], np.array(want_a, np.float32))
+          and np.array_equal(outs['More'], np.array(want_b, np.float32))
+          and np.array_equal(outs['Pair'], np.array(want_p, np.float32))
+          and hot.any() and not hot.all() and len(set(p[hot, 0])) == 3,
+          str(outs['Color'][5:8]))
+
+    # the name check types such an assignment as nothing it judges, before
+    # and now, so no text is refused that was not. A text that used the old
+    # vector as a vector -- which no driver compiles -- is told the width
+    # when a lane reaches it (it ran, on the vector before the write)
+    got, err = _first(_body(ab + '    vec3 c = b + (a.xy = vec2(0.5));\n'
+                            '    Color = vec4(c, 1.0);\n'))
+    check('assignment value: its width is the swizzle\'s -- a vec3 plus '
+          '(a.xy = v) is refused by the run',
+          got is None and err == 'compiled, then ShaderError: cannot '
+          'combine vec3 with vec2', str(err if got is None else got))
+
+    # the value is read back only when something reads it. A statement, the
+    # step of a for, the left of a comma, ++ and an out argument written
+    # back read nothing they did not read before (the element, column or
+    # component a write answered was fetched every time and dropped): the
+    # reads below are the ones the text itself asks for
+    head = ('in vec3 vPosition;\nout vec4 Color;\n'
+            'void fill(out float o) { o = 0.5; }\nvoid main() {\n'
+            '    int k = int(vPosition.x);\n    vec3 v = vec3(0.0);\n'
+            '    float a[3];\n    mat2 m = mat2(0.0);\n    vec2 w[2];\n'
+            '    float x = 0.0;\n')
+    tail = '    Color = vec4(v, x);\n}\n'
+    reads = [
+        ('v[k] = 0.5;', 0), ('a[k] = 0.25;', 0), ('v.zx = vec2(0.5);', 0),
+        ('m[k % 2] = vec2(0.5);', 0), ('x = 0.0, v[k] = 0.5;', 0),
+        ('x = (v[k] = 0.5, 1.0);', 0),
+        ('for (int i = 0; i < 2; v[k] = 0.5) { i++; }', 0),
+        ('w[k % 2].y = 0.75;', 1), ('v[k]++;', 1), ('fill(a[k]);', 1),
+        ('v[k] += 0.5;', 1), ('x = (v[k] = 0.5);', 1),
+        ('x = (a[k] = 0.5);', 1), ('x = (v[k] = a[k] = 0.5);', 2),
+    ]
+    bad = []
+    for stmt, want in reads:
+        prog, err = try_compile(head + '    ' + stmt + '\n' + tail)
+        if prog is None:
+            bad.append(f'{stmt} {err}')
+            continue
+        seen = []
+        inner = prog.interp.subscript
+
+        def counted(*args, seen=seen, inner=inner):
+            seen.append(1)
+            return inner(*args)
+        prog.interp.subscript = counted
+        try:
+            prog.run({}, {'position': _lanes(6, 3)}, 6)
+        except Exception as exc:                                # noqa: BLE001
+            bad.append(f'{stmt} {type(exc).__name__}: {exc}')
+        finally:
+            del prog.interp.subscript
+        if len(seen) != want:
+            bad.append(f'{stmt} reads {len(seen)} for {want}')
+    check(f'assignment value: read back only when it is read ({len(reads)} '
+          'statements: an indexed read is made where the text asks for '
+          'one, and nowhere else)', not bad, '; '.join(bad))
+
+
+def test_seeded_assignments_equal_a_plain_python_run():
+    """The two rules above against a second implementation: seeded programs
+    of plain, chained and compound assignments -- through variables,
+    swizzles, components and elements, with `i++`, calls that write and
+    assignments on the right, under per-lane branches and loops -- each
+    lane computed here in plain Python, one float32 operation at a time."""
+    bad, n_prog, n_assign = [], 150, 0
+    for seed in range(n_prog):
+        text, stmts, count = _assign_program(
+            np.random.RandomState(7000 + seed))
+        n_assign += count
+        p = _lanes(8, 4)
+        prog, err = try_compile(text)
+        if prog is None:
+            bad.append(f'seed {seed}: {err}')
+            continue
+        try:
+            outs = prog.run({}, {'position': p}, 8)[0]
+        except Exception as exc:                                # noqa: BLE001
+            bad.append(f'seed {seed}: {type(exc).__name__}: {exc}')
+            continue
+        got = np.concatenate([outs['A'], outs['B'], outs['R'], outs['I']], 1)
+        want = np.array([_assign_reference(stmts, int(k), f)
+                         for k, f in p[:, :2]], np.float32)
+        if not np.array_equal(got, want):
+            lane = int(np.argwhere((got != want).any(1))[0, 0])
+            bad.append(f'seed {seed} lane {lane}: {got[lane]} for '
+                       f'{want[lane]}')
+    check(f'assignments: {n_prog} seeded programs ({n_assign} assignments), '
+          'every lane equal to a plain-Python run of the same program',
+          not bad, f'{len(bad)} differ: ' + '; '.join(bad[:3]))
+
+
+# -- the seeded programs of the test above. A piece is (GLSL text, closure
+# over one lane's variables); the closures are the language's rule written
+# out: the indices of a compound assignment's target, then its right side
+# ONCE, then the target is read; the value of an assignment is what it
+# wrote. Arithmetic is NumPy float32 one operation at a time, so the two
+# runs can be held to equality whatever the values.
+#
+# A plain assignment's target is indexed by a number or by `k`, which
+# nothing writes: the order a plain assignment evaluates its two sides in
+# is not this test's subject.
+
+_F32 = np.float32
+_ASSIGN_HEAD = ('float g = 0.0;\n'
+                'float bump() { g += 0.25; return g; }\n'
+                'float next(inout int s) { s += 2; return float(s) * 0.5; }\n')
+_ASSIGN_OPS = {'+=': lambda a, b: a + b, '-=': lambda a, b: a - b,
+               '*=': lambda a, b: a * b}
+
+
+def _assign_target(rng, compound):
+    """(GLSL text, index(env) -> where, get(env, where), set(env, where,
+    value)) of a float l-value. `index` is what the language evaluates
+    before the right side; only a compound target's may write (`i++`)."""
+    kind = rng.randint(7 if compound else 6)
+    if kind == 0:
+        name = 'xy'[rng.randint(2)]
+        return (name, lambda e: name, lambda e, w: e[w],
+                lambda e, w, v: e.__setitem__(w, v))
+    get = lambda e, w: e[w[0]][w[1]]                            # noqa: E731
+    put = lambda e, w, v: e[w[0]].__setitem__(w[1], v)          # noqa: E731
+    if kind == 1:
+        name, c = 'ab'[rng.randint(2)], int(rng.randint(3))
+        return f'{name}.{"xyz"[c]}', lambda e: (name, c), get, put
+    if kind == 2:
+        name, c = 'abr'[rng.randint(3)], int(rng.randint(3))
+        return f'{name}[{c}]', lambda e: (name, c), get, put
+    if kind in (3, 4):
+        name, c = 'abr'[rng.randint(3)], int(rng.randint(3))
+        return (f'{name}[(k + {c}) % 3]',
+                lambda e: (name, (e['k'] + c) % 3), get, put)
+    if kind == 5:
+        name, c = 'ab'[rng.randint(2)], int(rng.randint(3))
+        return f'{name}.{"rgb"[c]}', lambda e: (name, c), get, put
+    name = 'abr'[rng.randint(3)]
+
+    def moving(e):
+        e['i'] += 1
+        return name, (e['i'] - 1) % 3
+    return f'{name}[i++ % 3]', moving, get, put
+
+
+def _assign_value(rng, depth=0):
+    """(GLSL text, f(env) -> float32): a float, most of them writing
+    something on the way."""
+    kind = rng.randint(10 if depth < 2 else 6)
+    if kind == 0:
+        c = int(rng.randint(1, 9))
+        return f'{c * 0.25}', lambda e: _F32(c * 0.25)
+    if kind == 1:
+        name = 'xyf'[rng.randint(3)]
+        return name, lambda e: e[name]
+    if kind == 2:
+        def post(e):
+            e['i'] += 1
+            return _F32(e['i'] - 1)
+        return 'float(i++)', post
+    if kind == 3:
+        def pre(e):
+            e['j'] += 1
+            return _F32(e['j'])
+        return 'float(++j)', pre
+    if kind == 4:
+        def bump(e):
+            e['g'] = e['g'] + _F32(0.25)
+            return e['g']
+        return 'bump()', bump
+    if kind == 5:
+        def nxt(e):
+            e['i'] += 2
+            return _F32(e['i']) * _F32(0.5)
+        return 'next(i)', nxt
+    if kind in (6, 7):
+        tv, fv = _assign_value(rng, depth + 1)
+        if kind == 6:
+            c = int(rng.randint(1, 5))
+            return f'({tv} + {c * 0.25})', lambda e: fv(e) + _F32(c * 0.25)
+        return f'({tv} * 0.5)', lambda e: fv(e) * _F32(0.5)
+    # an assignment as a value, plain or compound
+    compound = kind == 9
+    tt, where, get, put = _assign_target(rng, compound)
+    tv, fv = _assign_value(rng, depth + 1)
+    if not compound:
+        def plain(e):
+            v = fv(e)
+            put(e, where(e), v)
+            return v
+        return f'({tt} = {tv})', plain
+    op = ('+=', '-=')[rng.randint(2)]
+
+    def comp(e):
+        w = where(e)
+        b = fv(e)
+        v = _ASSIGN_OPS[op](get(e, w), b)
+        put(e, w, v)
+        return v
+    return f'({tt} {op} {tv})', comp
+
+
+def _assign_block(rng, depth, pad):
+    """([GLSL lines], [statement closures]) of one block."""
+    lines, stmts = [], []
+    for _ in range(rng.randint(2, 5)):
+        kind = rng.randint(10)
+        if kind < 3:                                # T op= V
+            tt, where, get, put = _assign_target(rng, True)
+            op = ('+=', '-=', '*=')[rng.randint(3)]
+            if op == '*=':
+                c = (0.5, 2.0, -1.0)[rng.randint(3)]
+                tv, fv = f'{c}', lambda e, c=c: _F32(c)
+            else:
+                tv, fv = _assign_value(rng)
+            lines.append(f'{pad}{tt} {op} {tv};')
+
+            def comp(e, where=where, get=get, put=put, fv=fv, op=op):
+                w = where(e)
+                b = fv(e)
+                put(e, w, _ASSIGN_OPS[op](get(e, w), b))
+            stmts.append(comp)
+        elif kind < 6:                              # T = T = (T =) V
+            targets = [_assign_target(rng, False)
+                       for _ in range(rng.randint(2, 4))]
+            tv, fv = _assign_value(rng)
+            lines.append(pad + ' = '.join(t[0] for t in targets)
+                         + f' = {tv};')
+
+            def chain(e, targets=targets, fv=fv):
+                v = fv(e)
+                for _t, where, _get, put in reversed(targets):
+                    put(e, where(e), v)
+            stmts.append(chain)
+        elif kind == 6:                             # a.zx = b.xy = vec2(V, c)
+            pairs = [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)]
+            (n1, s1), (n2, s2) = [('ab'[rng.randint(2)],
+                                   pairs[rng.randint(6)]) for _ in range(2)]
+            tv, fv = _assign_value(rng)
+            c = int(rng.randint(1, 5))
+            sw = lambda s: 'xyz'[s[0]] + 'xyz'[s[1]]            # noqa: E731
+            lines.append(f'{pad}{n1}.{sw(s1)} = {n2}.{sw(s2)} = '
+                         f'vec2({tv}, {c * 0.25});')
+
+            def pair(e, n1=n1, s1=s1, n2=n2, s2=s2, fv=fv, c=c):
+                v = (fv(e), _F32(c * 0.25))
+                for name, s in ((n2, s2), (n1, s1)):
+                    e[name][s[0]], e[name][s[1]] = v
+            stmts.append(pair)
+        elif kind == 7:                             # ints
+            if rng.randint(2):
+                lines.append(f'{pad}i += j++;')
+
+                def ints(e):
+                    e['j'] += 1
+                    e['i'] += e['j'] - 1
+            else:
+                lines.append(f'{pad}j += (i += 1);')
+
+                def ints(e):
+                    e['i'] += 1
+                    e['j'] += e['i']
+            stmts.append(ints)
+        elif kind == 8 and depth < 2:
+            c = int(rng.randint(1, 4))
+            use_f = rng.randint(2) == 0
+            cond = f'f > {c * 0.5}' if use_f else f'k >= {c}'
+            a_lines, a_stmts = _assign_block(rng, depth + 1, pad + '    ')
+            b_lines, b_stmts = _assign_block(rng, depth + 1, pad + '    ')
+            lines += ([f'{pad}if ({cond}) {{'] + a_lines
+                      + [f'{pad}}} else {{'] + b_lines + [f'{pad}}}'])
+
+            def branch(e, c=c, use_f=use_f, a=a_stmts, b=b_stmts):
+                taken = e['f'] > c * 0.5 if use_f else e['k'] >= c
+                for st in (a if taken else b):
+                    st(e)
+            stmts.append(branch)
+        elif kind == 9 and depth < 2:
+            name = 'nm'[depth]
+            trips = int(rng.randint(1, 4))
+            b_lines, b_stmts = _assign_block(rng, depth + 1, pad + '    ')
+            lines += ([f'{pad}for (int {name} = 0; {name} < {trips}; '
+                       f'{name}++) {{'] + b_lines + [f'{pad}}}'])
+
+            def loop(e, trips=trips, body=b_stmts):
+                for _ in range(trips):
+                    for st in body:
+                        st(e)
+            stmts.append(loop)
+    return lines, stmts
+
+
+def _assign_program(rng):
+    lines, stmts = _assign_block(rng, 0, '    ')
+    text = ('in vec3 vPosition;\nout vec4 A;\nout vec4 B;\nout vec4 R;\n'
+            'out vec4 I;\n' + _ASSIGN_HEAD + 'void main() {\n'
+            '    int k = int(vPosition.x);\n    float f = vPosition.y;\n'
+            '    float x = f;\n    float y = 0.5;\n    int i = k;\n'
+            '    int j = 0;\n    vec3 a = vec3(f, 0.25, 0.5);\n'
+            '    vec3 b = vec3(0.0);\n'
+            '    float r[3] = float[3](0.25, 0.5, 0.75);\n'
+            + '\n'.join(lines) + '\n'
+            '    A = vec4(a, x);\n    B = vec4(b, y);\n'
+            '    R = vec4(r[0], r[1], r[2], g);\n'
+            '    I = vec4(float(i), float(j), 0.0, 1.0);\n}\n')
+    # the assignments written, an `if` and a `for` line holding none
+    count = sum(line.count('= ') for line in lines
+                if not line.lstrip().startswith(('if', 'for')))
+    return text, stmts, count
+
+
+def _assign_reference(stmts, k, f):
+    f = _F32(f)
+    env = {'k': k, 'f': f, 'x': f, 'y': _F32(0.5), 'i': k, 'j': 0,
+           'g': _F32(0.0), 'a': [f, _F32(0.25), _F32(0.5)],
+           'b': [_F32(0.0)] * 3,
+           'r': [_F32(0.25), _F32(0.5), _F32(0.75)]}
+    for st in stmts:
+        st(env)
+    return (env['a'] + [env['x']] + env['b'] + [env['y']] + env['r']
+            + [env['g'], env['i'], env['j'], 0.0, 1.0])
+
+
+
+_F = np.float32
+#: 3 * 0.1 * 0.7 as a driver runs it -- two float32 products -- and as the
+#: front-end ran it from an int array: both products in float64, rounded
+#: once where the value was stored. They differ in the last bit.
+_CHAIN = _F(_F(_F(3.0) * _F(0.1)) * _F(0.7))
+_WIDE = _F(3.0 * float(_F(0.1)) * float(_F(0.7)))
+
+#: (what, declarations above main, statements): each leaves 3 * 0.1 * 0.7
+#: in all four components of Color, and each answered _WIDE in one of them
+#: at least (or the float64 array the chain was left in)
+_THREE_TENTHS = [
+    ('the reported shader: vec2(q, q) * 0.1 * 0.7', '',
+     '    int q = 3;\n    vec2 g = vec2(q, q) * 0.1 * 0.7;\n'
+     '    Color = vec4(g, g);\n'),
+    ('one int, filling the vector', '',
+     '    int q = 3;\n    vec3 g = vec3(q) * 0.1 * 0.7;\n'
+     '    Color = vec4(g, g.x);\n'),
+    ('two written numbers', '',
+     '    Color = vec4(vec2(3, 3) * 0.1 * 0.7, vec2(3, 3) * 0.1 * 0.7);\n'),
+    ('an ivec2', '',
+     '    ivec2 iv = ivec2(3, 3);\n    vec2 g = vec2(iv) * 0.1 * 0.7;\n'
+     '    Color = vec4(g, g);\n'),
+    ('two uints', '',
+     '    uint u = 3u;\n    vec2 g = vec2(u, u) * 0.1 * 0.7;\n'
+     '    Color = vec4(g, g);\n'),
+    ('a uvec3', '',
+     '    uvec3 u = uvec3(3u);\n    vec3 g = vec3(u) * 0.1 * 0.7;\n'
+     '    Color = vec4(g, g.z);\n'),
+    ('a vec4 of an int-built vec2 and two ints', '',
+     '    Color = vec4(vec2(3, 3), 3, 3) * 0.1 * 0.7;\n'),
+    ('the whole vector written to the output, which is float32', '',
+     '    Color = vec4(3, 3, 3, 3) * 0.1 * 0.7;\n'),
+    ('a component of it', '',
+     '    int q = 3;\n    Color = vec4(vec2(q, q).y * 0.1 * 0.7);\n'),
+    ('float() of a component of it', '',
+     '    int q = 3;\n    Color = vec4(float(vec2(q, q).x) * 0.1 * 0.7);\n'),
+    ('a swizzle of it', '',
+     '    int q = 3;\n    Color = vec4(vec2(q, 1).xx * 0.1 * 0.7, '
+     'vec3(1, q, 1).yy * 0.1 * 0.7);\n'),
+    ('one arm of a ternary', '',
+     '    int q = 3;\n'
+     '    vec2 g = (q > 0 ? vec2(q, q) : vec2(1.0)) * 0.1 * 0.7;\n'
+     '    Color = vec4(g, g);\n'),
+    ('a function\'s argument, taken as a swizzle',
+     'vec2 twice(vec2 p) { return p * 0.1 * 0.7; }\n',
+     '    Color = vec4(twice(vec2(3, 3).yx), twice(ivec2(3, 3)));\n'),
+    ('a struct\'s field, written from a swizzle',
+     'struct S { vec2 a; float k; };\n',
+     '    S s;\n    s.a = vec3(3, 3, 3).xy;\n    s.k = 3;\n'
+     '    Color = vec4(s.a * 0.1 * 0.7, s.k * 0.1 * 0.7, '
+     'S(vec2(3, 3), 3).k * 0.1 * 0.7);\n'),
+    ('abs(), and the negation, of it', '',
+     '    int q = 3;\n    vec2 g = abs(vec2(q, -q)) * 0.1 * 0.7;\n'
+     '    vec2 h = -(-vec2(q, q)) * 0.1 * 0.7;\n    Color = vec4(g, h);\n'),
+    ('a matrix times it', '',
+     '    int q = 3;\n    vec3 v = mat3(1.0) * vec3(q, q, q) * 0.1 * 0.7;\n'
+     '    Color = vec4(v, v.y);\n'),
+    ('a matrix times an ivec3, an ivec3 times a matrix', '',
+     '    ivec3 iv = ivec3(3);\n    vec3 v = mat3(1.0) * iv;\n'
+     '    vec3 w = iv * mat3(1.0);\n'
+     '    Color = vec4(v.xy * 0.1 * 0.7, w.yz * 0.1 * 0.7);\n'),
+    ('the columns of outerProduct of two ivec2', '',
+     '    mat2 m = outerProduct(ivec2(3, 3), ivec2(1, 1));\n'
+     '    Color = vec4(m[0] * 0.1 * 0.7, m[1] * 0.1 * 0.7);\n'),
+    ('an int written into a float array\'s element', '',
+     '    float a[3];\n    int q = 3;\n    a[1] = 0.5;\n    a[0] = q;\n'
+     '    int i = 2;\n    a[i] = q;\n'
+     '    Color = vec4(a[0] * 0.1 * 0.7, a[i] * 0.1 * 0.7, '
+     'a[0] * 0.1 * 0.7, a[2] * 0.1 * 0.7);\n'),
+    ('an int-built vector written into a vec2 array\'s element', '',
+     '    vec2 a[2];\n    a[1] = vec2(3, 3).yx;\n'
+     '    Color = vec4(a[1] * 0.1 * 0.7, a[1].yx * 0.1 * 0.7);\n'),
+    ('max, min and clamp of a float beside written ints', '',
+     '    float x = 3.0;\n'
+     '    Color = vec4(max(x, 1) * 0.1 * 0.7, min(x, 7) * 0.1 * 0.7, '
+     'clamp(x, 0, 5) * 0.1 * 0.7, clamp(vec2(x), 0, 5).y * 0.1 * 0.7);\n'),
+    ('max of an int variable beside a float', '',
+     '    int q = 3;\n    Color = vec4(max(q, 0.5) * 0.1 * 0.7, '
+     'min(0.5, -q) * -0.1 * 0.7, max(vec2(0.5), q).y * 0.1 * 0.7, '
+     'max(q, vec2(0.5)).x * 0.1 * 0.7);\n'),
+    ('max and min of a uint beside a float', '',
+     '    uint u = 3u;\n    uvec2 uv = uvec2(3u);\n'
+     '    Color = vec4(max(u, 0.5) * 0.1 * 0.7, min(7.5, u) * 0.1 * 0.7, '
+     'max(uv, 0.5).x * 0.1 * 0.7, clamp(2.5 + 0.5, u, u) * 0.1 * 0.7);\n'),
+    ('mix and mad of a float beside ints', '',
+     '    float x = 0.1;\n'
+     '    Color = vec4(mix(x, 3, 1) * 0.1 * 0.7, mad(x, 3, 0) * 0.7, '
+     'mix(3, x, 0.0) * 0.1 * 0.7, mad(3, 1, 0.0) * 0.1 * 0.7);\n'),
+]
+
+#: (what -- and what it gave, declarations above main, statements, the
+#: Color wanted): the same int array giving another NUMBER, not another
+#: last bit
+_NOT_A_LAST_BIT = [
+    ('a component written into an int-built vector (0.5 was cut to 0)', '',
+     '    vec2 g = vec2(1, 2).yx;\n    g.x = 0.5;\n'
+     '    Color = vec4(g, 0.0, 1.0);\n', [0.5, 1, 0, 1]),
+    ('... in a parameter', 'float half_x(vec2 p) { p.x = 0.5; return p.x; }\n',
+     '    Color = vec4(half_x(vec2(1, 2).xy));\n', [0.5, 0.5, 0.5, 0.5]),
+    ('... after a ternary', '',
+     '    vec2 d = true ? vec2(1, 0) : vec2(0, 1);\n    d.x = 0.25;\n'
+     '    Color = vec4(d, 0.0, 1.0);\n', [0.25, 0, 0, 1]),
+    ('two of them added past 2^31 (the int32 sum wrapped)', '',
+     '    Color = vec4(vec2(2000000000, 1) + vec2(2000000000, 1), '
+     '0.0, 1.0);\n', [4.0e9, 2, 0, 1]),
+    ('two of them multiplied past 2^31', '',
+     '    Color = vec4(vec2(100000, 3) * vec2(100000, 3), 0.0, 1.0);\n',
+     [1.0e10, 9, 0, 1]),
+    ('an int no float32 holds is rounded where the vector is built', '',
+     '    Color = vec4(vec2(16777217, 3).x - 16777216.0, '
+     'vec2(16777217, 3).x == 16777216.0, vec2(16777219, 3).x - 16777216.0, '
+     'vec2(3, -16777217).y + 16777216.0);\n', [0, 1, 4, 0]),
+    ('two bool-built vectors added (true + true was true)', '',
+     '    Color = vec4(vec2(true, true) + vec2(true, false), '
+     'vec2(true, true) * vec2(2, 2));\n', [2, 1, 2, 2]),
+    ('a bool-built vector negated (it raised TypeError)', '',
+     '    Color = vec4(-vec2(true, false), vec2(3 > 2, 2 > 3) - 1.0);\n',
+     [-1, 0, 0, -1]),
+]
+
+
+def _float_census(sources):
+    """Every expression of `sources` evaluated, and the ones whose value is
+    typed float and held as anything but float32: (how many values were
+    looked at, {(node, name, type, dtype): count})."""
+    from ..shaders.interp import Interpreter
+    seen = {}
+    count = [0]
+    plain = Interpreter.expr
+
+    def expr(self, node, mask, scope, flags, n):
+        v, t = plain(self, node, mask, scope, flags, n)
+        if getattr(t, 'base', None) == 'float' and not t.array:
+            count[0] += 1
+            held = np.asarray(v).dtype
+            if held != np.float32:
+                name = node[1] if node[0] in ('call', 'bin', 'un') else ''
+                key = (node[0], str(name), t.name(), held.name)
+                seen[key] = seen.get(key, 0) + 1
+        return v, t
+
+    Interpreter.expr = expr
+    try:
+        for src in sources:
+            _first(src)
+    finally:
+        Interpreter.expr = plain
+    return count[0], seen
+
+
+def _chain_program(rng):
+    """One seeded chain: a float vector built from two ints, then two to
+    five float operations written on it in one expression. Returns (source,
+    the float32 result, the same chain in float64 rounded once)."""
+    q, r = (int(v) for v in rng.integers(-60, 61, 2))
+    if rng.random() < 0.25:
+        q = int(rng.integers(-(1 << 26), 1 << 26))
+    text = f'vec2({q}, {r})'
+    x32 = np.array([q, r]).astype(np.float32)
+    x64 = np.array([q, r], np.float64)
+    for _ in range(int(rng.integers(2, 6))):
+        op = '*+-/'[int(rng.integers(0, 4))]
+        if rng.random() < 0.3:
+            i, j = (int(v) for v in rng.integers(1, 12, 2))
+            rhs, text = np.array([i, j]), f'({text} {op} vec2({i}, {j}))'
+        else:
+            lit = f'{float(rng.integers(1, 400)) / 100.0:.2f}'
+            rhs, text = np.array(float(lit)), f'({text} {op} {lit})'
+        a32, a64 = rhs.astype(np.float32), rhs.astype(np.float32).astype(
+            np.float64)
+        if op == '*':
+            x32, x64 = x32 * a32, x64 * a64
+        elif op == '+':
+            x32, x64 = x32 + a32, x64 + a64
+        elif op == '-':
+            x32, x64 = x32 - a32, x64 - a64
+        else:
+            x32, x64 = x32 / a32, x64 / a64
+    return (_body(f'    vec2 g = {text};\n    Color = vec4(g, g.yx);\n'),
+            x32, x64.astype(np.float32))
+
+
+class _Pixels:
+    """A texture's pixels that answer the texel address they are read at."""
+    ndim = 3
+
+    def __getitem__(self, yx):
+        y, x = yx
+        return np.stack([x, y, x - 16777216, y], axis=1)
+
+
+class _WideTexture:
+    def __init__(self, width, height):
+        self.width, self.height, self.pixels = width, height, _Pixels()
+
+
+def test_a_float_vector_is_float32_whatever_it_is_built_from():
+    """`int q = 3; vec2 g = vec2(q, q) * 0.1 * 0.7;` answered 0.21 where
+    two float32 products answer 0.21000001: a float vector built from ints
+    alone was held as the int32 array NumPy made of its parts, typed vec2,
+    and the first float it met was answered in float64 -- a precision no
+    GPU has, the drift R243 removed for `float(u)` and for a vector with a
+    Python literal in it. From uints it was an int64 array and from bools
+    a bool one. A float vector is float32 where it is built, a float
+    destination is float32 whichever type object names it, and the three
+    other places an int array met a float without being converted convert
+    it: an array's element, a matrix's vector and a builtin's argument."""
+    check('float32: the two references differ, so the pins below can tell '
+          'them apart', _CHAIN != _WIDE,
+          f'{float(_CHAIN)!r} {float(_WIDE)!r}')
+    want = np.full(4, _CHAIN, np.float32)
+    cases = _THREE_TENTHS
+    for what, head, body in cases:
+        got, err = _first(_body(body, head))
+        check(f'float32: {what} -- 3 * 0.1 * 0.7 is the float32 chain, bit '
+              'for bit',
+              got is not None and got.dtype == np.float32
+              and got.tobytes() == want.tobytes(),
+              str(err if got is None else
+                  [got.dtype.name] + [float(v) for v in got]))
+
+    # the same vector in the other operators, each against NumPy's float32
+    got, err = _first(_body(
+        '    int q = 3;\n    vec2 g = vec2(q, 7) / 10.0 * 0.7;\n'
+        '    vec2 h = 0.1 / vec2(q, 7) + 0.7;\n'
+        '    Color = vec4(g, h);\n'))
+    q7 = np.array([3, 7], np.float32)
+    ref = np.concatenate([q7 / _F(10.0) * _F(0.7), _F(0.1) / q7 + _F(0.7)])
+    check('float32: divided, and divided by -- each operator is NumPy\'s '
+          'float32 one',
+          got is not None and got.tobytes() == ref.tobytes(),
+          str(err if got is None else [float(v) for v in got]))
+    got, err = _first(_body(
+        '    float x = 0.37;\n'
+        '    Color = vec4(smoothstep(0, 5, x) * 0.7, '
+        'smoothstep(0, 7, vec2(x)).y * 0.7, step(0, x) * 0.3, '
+        'pow(x, 2) * 0.7);\n'))
+    x = _F(0.37)
+
+    def smooth(e1):
+        t = np.clip((x - _F(0.0)) / (_F(e1) - _F(0.0)), _F(0.0), _F(1.0))
+        return t * t * (_F(3.0) - _F(2.0) * t)
+    ref = np.array([smooth(5) * _F(0.7), smooth(7) * _F(0.7), _F(0.3),
+                    np.power(x, _F(2.0)) * _F(0.7)], np.float32)
+    check('float32: smoothstep between written ints; step and pow as they '
+          'were',
+          got is not None and got.tobytes() == ref.tobytes(),
+          str(err if got is None else [float(v) for v in got]))
+
+    # a matrix times an int vector is the matrix times the same floats
+    # (the sum ran in float64: 5.1999998 where float32 answers 5.2000003)
+    outs, _, _ = run(
+        'out vec4 Color;\nout vec4 Ref;\nvoid main() {\n'
+        '    mat2 m = mat2(0.1, 0.1, 0.7, 0.7);\n    ivec2 iv = ivec2(3, 7);\n'
+        '    Color = vec4(m * iv, iv * mat2(0.1, 0.7, 0.3, 1.3));\n'
+        '    Ref = vec4(m * vec2(3.0, 7.0), '
+        'vec2(3.0, 7.0) * mat2(0.1, 0.7, 0.3, 1.3));\n}\n', n=3)
+    check('float32: a matrix times an ivec2, and an ivec2 times a matrix, '
+          'are the products of the same floats',
+          outs['Color'].dtype == np.float32
+          and outs['Color'].tobytes() == outs['Ref'].tobytes()
+          and np.allclose(outs['Ref'][0], [5.2, 5.2, 5.2, 10.0], atol=1e-5),
+          str(outs['Color'][0]) + str(outs['Ref'][0]))
+
+    # what the CALLER hands over typed float and held as ints: an array
+    # uniform is bound as it is given, and every use of an element is
+    # float32 all the same -- in an operator, in a declaration, in a
+    # builtin, in a constructor
+    w = [np.full(4, 3, np.int32), np.full(4, 3, np.int64)]
+    got, err = _first(
+        'uniform float w[2];\nout vec4 Color;\nvoid main() {\n'
+        '    float x = w[1];\n'
+        '    Color = vec4(w[0] * 0.1 * 0.7, x * 0.1 * 0.7, '
+        'mix(w[0], 0.3, 0.9), vec2(w[1]).y * 0.1 * 0.7);\n}\n',
+        uniforms={'w': w})
+    mixed = _F(3.0) + (_F(0.3) - _F(3.0)) * _F(0.9)
+    ref = np.array([_CHAIN, _CHAIN, mixed, _CHAIN], np.float32)
+    check('float32: a float array uniform handed over as ints is float32 '
+          'wherever an element is used',
+          got is not None and got.tobytes() == ref.tobytes()
+          and mixed != _F(3.0 + (float(_F(0.3)) - 3.0) * float(_F(0.9))),
+          str(err if got is None else [float(v) for v in got]))
+
+    for what, head, body, wanted in _NOT_A_LAST_BIT:
+        got, err = _first(_body(body, head))
+        check(f'float32: {what}',
+              got is not None and got.dtype == np.float32
+              and np.array_equal(got, np.array(wanted, np.float32)),
+              str(err if got is None else [float(v) for v in got]))
+
+    # lane by lane, every int a lane can hold: the vector is what float()
+    # of each int is -- rounded once, to nearest, where it is built
+    src = ('in vec3 vPosition;\nout vec4 Color;\nout vec2 G;\nout vec3 U;\n'
+           'void main() {\n    int q = int(vPosition.x) * 65536 + '
+           'int(vPosition.y);\n    uint u = uint(q);\n'
+           '    G = vec2(q, -q);\n    U = vec3(u, u >> 1u, q > 0);\n'
+           '    Color = vec4(vec2(q, q) * 0.1 * 0.7, float(q) * 0.1 * 0.7, '
+           'G.x == float(q));\n}\n')
+    rng = np.random.default_rng(253)
+    ints = np.concatenate([
+        rng.integers(-(1 << 31), 1 << 31, 500),
+        [0, 1, -1, 3, 16777216, 16777217, 16777219, -16777217,
+         (1 << 31) - 1, -(1 << 31), (1 << 31) - 129]]).astype(np.int64)
+    p = np.zeros((len(ints), 3), np.float32)
+    p[:, 0] = ints >> 16                 # two halves a float32 holds exactly
+    p[:, 1] = ints & 0xffff
+    outs, _, _ = run(src, inputs={'position': p}, n=len(ints))
+    f = ints.astype(np.float32)
+    us = ints & 0xffffffff
+    chain = f * _F(0.1) * _F(0.7)
+    check(f'float32: {len(ints)} ints across the 32-bit range, lane by '
+          'lane -- vec2(q, -q) is float(q) and float(-q), a uint its '
+          'unsigned value, a bool 0 or 1, and the chain from the vector is '
+          'the chain from float(q)',
+          all(outs[k].dtype == np.float32 for k in ('G', 'U', 'Color'))
+          and np.array_equal(outs['G'][:, 0], f)
+          and np.array_equal(outs['G'][:, 1],
+                             (-ints).astype(np.int32).astype(np.float32))
+          and np.array_equal(outs['U'][:, 0], us.astype(np.float32))
+          and np.array_equal(outs['U'][:, 1], (us >> 1).astype(np.float32))
+          and np.array_equal(outs['U'][:, 2], (ints > 0).astype(np.float32))
+          and outs['Color'][:, 0].tobytes() == chain.tobytes()
+          and outs['Color'][:, 1].tobytes() == chain.tobytes()
+          and outs['Color'][:, 2].tobytes() == chain.tobytes()
+          and bool((outs['Color'][:, 3] == 1.0).all())
+          and bool((f.astype(np.int64) != ints).any()),
+          str(outs['G'][:3]))
+
+    # seeded chains against NumPy's float32, and the proof that the pin
+    # has teeth: the same chains in float64 round another way
+    rng = np.random.default_rng(2530)
+    progs = [_chain_program(rng) for _ in range(240)]
+    same = other = 0
+    bad = ''
+    for src, x32, x64 in progs:
+        got, err = _first(src)
+        ok = got is not None and got.dtype == np.float32 and \
+            got.tobytes() == np.concatenate([x32, x32[::-1]]).tobytes()
+        same += ok
+        other += x32.tobytes() != x64.tobytes()
+        if not ok and not bad:
+            bad = f'{src!r} -> {err if got is None else got}'
+    check(f'float32: {len(progs)} seeded chains on an int-built vector are '
+          f'NumPy\'s float32 chain bit for bit ({other} of them round '
+          'another way in float64)',
+          same == len(progs) and other > len(progs) // 4,
+          f'{same} of {len(progs)}, {other} differ in float64  {bad}')
+
+    # the rule itself: nothing typed float is held as anything else, at
+    # any node of every shader above and of the shaders the tests before
+    # this one build
+    corpus = [_body(b, h) for _w, h, b in cases]
+    corpus += [_body(b, h) for _w, h, b, _c in _NOT_A_LAST_BIT]
+    corpus += [src for src, _a, _b in progs]
+    corpus += [_body(make + use, head) for _w, head, make in _MATRIX_MADE
+               for _u, use, _c in _MATRIX_USED]
+    corpus += [_index_program(np.random.RandomState(1000 + seed))[0]
+               for seed in range(60)]
+    looked, odd = _float_census(corpus)
+    check(f'float32: every value typed float is held as float32 -- '
+          f'{looked} values at every node of {len(corpus)} shaders',
+          looked > 5000 and not odd, f'{looked} values, {odd}')
+
+    # what is NOT a float stays what it was: the int, uint and bool
+    # constructors, and an int handed to a function that reads a texel
+    got, err = _first(
+        'out ivec2 I;\nout vec4 Color;\nvoid main() {\n'
+        '    I = ivec2(7, -9) / 2;\n    bvec2 b = bvec2(3, 0);\n'
+        '    uvec2 u = uvec2(7u, 9u) / 2u;\n'
+        '    Color = vec4(ivec2(1.75, -2.75), b.x && !b.y, u.x + u.y);\n}\n')
+    check('float32: int, uint and bool vectors are built as they were',
+          got is not None and np.array_equal(got, [1, -2, 1, 7]),
+          str(err if got is None else got))
+    got, err = _first(_body(
+        '    int big = 16777217;\n    ivec2 iv = ivec2(big, -big);\n'
+        '    Color = vec4(max(big, 0) == big, abs(-big) == big, '
+        'min(big, big + 2) - 16777216, abs(iv).y - max(iv, 0).x);\n'))
+    check('float32: a builtin that answers an int keeps its ints (16777217 '
+          'through max, min and abs)',
+          got is not None and np.array_equal(got, [1, 1, 1, 0]),
+          str(err if got is None else got))
+    got, err = _first(_body(
+        '    float big = 100000000.0;\n    bvec2 pick = bvec2(true, false);\n'
+        '    Color = vec4(mix(big, 0.1, true), mix(0.1, big, false), '
+        'mix(vec2(big), vec2(0.1), pick));\n'))
+    check('float32: mix by a bool still selects (as arithmetic 1e8 + (0.1 '
+          '- 1e8) is 0)',
+          got is not None and got.tobytes() == np.array(
+              [0.1, 0.1, 0.1, 1.0e8], np.float32).tobytes(),
+          str(err if got is None else got))
+    tex = _WideTexture(1 << 25, 4)
+    got, err = _first(
+        'uniform sampler2D tex;\nout vec4 Color;\nvoid main() {\n'
+        '    int x = 16777217;\n'
+        '    vec4 t = texelFetch(tex, ivec2(x, 3), 0);\n'
+        '    ivec2 sz = textureSize(tex, 0);\n'
+        '    Color = vec4(t.z, t.y, float(sz.x == 33554432), '
+        'vec2(sz).y);\n}\n', uniforms={'tex': tex})
+    check('float32: texelFetch addresses its texel with the ints it is '
+          'given (16777217 is not a float32), textureSize answers ints',
+          got is not None and np.array_equal(got, [1, 3, 1, 4]),
+          str(err if got is None else got))
+
+    # an element is stored as a variable of its type is
+    got, err = _first(_body(
+        '    int a[2];\n    int v;\n    a[1] = 2.75;\n    v = 2.75;\n'
+        '    uint b[2];\n    uint w;\n    b[0] = -7;\n    w = -7;\n'
+        '    vec2 c[2];\n    vec2 x;\n    c[1] = 0.5;\n    x = 0.5;\n'
+        '    Color = vec4(a[1] == v && v == 2, b[0] == w && '
+        'w == 4294967289u, c[1] == x, c[1].y);\n'))
+    check('float32: an array\'s element is converted as a variable of its '
+          'type is (an int cut, a uint wrapped, a scalar filling a vector)',
+          got is not None and np.array_equal(got, [1, 1, 1, 0.5]),
+          str(err if got is None else got))
+
+    # the engine's own two uses of it. The Blender Internal Voronoi's
+    # feature point (gpu/procedural.py, bi_voronoi) is a hash point plus
+    # its cell, `vec3 pt = bi_hpntv(hi) + vec3(c);` of an ivec3: the sum
+    # was float64 and stayed so through the distance taken from it, which
+    # is why that twin sat 4e-7 off core/bitex's float32 and is exact
+    # now. Here on its own, at the scale the texture works at (P / 0.25)
+    src = ('in vec3 vPosition;\nout vec4 Color;\nvoid main() {\n'
+           '    vec3 p = vPosition / 0.25;\n'
+           '    ivec3 base = ivec3(floor(p));\n'
+           '    ivec3 c = base + ivec3(1, -1, 0);\n'
+           '    vec3 h = fract(vPosition.zxy * 0.731);\n'
+           '    vec3 pt = h + vec3(c);\n'
+           '    vec3 d = p - pt;\n    Color = vec4(d, dot(d, d));\n}\n')
+    rng = np.random.default_rng(11)
+    pos = rng.uniform(-3, 3, (256, 3)).astype(np.float32)
+    outs, _, _ = run(src, inputs={'position': pos}, n=len(pos))
+    p = pos / _F(0.25)
+    cell = (np.floor(p).astype(np.int32)
+            + np.array([1, -1, 0], np.int32)).astype(np.float32)
+    h = pos[:, [2, 0, 1]] * _F(0.731)
+    h = h - np.floor(h)
+    d32 = p - (h + cell)
+    d64 = (p.astype(np.float64) - (h.astype(np.float64) + cell)).astype(
+        np.float32)
+    other = int((d32 != d64).any(axis=1).sum())
+    check('float32: the Voronoi feature point, a hash point + vec3 of its '
+          'ivec3 cell, is the float32 sum at 256 points (from the float64 '
+          f'sum {other} of them are another distance, by up to '
+          f'{float(np.abs(d32 - d64).max()):.2e})',
+          outs['Color'].dtype == np.float32
+          and outs['Color'][:, :3].tobytes() == d32.tobytes()
+          and np.array_equal(outs['Color'][:, 3],
+                             np.sum(d32 * d32, axis=1, dtype=np.float32))
+          and other > 128,
+          str(outs['Color'][0]))
+
+    # ...and the G-buffer's texel address (gpu/gbuffer.py; the same over
+    # hal_uvgrad in gpu/material.py), a float uv times vec2 of an ivec2.
+    # The product is float32 now and the texel is the one it was, at
+    # every centre
+    src = ('uniform sampler2D gb;\nin vec2 vUV;\nout vec4 Color;\n'
+           'void main() {\n    ivec2 gbsz = textureSize(gb, 0);\n'
+           '    ivec2 gbpx = ivec2(clamp(vUV * vec2(gbsz), vec2(0.0), '
+           'vec2(gbsz) - vec2(1.0)));\n    Color = vec4(gbpx, 0.0, 1.0);\n}\n')
+    wrong = []
+    for w, h in ((7200, 4050), (4097, 3), (16384, 16384), (1, 1), (1920, 1080)):
+        xs = np.arange(w)
+        ys = (xs * 7919) % h
+        uv = np.stack([(xs + 0.5) / w, (ys + 0.5) / h], axis=1).astype(
+            np.float32)
+        outs, _, _ = run(src, uniforms={'gb': _WideTexture(w, h)},
+                         inputs={'uv': uv}, n=w)
+        if not (np.array_equal(outs['Color'][:, 0], xs)
+                and np.array_equal(outs['Color'][:, 1], ys)):
+            wrong.append((w, h))
+    check('float32: the G-buffer read\'s texel address, ivec2(clamp(uv * '
+          'vec2(textureSize), ...)), is the texel of every centre up to '
+          '16384 across', not wrong, str(wrong))
 
 
 def main():

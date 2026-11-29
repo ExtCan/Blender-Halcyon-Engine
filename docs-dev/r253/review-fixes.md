@@ -5,8 +5,9 @@ and the console-shader deep re-read the field log asked for. Each item
 below was reproduced headless before it was fixed and is pinned in
 `tests/test_r253_review.py` (registered in `run_all`); the Coded
 Shader's name resolution is pinned in `tests/test_shaders.py` as well,
-and its matrices, indexed writes, array fields and integer division
-there alone.
+and its matrices, indexed writes, array fields, integer division, a
+matrix with a scalar, two matrices compared, `mul()` with a scalar,
+assignments and float vectors built from ints there alone.
 
 ## CHANGELOG
 
@@ -2557,10 +2558,11 @@ there alone.
   changes.* The quotient is held as before -- NumPy's float64, exact for
   any two 32-bit operands -- so one that had no fraction is the same
   number in the same dtype and nothing computed from it moves by a bit.
-  (Held as an int32 it would: a float vector built from ints alone is
-  kept an int array, a looseness of the constructor's, and `vec2(n / 2, n
-  / 2) * 0.1 * 0.7` would run its two products in float64 and round the
-  other way. That shader is pinned.) A zero divisor answers what it did;
+  (Held as an int32 it would have: a float vector built from ints alone
+  was kept an int array then, a looseness of the constructor's, and
+  `vec2(n / 2, n / 2) * 0.1 * 0.7` would have run its two products in
+  float64 and rounded the other way. That shader is pinned, and the
+  entry below converts the vector.) A zero divisor answers what it did;
   the language leaves it undefined. *What moves.* Asked before anything
   was changed: the unchanged tree ran the whole suite with a recorder on
   that one line of `binary` (on `1e6239c`, and again on `9fc4d43`, whose
@@ -2642,24 +2644,927 @@ there alone.
   (`Interpreter.assign`): `x += float(i++)` leaves `i` at 2 and adds 1.
   The value of an assignment through a swizzle or a vector component is
   the vector as it was (`a.x = b.x = 1.0` gives `a.x` the old `b.x`);
-  through an element, a column or a field it is the value written. A
-  matrix times or divided by a scalar still raises (the six above left
+  through an element, a column or a field it is the value written. Both
+  are closed since by the entry below ("The Coded Shader's assignments").
+  A matrix times or divided by a scalar still raises (the six above left
   it), and so does `m == m`. A `uniform mat3` on the node is a float
   socket (`KIND_TO_SOCKET`), so the uniform arrives as a float and every
   use of it fails -- unbound it is a zero matrix and works. A number
   written past the size in a READ (`a[5]` of a `float a[3]`) is clamped
   in silence where a driver refuses the text. `uint` division by zero
   answers 0 with a NumPy cast warning, `int` division by zero the
-  dividend times 1e30. A float vector built from ints alone is held as an
-  int array and arithmetic on it runs in float64 -- why the quotient
-  keeps its dtype. Pinned in `tests/test_shaders.py` (four tests, 66
-  checks: each reported shader at 1, 2, 3, 4 and 7 lanes; a matrix made
-  18 ways by used 12 ways; the one shape of a declared and a constructed
-  matrix; per-lane writes into an array, a vector and a matrix under a
-  branch; 120 seeded programs of indexed reads and writes held lane by
-  lane against a plain Python run of the same program; the array field
-  built and typed; every pair of -12 .. 12 divided; the ends of the
-  32-bit range; the exact quotient that moves nothing).
+  dividend times 1e30. A float vector built from ints alone was held as
+  an int array and arithmetic on it ran in float64 -- why the quotient
+  keeps its dtype; it is float32 since, the entry below. Pinned in
+  `tests/test_shaders.py` (four tests, 66 checks: each reported shader
+  at 1, 2, 3, 4 and 7 lanes; a matrix made 18 ways by used 12 ways; the
+  one shape of a declared and a constructed matrix; per-lane writes into
+  an array, a vector and a matrix under a branch; 120 seeded programs of
+  indexed reads and writes held lane by lane against a plain Python run
+  of the same program; the array field built and typed; every pair of
+  -12 .. 12 divided; the ends of the 32-bit range; the exact quotient
+  that moves nothing).
+- **The Coded Shader's matrix with a scalar, and two matrices compared.**
+  Valid GLSL on a matrix went through `shaders/compiler.try_compile` with
+  error `None` and raised in `prog.run` -- or, at the one lane count that
+  equals the matrix's rows, answered along the wrong axis without a word.
+  It is what the two Coded Shader entries above listed under *Seen and
+  left*. Each was reproduced headless first (`try_compile(src)`, then
+  `prog.run({}, {}, 4)`) on `claude-cloud` at `f959f6d` (this stands on
+  the one-array matrix of the entry above), every body inside `out vec4
+  Color; void main() { mat3 m = mat3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0,
+  0.0, 3.0); ... }`. *The reported five.* `mat3 k = m * 2.0;` raised
+  `ValueError: einstein sum subscripts string contains too many
+  subscripts for operand 1`, `mat3 k = 2.0 * m;` the same for operand 0
+  and `m *= 2.0;` the same; `mat3 k = m / 2.0;` raised `ValueError:
+  operands could not be broadcast together with shapes (4,3,3) (4,)`;
+  `Color = vec4(m == m ? 1.0 : 0.0);` raised the same from the ternary's
+  select, on `(12,) (4,) (4,)`. *Three roads, one misfit.* A matrix is
+  one (lanes, columns, rows) array and a scalar is (lanes,). (1)
+  `Interpreter.binary` sent every `*` with a matrix on one side to the
+  linear products (`rt.mat_mul_vec` / `rt.vec_mul_mat`), so a scalar was
+  handed to `einsum` as if it were a vector -- and the product was typed
+  a vector. (2) `/`, `+` and `-` went through `gtypes.promote`, which
+  answers the matrix, then `coerce`, which leaves a value bound for a
+  matrix as it is, then plain NumPy: (lanes,) against (lanes, columns,
+  rows) lines up with the LAST axis, the rows. At most lane counts that
+  is the error above. At the lane count that equals the row count --
+  three lanes of a `mat3`, two of a `mat2`, four of a `mat4` -- it RAN,
+  lane r's scalar applied to row r of every lane. With one number on
+  every lane (a literal) that is the right answer by accident; with a
+  scalar that differs by lane it is not: `mat3 k = m / x;` of a varying
+  `x` that is 1, 2, 3 on three lanes answered `k * vec3(1.0)` = (1, 1, 1)
+  on every lane, where lane 0 is (1, 2, 3), lane 1 (0.5, 1, 1.5) and lane
+  2 (1/3, 2/3, 1). At ONE lane it ran and was right, which is how a test
+  of one lane would have passed. (3) A comparison took component [0] of
+  each side (`rt.sw(x, [0])`), which of a matrix is its first COLUMN: a
+  bool per lane and row, flattened. In a ternary, or stored in a `bool`,
+  that was the error above. In an `if`, which cuts its condition to the
+  lane count (`as_lane_mask`), it ran at every lane count: `mat3 k = m;
+  k[2][2] = 9.0; if (m == k) { ... }` was TAKEN, and `if (m != k)` was
+  not -- two matrices were equal unless they differed in their first
+  column, and there the rows read were another lane's. *Found by the same
+  root, reproduced the same way*: the scalar on the left of `-` and `/`
+  (`1.0 - m`, `6.0 / m`); `m += 1.0`, `m -= 1.0`, `m /= 2.0`; `m++`,
+  `++m`, `m--` and `--m`, which added the one as (lanes,) (`operands
+  could not be broadcast together` at four lanes); a scalar of another
+  base (`m * 2` raised as `m * 2.0` did, and `m / 2`, at the lane counts
+  where it ran, carried the whole matrix into float64 -- a precision no
+  GPU has); and one at COMPILE time: `Color = vec4((m * 2.0)[1].xyz,
+  1.0);`, a text every driver compiles, was refused -- `swizzle 'xyz' out
+  of range for float` -- because the name check typed the product a
+  vector by the interpreter's rule, so a column of it was a float. *The
+  fix is one rule, asked in both places.* `gtypes.matrix_and_scalar`
+  answers the matrix of a pair that is one matrix and one scalar -- a
+  float, an int, a uint or a bool; not a vector, a struct, a sampler or
+  an array of anything -- and under `*`, `/`, `+` and `-`, whichever side
+  the scalar is on, that pair is the operator on every component and has
+  the matrix's type, as the language has it. `Interpreter.binary` shapes
+  the scalar against the LANE axis (`rt.mat_scalar`: (lanes,) to (lanes,
+  1, 1), float32 as a matrix's components are) and then runs the same
+  four lines of arithmetic it ran, the zero-divisor guard with them (the
+  rule is asked only where one side's type has rows: a shader with no
+  matrix in it times the same); the compound forms are those operators
+  (`Interpreter.assign`), and `++` / `--` take the same shape
+  (`Interpreter.stepped`, the two copies of that line made one). `==` and
+  `!=` of two matrices of one shape are `rt.mat_equal` and its negation:
+  one bool a lane, true where EVERY component is equal.
+  `NameCheck.binary` types a matrix times a scalar as the matrix it is,
+  where it typed a vector and marked it loose so that nothing computed
+  from it was judged; `/`, `+` and `-` were typed the matrix already.
+  *Held to the value as well as the type.* A type here can be looser than
+  its value: `pow(2.0, v)` is typed float, by its first argument, and
+  holds a vector, and `m * pow(2.0, v)` has always run -- as matrix *
+  vector, (2, 8, 24) for the `m` above and `v` = (1, 2, 3). So the rule
+  is taken where the matrix is the one array and the scalar is one number
+  a lane; anything else goes down the road it went, and that shader
+  answers what it did. The name check reads the same from the width it
+  already keeps: the product of a matrix and a float that may hold a
+  vector is marked loose, a matrix, and not judged. (That width is an
+  upper bound -- a builtin's result is as wide as its widest argument --
+  so `m * dot(a, b)` is one of these: it runs, as the matrix, and nothing
+  computed from it is judged.) For the same reason a float handed in for
+  a `uniform mat3` (below) is not taken for a matrix: it raises as it
+  did, where shaped as one it would answer a (lanes, 1, lanes) array
+  without a word. *What the compile says, counted.* 5724 sources -- 19
+  kinds of scalar (a literal of each base, a variable, a component, a
+  builtin's result, a float that holds a vector, the result of an
+  overloaded function, a struct, an array) by the four operators by both
+  sides, by 18 things done with the product (a swizzle, a column, a
+  component, a second operator), in a live line and in a branch no lane
+  takes, and seven other products -- were compiled by the unchanged
+  front-end and by the changed one and run at 1, 3 and 4 lanes. 88 are
+  newly refused, by intent: `.x` and `.xyz` taken straight from the
+  product of a matrix and a known scalar (`(m * 2.0).xyz` is `line N:
+  'xyz' of mat3: a matrix is indexed first`). Half stand in a live line,
+  where the product raised at every lane count; half in a branch no lane
+  takes, where the text compiled and ran, as an undeclared name there
+  once did. A width computed from the product is judged with them (`(m *
+  2.0) * vec3(1.0) + r` of a `vec2 r` is `cannot combine vec3 with
+  vec2`). 92 that were refused now compile, 46 of them in a live line: 30
+  run -- a swizzle of a column of the product, `(m * 2.0)[1].xyz`, for 15
+  kinds of scalar on either side -- and 16 raise when a lane reaches
+  them, none of them any driver's GLSL: `.w` of a product whose scalar a
+  builtin computed from vectors (it was `out of range for vec3`; the
+  product may be the matrix and is left to the run) and `[1].xyz` of a
+  matrix times a float that holds a vector. 112 are refused in both in
+  other words (`(m * 2.0)[1].w` was out of range for float and is out of
+  range for vec3), 812 in the same words, and of the 4620 that compile in
+  both no run that succeeded raises now. *What changes value* is, by
+  intent: `/`, `+`, `-`, their compound forms and `++` / `--` of a matrix
+  with a scalar that DIFFERS BY LANE at the lane count equal to the row
+  count (the wrong axis, above); `==` / `!=` of two matrices wherever it
+  ran (an `if` at any lane count; a ternary or a `bool` at one lane,
+  where the answer had a lane for every row); and a matrix combined with
+  an int, a uint or a bool at one lane or at the row count, which is
+  float32 where it was float64 (the same number to within an ulp of
+  float32). Everything else that ran, runs to the same bits. *Nothing
+  that compiled and ran correctly is refused, and nothing else moved.*
+  Held four ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head and on the changed tree, the checks compared line by
+  line: 13737 checks pass and 32 FAIL lines are printed before (each the
+  `halcyon-1.89.0.zip` no fresh container has beside the package), 13763
+  pass and the same 32 lines are printed after, character for character
+  and in the same order; no check is lost and the 26 more are the new
+  ones (33 other lines print a timing, a thread id or a temporary path
+  and differ in that alone). The engine's own GLSL holds no matrix type
+  (`mat2` / `mat3` / `mat4` occur in no shader text under `gpu/`, `core/`
+  or `nodes/`), and no shipped preset or template does, so only a Coded
+  Shader source can reach a changed line -- and a second run of the
+  suite, with a recorder on the two helpers every changed road goes
+  through (`rt.mat_scalar`, `rt.mat_equal`; hooked from outside, the tree
+  untouched), reaches them 4097 times, every one from
+  `tests/test_shaders.py`: no engine pass and no scene the suite renders
+  arrives there. 6000 seeded random shaders of what the change must not
+  touch -- every matrix form that ran (`m * v`, `v * m`, `m * m`, `m +
+  m`, `m - m`, `m / m`, `-m`, `transpose`, `matrixCompMult`, columns and
+  components read and written, a ternary of two matrices) mixed with
+  forms outside the language, which are to do whatever they did (`m + v`,
+  `m < k`, `m % s`, `m == s`, `mix(m, k, s)`, `m * pow(2.0, v)`, `v ==
+  v`) -- were each run at 1, 2, 3, 4 and 7 lanes by the unchanged
+  front-end and by the changed one: of the 30000 runs 23377 return the
+  same arrays (values, shapes, dtypes) and the same discard mask and 6623
+  raise the same error in the same words; none differs. 6000 more of
+  valid GLSL with the fixed forms mixed in (`*`, `/`, `+`, `-` with a
+  float on either side, the compound forms, `++` and `--`, `==` and `!=`,
+  in `mat2`, `mat3` and `mat4`) were held against a reference that
+  evaluates ONE LANE AT A TIME, a component at a time, and so cannot line
+  a scalar up with the wrong axis. The changed front-end runs all 30000
+  and 29937 are the reference bit for bit; the other 63 are 15 `mat4`
+  programs within 7e-5 of it, where the unchanged linear product sums a
+  row of four in pairs or in order by the operand's memory layout
+  (`einsum`) -- each of the 15, run one lane at a time by the changed
+  front-end itself, is its own seven-lane run bit for bit. Of the same
+  30000 the unchanged front-end raised in 28789, answered the same bits
+  in 620 and another answer in 591: 297 a comparison's flattened bools at
+  one lane (another shape), 294 another value at the lane count equal to
+  the row count. 6000 more with an int, a uint or a bool for the scalar:
+  29934 the reference bit for bit and 66 (16 `mat4` programs) the same
+  sum order; the unchanged front-end raised in 28779, answered the same
+  bits in 347 and another answer in 874 -- 279 a comparison misread at
+  one lane, 246 another value at the row count, and 349 the same
+  computation carried through float64 by the int, uint or bool (343
+  within an ulp of the reference's float32; the other 6 to a part in a
+  million, or finite where float32 overflows). In none of the 90000 runs
+  does a run that succeeded before raise now, and no source is newly
+  refused. And 35 of 36 mutations of the fix each fail the tests; the one
+  that does not (`==` taking two matrices of different shapes) changes
+  only which NumPy error a `mat2 == mat3` raises. *Seen and left* (each
+  reproduced; none is this entry's): HLSL's `mul(m, s)` of a matrix and a
+  scalar is the same misfit by another road -- `rt.mul` falls through to
+  `a * b`, so it raises at four lanes, runs at one and at three, and
+  `_mul_rule` types it a vector; the operator (`m * 2.0`, in either
+  dialect) is what is fixed, because the builtin's type rule reads types
+  alone and cannot tell `mul(m, 2.0)` from `mul(m, pow(2.0, v))`, which
+  runs -- closed since, in the next entry: the call is the operator. What
+  the language does not have for a matrix still does what it did: `m +
+  v`, `m % 2.0`, `m == 2.0` and `mix(m, k, 0.5)` raise at four
+  lanes and answer something at one and at three, `m < k` in an `if` runs
+  at every count on the first column's rows, and two matrices of
+  different shapes raise from NumPy. `m * true` runs, as `m * 1.0`: a
+  bool is a number in this front-end's arithmetic, as it is against a
+  vector. Two VECTORS compare by their first component alone --
+  `vec3(1.0, 2.0, 3.0) == vec3(1.0, 5.0, 6.0)` is true and `!=` false --
+  by the same `rt.sw(x, [0])` a matrix no longer reaches; a driver
+  compares all three. The recorder above counted that line as well: no
+  run in the whole suite compares two vectors with `==` or `!=` (0
+  sites), so nothing the suite holds would move. It is left because the
+  two dialects part on the answer (GLSL: one bool, every component; HLSL:
+  a bool a component), which is a decision and not a repair. The type
+  table has square matrices alone (`mat2x3 m;` is `expected ';', found
+  'm'`), and a product of two matrices is typed as its left operand,
+  which is the language's type while both are square (`outerProduct` and
+  `transpose` are the only ways to another shape). A `uniform mat3` on
+  the node is still a float socket (`KIND_TO_SOCKET['MATRIX']` in
+  `nodes/shader_nodes.py`): the uniform arrives as one float a lane and
+  every use of it raises, `M * 2.0` included -- unbound it is a zero
+  matrix and works. What one float should mean for a matrix uniform
+  (nothing, and no socket; the scale of an identity, `mat3(f)`; or nine
+  sockets) is a product decision, and it is left as one. Pinned in
+  `tests/test_shaders.py` (two tests, 25 checks, and one more in the
+  widths test, whose "not judged" case for this product is now a shader
+  with a value: each reported shader at 1, 3, 4 and 7 lanes; 25 forms on
+  a matrix made 18 ways at those four counts, 1800 shaders; `mat2`,
+  `mat3` and `mat4` with a scalar and a matrix that both differ by lane,
+  bit for bit at 1, 2, 3, 4 and 7 lanes -- each matrix at the count where
+  its row axis fitted; a float, an int, a uint and a bool on either side
+  of the four operators; a copy that differs in one component on
+  alternate lanes, each of the nine in turn; a matrix of one lane against
+  a scalar of five; the two compile errors, the swizzle that was refused,
+  and the three things left as they were). Run against the unchanged
+  front-end, every one of those checks fails or raises but the three that
+  hold what was left.
+- **The Coded Shader's `mul()` with a scalar.** HLSL's `mul` of a matrix
+  and a scalar -- and, through the same line, of a vector and a scalar --
+  went through `shaders/compiler.try_compile` with error `None` and
+  raised in `prog.run`, or at the one lane count that fitted answered
+  along the wrong axis without a word. It is the first thing the entry
+  above lists under *Seen and left*: that entry fixed the operator (`m *
+  2.0`, in either dialect) and left the call. Reproduced headless first
+  (`try_compile(src, 'HLSL')`, then `prog.run({}, {}, n)`) on
+  `claude-cloud` at `f959f6d` with the entry above merged onto it
+  (`2a2d993`: this stands on its `rt.mat_scalar` and its
+  `gtypes.matrix_and_scalar`, which `claude-cloud` did not hold yet).
+  *The reported shader.* `float4 main() : SV_Target { float3x3 m =
+  float3x3(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0); float3x3 k =
+  mul(m, 2.0); return float4(mul(k, float3(1.0, 1.0, 1.0)), 1.0); }`
+  raised `ValueError: operands could not be broadcast together with
+  shapes (4,3,3) (4,)` at four lanes, and at seven; at one lane and at
+  three it answered (2, 4, 6, 1). With a scalar that differs by lane --
+  `mul(m, vPosition.x)`, 1, 2, 3 on three lanes -- each of the three
+  answered (1, 4, 9), where lane 0 is (1, 2, 3), lane 1 (2, 4, 6) and
+  lane 2 (3, 6, 9): lane r's scalar on row r of every lane. *The root, in
+  two places.* `rt.mul` (`shaders/builtins.py`) chooses among the three
+  linear products by its operands' shapes and multiplies what is left as
+  it stands: (lanes, columns, rows) by a bare (lanes,), NumPy's last axis
+  against the lanes. And `_mul_rule` types a matrix with anything but a
+  matrix as a vector, so the product was a `vec3` to everything after it:
+  `mul(m, 2.0)[1].xyz` was refused at compile time (`swizzle 'xyz' out of
+  range for float`: a column of it was a float), and at the one lane
+  where the run got through, `mul(m, 2.0)[1][1]` answered 0 for the 4
+  asked for (component 0 of the column, the one component a float has)
+  and `mul(m, 2.0) * v` multiplied a matrix by a vector component by
+  component. *Found by the same root, reproduced the same way*: `mul(2.0,
+  m)`; a scalar of another base (`mul(m, 2)` and `mul(2u, m)` raised the
+  same and, where they ran, carried the matrix into float64); and a
+  VECTOR with a scalar, which is that same last line of `rt.mul` --
+  `float3 r = mul(v, 2.0);` raised `operands could not be broadcast
+  together with shapes (4,3) (4,)` at four lanes, ran at one and at
+  three, and at three lanes of a `float3` put lane r's scalar on
+  component r of every lane ((1, 4, 9) on each of the three for `mul(v,
+  vPosition.x)` of `v` = (1, 2, 3)); `mul(2.0, v)` the same. And one by
+  that line at EVERY lane count: a vector read out of a uniform array
+  (`uniform float3 U[2];`) arrives bare, (components,) with no lane axis,
+  whichever way the caller hands the array over. The operator has always
+  taken it (`U[1] * x`); `mul(U[1], x)` multiplied its components by the
+  lanes -- (6, 1, 0, 0) at ONE lane for the (4, 5, 6, 1) asked for. *Why
+  a rule of types could not fix it* -- what the entry above left it for.
+  A builtin is typed by a rule that reads its arguments' TYPES, asked
+  after the runtime function has been called with the values
+  (`Interpreter.call`), and the name check asks the same rule
+  (`NameCheck.call`). A type here can be looser than its value: `pow(2.0,
+  v)` is typed float, by its first argument, and holds a vector, so
+  `mul(m, pow(2.0, v))` is typed a matrix and a float and has always run
+  -- as matrix * vector, (2, 8, 24) for the `m` above and `v` = (1, 2,
+  3). A rule that answered the matrix for a matrix and a float would type
+  that vector a matrix, and `mul(m, pow(2.0, v)) * 0.5`, which runs,
+  would raise from the linear product; a runtime that scaled whatever is
+  one number a lane, by shape alone, would take the float a `uniform
+  float3x3` is handed (below) for a scalar against a real matrix, where a
+  use of it raises. *The fix: the call is the operator.* `mul(m, s)` is
+  `m * s` and `mul(v, s)` is `v * s` in the language, and the operator is
+  what the entry above put right; so the call has no road of its own for
+  that pair any more. `builtins.AS_OPERATOR` names the builtin and its
+  operator (`{'mul': '*'}`), and the two places that read a call each ask
+  what the operator's own code asks, of what they hold.
+  `Interpreter.call` evaluates the arguments once, as it did, and asks
+  whether they are a matrix or a vector with a scalar by VALUE as well as
+  by type: for a matrix `Interpreter.scaled`, the question `binary` asked
+  inline and now shares with the call (the matrix the one (lanes,
+  columns, rows) array, the scalar one number a lane); for a vector
+  `gtypes.vector_and_scalar` and the scalar one number a lane (the vector
+  by its type alone, which is what takes the bare one in). Where they
+  are, the two values go to `Interpreter.binary` itself as operands
+  already in hand (`held` nodes: nothing is evaluated twice, and `mul(m,
+  s++)` moves `s` once), so the product is made by the lines the
+  operator's is -- `rt.mat_scalar` against the lane axis, float32, typed
+  the matrix; for a vector, `promote` and the conversion that widens the
+  scalar. Where they are not, the call goes to `rt.mul` and `_mul_rule`
+  as every call did: neither changed by a line. `NameCheck.call` asks
+  `gtypes.matrix_and_scalar` of the types and hands the pair to
+  `NameCheck.binary`: the matrix, marked loose and not judged where the
+  width says the scalar may hold a vector, exactly as `m * pow(2.0, v)`
+  is. (A vector with a scalar needed nothing there: the rule already
+  answered the type the operator's lines do.) *What changes*, by intent.
+  At compile time: a swizzle of a column of the product compiles (`mul(m,
+  2.0)[1].xyz`) where it was refused, and `.x` or `.xyz` taken straight
+  from the product of a matrix and a known scalar is refused (`mul(m,
+  2.0).xyz` is `line N: 'xyz' of mat3: a matrix is indexed first`) where
+  it compiled -- and raised when a lane reached it, or in a branch no
+  lane takes ran, as an undeclared name there once did. In value,
+  wherever `mul` with a scalar ran: at the lane count equal to the
+  matrix's rows or the vector's width with a scalar that DIFFERS BY LANE
+  (the wrong axis, above); with an int or a uint for the scalar, float32
+  where it was float64 (the same number to within an ulp of float32);
+  what was computed from the matrix's product as the vector it was typed
+  (`mul(m, s)[1][1]`, `mul(m, s) * v`, `v * mul(m, s)`); and a vector out
+  of a uniform array, at every count. With one float on every lane, at
+  one lane or at the count that fitted, `float3x3 k = mul(m, 2.0);` and
+  `float3 r = mul(v, 2.0);` answer the bits they did. *Nothing that
+  compiled and ran correctly is refused, and nothing else moved.* Held
+  four ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head (`a5f8601`, the merge above) and on the changed tree,
+  the checks compared line by line: 13763 checks pass and 32 FAIL lines
+  are printed before (each the `halcyon-1.89.0.zip` no fresh container
+  has beside the package), 13793 pass and the same 32 lines are printed
+  after, character for character and in the same order; no check is lost
+  and the 30 more are the new ones (the other lines that differ print a
+  timing, a thread id, a temporary path or a set in its own order after
+  the check's name, and differ in that alone). `mul(` occurs in no shader
+  text outside `tests/test_shaders.py` -- none under `gpu/`, `core/` or
+  `nodes/`, in no preset and no template, and the deferred pass refuses
+  the name (`CODE_HLSL_NAMES`) -- so only a Coded Shader's source reaches
+  the call. Every other shader reaches two changed lines: `binary`'s
+  question, moved into a method word for word and still asked only where
+  a type has rows, and one lookup of a builtin's name in a table of one,
+  which finds nothing. 12000 seeded programs around `mul()` -- 32
+  pairings of a matrix, a vector, an int vector, a float, an int, a uint,
+  a bool, a float that holds a vector, a vector out of a uniform array,
+  an array and a struct, nested, in `mat2`, `mat3` and `mat4`, half in
+  each dialect, the product used 43 ways (assigned, indexed, swizzled,
+  multiplied on, compared, passed to a function, handed to another
+  `mul`), in a live line and in a branch no lane takes -- were compiled
+  by the unchanged front-end and by the changed one and run at 1, 2, 3, 4
+  and 7 lanes. 6000 are ONE statement, so that no error stands behind
+  another statement's. 1820 of those hold no `mul` of a matrix or a
+  vector with a value typed one number, and are the same in every
+  respect: 13 refused in both in the same words, and of the other 1807
+  the 9035 runs return the same arrays (values, shapes, dtypes) and
+  discard mask (6292) or raise the same error in the same words (2743).
+  Of the 4180 that hold one, 4094 compile in both, 65 that were refused
+  compile (each the column's swizzle: 285 of their 325 runs run, and the
+  40 that raise index a product whose scalar holds a vector), 17 are
+  newly refused (each `.x` or `.xy` straight from a matrix's product) and
+  4 are refused in both in the same words. Of the 20470 runs of the 4094:
+  9023 return the same arrays, 1205 raise the same error in the same
+  words, 6843 raised and run, 963 raise in both in other words (a
+  statement that is not the language's -- a matrix stored in a vector, an
+  array or a struct for an operand -- or one of the pairs left below: the
+  error has moved from the `mul` to what follows it) and 2436 answer
+  otherwise: 1485 another value at the lane count equal to the rows or
+  the width, 3 another value at one lane (two a vector out of a uniform
+  array, one a determinant of what was float64), 330 another shape (the
+  product that was typed a vector) and 618 the same numbers to an ulp of
+  float32 (612 of them float32 where they were float64). In none of the
+  30000 does a run that succeeded before raise now. The other 6000, of
+  one to three statements with some under a branch some lanes take, the
+  same way: the 676 without such a `mul` the same in every respect (3340
+  runs); of the 5324 with one, 5125 compile in both, 128 that were
+  refused compile, 32 are newly refused and 39 are refused in both (two
+  of them in the new refusal's words); of the 25625 runs 11464 are the
+  same, 7225 raised and run, 3261 raise in both in other words, 3675
+  answer otherwise (2036 at the lane count that fitted, 4 at one lane,
+  636 another shape, 999 to an ulp) and none that succeeded raises. And
+  against the operator itself: each of the 12000 was also written with
+  every `mul()` of a matrix or a vector and a value typed one number
+  spelled `(a * b)`, and that text run by the UNCHANGED front-end. What
+  the changed front-end answers for the `mul` spelling is what the
+  unchanged one answers for the operator spelling -- the same compile
+  error in the same words, the same warnings, and at every lane count the
+  same arrays and discard mask or the same error -- in 11925 of the
+  12000. The other 75 each hold a pair that is no scalar against a matrix
+  or a vector by VALUE, which the call leaves to `rt.mul` as it did while
+  the operator goes its own way: 63 an array or a struct among the
+  operands, 5 a float that holds a vector against an int vector (float64
+  as it was, where the operator converts) and 7 a vector out of a uniform
+  array against a MATRIX (below). The operator spelling itself answers
+  the same in both front-ends, in all 9504 programs that have one. And 23
+  of 26 mutations of the fix each fail the tests (the table emptied or
+  naming another operator; the run not asking, asking of the types alone,
+  or evaluating the arguments again; either half of `scaled` dropped; the
+  matrix pair or the vector pair alone; the vector asked for a lane axis;
+  the name check not asking, typing every `mul` by the operator, or
+  answering the matrix never loose, always loose or unknown; `rt.mul`
+  scaling by shape; `_mul_rule` answering the matrix). The three that do
+  not change nothing a test should hold: the vector's scalar not asked to
+  be one number a lane moves only a float that holds a vector against an
+  int vector (float32 for float64), and `vector_and_scalar` taking any
+  type for the scalar, or an array of vectors for the vector, only the
+  words of an error. *Seen and left* (each reproduced; none is this
+  entry's). Two VECTORS: `mul(v, v)` is the product component by
+  component, (1, 4, 9) for `v` = (1, 2, 3), typed a vector; HLSL's is the
+  dot product, 14, a float -- the two dialects part on the answer, as
+  they do on `v == v` in the entry above, and it is left as a decision. A
+  matrix is filled by COLUMNS in both dialects: `float3x3 m =
+  float3x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);` gives `mul(m,
+  float3(1.0, 0.0, 0.0))` = (1, 2, 3) and `mul(float3(1.0, 0.0, 0.0), m)`
+  = (1, 4, 7), where HLSL, which fills by rows, answers them the other
+  way round (`m[1]` is (4, 5, 6) in both): the HLSL dialect is this
+  front-end's GLSL under other names, and what its matrices should mean
+  is a decision too. A vector out of a uniform array against a MATRIX
+  raises at every lane count, as it did -- `mul(m, U[1])`, `mul(U[1],
+  m)`, and the operator's `m * U[1]` and `U[1] * m`: the linear products
+  take (lanes, components), and so does one copied into a local (`float3
+  u = U[1];`). A MATRIX out of a uniform array (`uniform float3x3 A[2];`)
+  arrives bare the same way, (columns, rows): `A[1] * 2.0` raises, and
+  `mul(A[1], 2.0)` runs along the wrong axes at one lane and at three
+  (three rows where one lane was asked for) and raises at four -- it is
+  not the one array `scaled` asks for, so both do what they did. (Such a
+  bare value reaches a shader from a caller that hands `prog.run` a real
+  array, as the tests do. On the node a uniform array is given ONE socket
+  of its element's kind -- `compiler.socket_kind` reads the element's
+  width and not the array's size: read in the code, not probed.) Two
+  scalars keep `rt.mul`'s last line: `mul(x, 3)` of a float and an int is
+  float64 where `x * 3` is float32, and `mul(pow(2.0, v), int3(1, 2, 3))`
+  likewise. `pow(2.0, v) * x` -- a float that holds a vector with a real
+  scalar, by the operator -- raises at four lanes and at three puts lane
+  r's scalar on component r, (2, 8, 24) on every lane for `v` = (1, 2,
+  3), and `mul(pow(2.0, v), x)` does with it: the looseness of `pow`'s
+  type itself, typed by its first argument alone, and the same misfit one
+  step earlier than this entry reaches. `out ivec3 Q; ... Q = ivec3(1, 2,
+  3);` is float64: a declared int vector starts as a float32 array of
+  zeros (`Interpreter.zero`) and the select against ints widens it. And a
+  float handed in for a `uniform float3x3` (the node's socket, the entry
+  above) is not taken for a matrix by the call either: `float3x3 k =
+  mul(M, 2.0);` runs as it did and a use of `k` raises as it did. Pinned
+  in `tests/test_shaders.py` (two tests, 30 checks: the reported shader,
+  `mul(2.0, m)` and `mul(v, 2.0)` at 1, 3, 4 and 7 lanes; `mat2`, `mat3`
+  and `mat4` with a scalar, a matrix and a vector that all differ by
+  lane, in each dialect, `mul(m, s)`, `mul(s, m)`, `mul(v, s)` and
+  `mul(s, v)`, nested and under a branch, bit for bit at 1, 2, 3, 4 and 7
+  lanes against one lane at a time and against the operator's own answer
+  in the same run; a float, an int, a uint and a bool on either side; an
+  `ivec3` by an int; the call in a function, on a struct field, in a
+  loop, with `s++` for the scalar; a scalar a builtin computes from
+  vectors; the swizzle that was refused and the one that is; one lane of
+  matrix against five of scalar; a vector out of a uniform array handed
+  over three ways. And what was left: `mul(m, pow(2.0, v))` and that
+  product halved, `mul(pow(2.0, v), m)`, the three linear products of a
+  matrix symmetric nowhere, two vectors and two scalars, a matrix with an
+  array typed as it was, a shader's own `mul`, and the float handed in
+  for a matrix uniform). Run against the unchanged front-end, the 22
+  checks of the first test fail and the 8 of the second, which hold what
+  was left, pass.
+- **The Coded Shader's assignments: a compound assignment evaluates its
+  right side once, and an assignment through a swizzle answers what it
+  wrote.** Two wrong values in how an assignment is evaluated, both
+  listed under *Seen and left* by the entry above. Neither raised on the
+  shader it was reported with, and `shaders/compiler.try_compile` passed
+  both with error `None`. Each was reproduced headless first
+  (`try_compile(src)`, then `prog.run({}, {}, 4)`) on `claude-cloud` at
+  `f959f6d`, the merge that brought the entry above in (its
+  `Interpreter.hold` is what this stands on). (1) *A compound assignment
+  evaluated its right side twice.* `int i = 0; float x = 0.0; x +=
+  float(i++); Color = vec4(x, float(i), 0.0, 0.0);` gave (1, 2, 0, 0)
+  where the language gives (0, 1, 0, 0). `Interpreter.assign` evaluated
+  the right side, and for every operator but `=` then evaluated the
+  target (the value unused) and ran `self.binary(('bin', op[:-1], target,
+  value), ...)`, which evaluates both sides itself. Whatever the right
+  side wrote, it wrote twice. *What the read found with it*, each
+  reproduced before anything changed: `x -= float(--i)` from 10 and 3
+  gave 9 and left `i` at 1 (8 and 2); an assignment on the right, `x +=
+  (y += 1.0)`, gave 2 and 2 (1 and 1); a call that writes a global, `x +=
+  bump()` twice over `float bump() { g += 1.0; return g; }`, gave 6 and
+  left `g` at 4 (3 and 2); the seed of a random number, `acc += next(s)`
+  three times round a loop over `float next(inout int s) { s = s * 5 + 1;
+  return float(s); }`, gave 20343 and left the seed at 19531 (193 and
+  156); `for (int i = 0; i < 9; i += k++)` ran three passes (four); and
+  the same slip in all ten compound operators the parser knows, into
+  every kind of target -- a variable, a swizzle, a component, an element,
+  a column, a field. A call whose one write is an `out` argument wrote
+  the same value twice and showed nothing. *It was a cost as well*: every
+  `acc += f()` in a loop called `f` twice, and a function called there
+  whose own body sums in a loop doubled again inside. Measured at 200000
+  lanes on the container's Xeon, the two front-ends turn about, best of
+  nine: `acc += fbm(q + float(i))` over eight passes, `fbm` five octaves
+  of `s += a * hash(q)`, 871 ms before and 282 after; forty statements of
+  `col *= 0.5; col += tint;`, whose right sides call nothing, 86 and 85.
+  *The fix.* `Interpreter.binary` is the evaluation of its two sides and
+  `Interpreter.combine`, the whole arithmetic of an operator on two
+  values already evaluated; `assign` holds the target's indices,
+  evaluates the right side ONCE, reads the target and hands the two to
+  `combine`. *The order is the one the values that were used came out
+  of*, so a right side that writes nothing gives the same bits (held
+  below). The target's indices first (`Interpreter.hold`): `a[i++] +=
+  float(i)` adds the `i` the index left behind, as it did -- the value it
+  was given came from the second evaluation, after the index -- and `a[i]
+  += float(i++)` writes the element `i` named before the `++` (it wrote
+  the next one, and added the next `i`). That is the language's rule:
+  "Expressions on the left of an assignment are evaluated before
+  expressions on the right of the assignment" (the GLSL specification, on
+  assignments). Then the right side, then the target is read, after
+  whatever the right side wrote to it: `x += (x = 5.0)` is 10 as it was,
+  `x += x++` from 1 is 3 (it was 4) and `g += bump()` is 2 (3). The
+  specification says `lvalue op= expression` is `lvalue = lvalue op
+  expression` and no more; the order is the one glslang emits
+  (`GlslangToSpv.cpp`: the l-value, the right side, the load of the left,
+  the operation, the store), read from its source and not run. (2) *The
+  value of an assignment through a swizzle or a vector component was the
+  vector as it was.* `vec3 a = vec3(0.0); vec3 b = vec3(0.25); a.x = b.x
+  = 1.0; Color = vec4(a.x, b.x, 0.0, 0.0);` gave (0.25, 1, 0, 0) for (1,
+  1, 0, 0). In `Interpreter.store` the swizzle branch and the
+  vector-component tail of the index branch both ended `return base, bt`:
+  the whole vector read BEFORE the write, typed as the vector, where a
+  variable, a field, an element and a column answer what was written.
+  *What the read found with it*: `a.xy = b.yz = vec2(0.5, 0.75)` left
+  `a.xy` at the old `b.xy`; `a[1] = b[2] = 1.0`, by a number or by a
+  variable index, the same; `float f = (a.x = 0.5)` read 0.25; `(a.x +=
+  1.0)` answered the `a.x` from before the sum; `if ((a.x = 0.75) > 0.5)`
+  was not taken; `sq(a.x = 0.5)` squared 0.25; `m[1].x = m[0].y = 2.0`
+  and `m[1][0] = m[0][1] = 2.0` wrote the inner one alone (the outer got
+  the column as it was); `s.f = a.x = arr[1].y = 0.5` left `s.f` and
+  `a.x` at 0. *And a text every driver compiles raised.* The value was
+  typed as the whole vector, so `vec2 c = p + (a.xy = vec2(0.5));` was
+  `ShaderError: cannot combine vec2 with vec3` when a lane reached it,
+  and `m * (a.zy = v)` and `dot(p, a.xy = v)` were NumPy's `ValueError`
+  on the two shapes. Both branches answer what a read of the target finds
+  after the write, as the other four do: the components written, typed as
+  the swizzle (`rt.sw(merged, idx)`, `GType(bt.base, len(idx))`), and the
+  component read back through the same index (`subscript`: a per-lane
+  index answers per lane). It is what was written, not what was handed
+  over -- "an r-value with the type and precision of lvalue-expression":
+  `(k.x = 2.5)` of an `int3` in the HLSL dialect is 2, and `(k.x = 7) /
+  2` of an `ivec3` is 3. *The value is read back only when something
+  reads it.* A statement, the step of a `for` and the left of a comma
+  (`Interpreter.effect`), `++` and `--`, an `out` argument written back,
+  and each write on the way to a nested target (`a[i].y = x` writes
+  `a[i]` back) read no value: `store` is told (`used`) and answers
+  nothing there. Read back every time, the fix charged a statement for a
+  read nobody makes: twenty writes through a per-lane component index
+  (`v[k] = s;`, measured as above) went from 255 ms to 280, a tenth,
+  three rounds running. Told, they are 255 and 259 at the best of thirty
+  and 270 and 269 at the median: the work they did. (An element or a
+  column written through an index fetched its answer every time and
+  dropped it; a statement no longer does.) *The name check.*
+  `shaders/names.py` types an assignment to anything but a plain variable
+  as nothing it judges, before and now, and is the file it was, byte for
+  byte: no text is refused that compiled (held below). What its silence
+  leaves to the run: a text that used the old vector AS a vector -- no
+  driver compiles one -- ran, and is told the width when a lane reaches
+  it. `vec3 c = b + (a.xy = v)` is `cannot combine vec3 with vec2` (it
+  added the old `a`), and `(a.x = 1.0).y` is NumPy's `IndexError` (it
+  read the old `a.y`); in a branch no lane takes both still run. The
+  run's type for every assignment is now the type the name check computes
+  for its target, so it could say both where they are written: left,
+  below. *Nothing that compiled and ran correctly is refused or moves.*
+  Held five ways. The suite, `python3 -m halcyon.tests.run_all` on the
+  unchanged head and on the changed tree, the checks compared line by
+  line: 13737 checks pass and 32 FAIL lines are printed before (each the
+  `halcyon-1.89.0.zip` no fresh container has beside the package), 13793
+  pass and the same 32 lines are printed after, character for character
+  and in the same order; no check is lost, the 13737 stand in the order
+  they stood in (35 of their lines print a run's own detail after the
+  check -- a timing, a thread id, a temporary directory, the order a set
+  prints in -- and differ in that alone) and the 56 more are the new
+  ones. Every compile and every run the suite makes, repeated by the
+  unchanged front-end imported beside the changed one on the same
+  uniforms and inputs: 4035 distinct sources through `try_compile` (3523
+  compile in both to the same outputs, uniforms, inputs and warnings, 512
+  are refused in both in the same words, none differs) and 10637 runs of
+  2709 distinct programs. Outside the three new tests every run returns
+  the same arrays -- values, shapes and dtypes -- and the same discard
+  mask (5 raise, the same error in both): 10402 runs of 2482 programs.
+  The other 235 are the new tests' shaders, 211 of which answered
+  otherwise before. The suite's runs execute 102734 compound assignments
+  over 115.7 million live lanes; each evaluated its right side twice
+  before. *The engine's own GLSL*, asked because the simulators run it
+  through this interpreter: does any pass hold a compound assignment
+  whose right side writes? The enumeration of `tests/glsl_strict.py` with
+  a recorder standing where glslang stands (every engine model at every
+  rate, shadows off and on, every console type and option, the cel
+  masters, the shadow kinds, the post stages, the sky and raster
+  fragments, the coded shaders by node name, the emission routes: 561
+  distinct texts, 551 fragment and 10 compute) holds 19335 compound
+  assignments in the fragments, parsed by this front-end and walked for
+  what writes -- `++` and `--`, an assignment, and a call of any function
+  that has an `out` parameter, or that writes a global or discards,
+  itself or through what it calls -- and 50 in the compute texts, which
+  this front-end does not parse (their right sides were read as tokens:
+  no `++`, no `--`, no assignment, no call at all). None writes, and none
+  uses the value of an assignment through a field, a swizzle or an index.
+  The same walk over every source the suite hands the compiler and the
+  compiler takes (3523: the simulators' own pass texts, the ray kernels,
+  the ink pass, the sky, the twins, the tests') finds 43912 compound
+  assignments in the 1391 the engine itself asks for, none writing; 4117
+  in the 633 the other test modules ask for, ONE text writing; and in
+  `tests/test_shaders.py` the 152 sources of the three new tests and no
+  other. The one is an engine text off the deferred road: the
+  per-material shader `gpu/material.assemble` builds
+  (`capability.material_shader`, which nothing calls at run time; the
+  suite compiles it in `test_assembled_material_shader_matches_cpu`) sums
+  its lights as `total += hal_one_light(...)`, and `hal_one_light`
+  reaches `hal_evaluate2`, which leaves a coloured diffuse in the global
+  `hal_dif_rgb` for its caller to read. Evaluated twice it wrote the same
+  value twice: the frame is the same bits before and after, and each
+  light was computed twice. (The deferred pass calls it in a declaration,
+  `vec4 ds = hal_evaluate(...)`, and adds to its sums on lines of their
+  own.) 6000 seeded random programs of what ran correctly before (every
+  scalar, vector and matrix type, the ten compound operators, plain and
+  chained assignments through variables, fields, elements and columns,
+  swizzle and component writes as statements, branches and loops: 36385
+  compound assignments, no right side writing) were compiled and run by
+  the unchanged front-end and the changed one: all compile and run in
+  both, to the same bits and dtypes. 6000 more with `i++`, calls that
+  write and assignments on the right, and the value of swizzle and
+  component assignments, mixed in (42814 compound assignments): the 629
+  in which the scan above finds neither are the same bits; of the other
+  5371, 405 are the same bits, 2782 differ and 2184 raised before and run
+  (the vector's width, as above); none is newly refused and none newly
+  raises. Switched off one at a time, the first fix alone moves 1925 of
+  them, each with a writing right side, and the second alone 4383, each
+  using such a value; with both off all 12000 are the old run bit for bit
+  -- the split of `binary`, `effect` and `used` move nothing by
+  themselves. And 42 of 44 mutations of the fix each fail the tests; the
+  two that do not change nothing a shader can observe (the sum handed to
+  `store` under the right side's type, which a conversion passes through;
+  the swizzle's value answered for the lanes outside the branch, which
+  nothing stores) -- no one of the 12000 seeded programs tells either
+  from the fix. What IS newly refused is nothing, at compile time; when
+  run, the two texts above that no driver compiles. What changes value
+  is, by intent: a compound assignment whose right side writes, and an
+  expression that uses the value of an assignment through a swizzle or a
+  vector component -- and what such a text raised on, runs. *Seen and
+  left* (each reproduced; none is one of the two): a PLAIN assignment
+  still evaluates its right side before the index of its target, where
+  the language -- and `op=` here -- takes the left first: `a[i++] =
+  float(i) + 1.0` from 0 writes 1 to `a[0]` (a driver: 2) and `a[i] =
+  float(i++) + 1.0` writes `a[1]` (a driver: `a[0]`); only a target whose
+  index writes, or reads what the right side writes, can tell. `?:`
+  evaluates both of its arms for every lane and selects, and `&&` and
+  `||` evaluate both sides: `true ? i++ : j++` moves both, `false && (i++
+  > 0)` moves `i` (the language evaluates one arm, and the right side
+  only when the left has not settled it). `switch (i++)` evaluates its
+  selector once for every `case` it is compared with -- the parser lowers
+  a switch to an if / else-if chain that repeats the expression -- so
+  from 1 `i` ends at 4 and no case runs; and a `case` with no statement
+  does not fall into the next (`case 0: case 1: x = 2.0;` leaves `x`
+  alone for 0). A swizzle that names a component twice is accepted as a
+  target (`a.xx = vec2(0.5, 0.75)` leaves 0.75), which the language
+  refuses. The name check does not type the value of an assignment
+  through a field, a swizzle or an index, so the two texts above are
+  refused by the run and not where they are written. `m *= 2.0` raises
+  with `m * 2.0`, as the entry above left it. And a component of a `uvec`
+  at 2^31 or above reads back negative (`uvec3 u = uvec3(0xfffffffeu);
+  float(u.x)` is -2 for 4294967294): an unsigned vector is held as int32,
+  where a `uint` is held wide. Pinned in `tests/test_shaders.py` (three
+  tests, 56 checks: each reported shader at 1, 2, 3, 4 and 7 lanes; every
+  compound operator the parser knows and every kind of target with `i++`
+  on the right; the order, by seven texts; a seed advanced under a
+  per-lane trip count and `++` on the right under a branch; the calls
+  counted; float, vector, int and uint chains whose right sides write
+  nothing held to NumPy's float32 operation for operation; chains through
+  swizzles, components, columns, fields and elements; the value's type
+  and width; per-lane chains under a branch; the reads counted, fourteen
+  statements; and 150 seeded programs of plain, chained and compound
+  assignments, 1811 of them, every lane equal to a plain-Python run of
+  the same program). On the unchanged interpreter 49 of the 56 fail; the
+  7 that pass are the ones that hold what must not move.
+- **A float vector the Coded Shader builds from ints is float32 (it was
+  held as an int array, and arithmetic on it ran in float64).** `int q =
+  3; vec2 g = vec2(q, q) * 0.1 * 0.7;` answered 0.21 -- both products
+  taken in float64 and rounded once, where the value was stored -- where
+  two float32 products answer 0.21000001. The entry above lists it under
+  *Seen and left*; reproduced headless (`try_compile(src)`, then
+  `prog.run({}, {}, 4)`) on `claude-cloud` at `f959f6d`, the merge of
+  that entry's branch (measured on the same tree before `claude-cloud`
+  held it: `31aa3f1` with `2dcc4aa` merged in). It is the drift R243
+  removed for `float(u)` and for a vector with a Python literal in it
+  (`Interpreter.constructor`, `builtins._f32_only`), left standing for
+  the vector that has no float part at all. *The root.*
+  `Interpreter.constructor` builds a vector with `rt.vec(t.n, *parts)`
+  and converted the int, uint and bool vectors alone. `rt.vec` joins the
+  parts and `_f32_only` converts a FLOAT join: ints alone stayed the
+  int32 array NumPy made of them (uints an int64 one, bools a bool one),
+  typed `vec2`. `Interpreter.coerce` converted where the source's BASE
+  differs from the destination's, and both said float; so the int32
+  array met a float32 scalar, NumPy answered float64, and the chain ran
+  on at that precision until something stored it. A vector with one
+  float part was float32 already. A declaration hid most of it -- `vec2
+  g = vec2(q, q);` converts, because there the two types are the same
+  OBJECT and `coerce` held its rule for that case alone -- so the ints
+  survived only in a vector USED where it is built, or reached through a
+  swizzle, a ternary or a binary result, whose types are equal and not
+  the same object. *It was not only a last bit.* The same array gave
+  other NUMBERS wherever it was used as the float it was typed: a
+  component written into one was cut to an integer (`vec2 g = vec2(1,
+  2).yx; g.x = 0.5;` read 0, and so in a function's parameter and after
+  a ternary); two of them added or multiplied as int32 and wrapped
+  (`vec2(2000000000, 1) + vec2(2000000000, 1)` gave -294967296,
+  `vec2(100000, 3) * vec2(100000, 3)` 1410065408); an int no float32
+  holds was never rounded (`vec2(16777217, 3).x - 16777216.0` gave 1);
+  two built from bools added as bools (`vec2(true, true) + vec2(true,
+  true)` gave 1) and one negated raised `TypeError` out of NumPy; and a
+  vector written whole to an `out` left the program as a float64 array.
+  *Measured before anything was decided.* Converting changes the last
+  bit of any shader that builds a float vector from ints and computes on
+  it, and the suite compares the GLSL simulators with the CPU bitwise:
+  so, first, does any engine pass do that? The whole suite (`python3 -m
+  halcyon.tests.run_all`) was run with the unchanged front-end imported
+  beside the changed one. Every `Program.run` -- the engine's texts
+  reach it from `gpu/shade`, `gpu/sky`, `gpu/ink`, `gpu/craster`,
+  `gpu/rtrace`, `core/nodeeval` and `tests/fakedevice`, and from the
+  tests that run an engine text by hand; `device.preflight` compiles and
+  runs nothing -- was repeated by the unchanged front-end on the very
+  same uniforms and inputs, the two results compared as bytes (values,
+  shapes, dtypes, the discard mask), and in both every expression's
+  value was checked against its type where it was evaluated: outside the
+  shader tests 9651 runs of 1977 distinct sources, 47.4 million lanes.
+  Those sources were also typed by the front-end's own name check for
+  where such a vector is WRITTEN, a lane reaching it or not. The answer
+  is yes: the engine's GLSL builds one and computes on it in eight
+  statements, three idioms. (a) *A texel address taken from a uv*, four
+  times: `ivec2 gbsz = textureSize(hal_gb_ids, 0); ivec2 gbpx =
+  ivec2(clamp(screen_uv * vec2(gbsz), vec2(0.0), vec2(gbsz) -
+  vec2(1.0)));` in the G-buffer read (`gpu/gbuffer.py`) and the same in
+  `gpu/material.py` over `hal_uvgrad` (twice) and `hal_gb_idslin` --
+  built by a lane in 1447 of the 1977 sources, 9136 times. `vec2(gbsz)`
+  was an int array, and the product, the difference and the clamp ran in
+  float64. Nothing computed from it moves: the result goes straight into
+  an `ivec2`, whose constructor cuts it, and at a texel centre -- the
+  only place these reads are asked, `(x + 0.5) / W` -- the float32
+  product is `x + 0.5` to a few parts in ten million, nowhere near the
+  half texel that would cut it to another `x`. (On a texel EDGE, `uv = k
+  / W`, which the reads never ask for, the float64 product fell a texel
+  short of a driver's float32 one at 3364 of the 7199 edges of a
+  7200-pixel row; the simulator is the driver's there now.) (b) *An int
+  vector over 255*, `Color = vec4(vec3(o) / 255.0, t.a);`, three times
+  in the two N64 Video Interface stages (`gpu/stages_vi.py`), written in
+  three of the sources and built by a lane in one. It does not move
+  either: it is ONE division, and a float64 quotient rounded once to
+  float32 is the float32 quotient. (c) *The Blender Internal Voronoi's
+  feature point*, `vec3 pt = bi_hpntv(hi) + vec3(c);` of an `ivec3 c`
+  (`gpu/procedural.py`, `bi_voronoi`): a hash point plus its cell.
+  `vec3(c)` was an int array, the sum was float64, and `pt` stayed
+  float64 through the distance taken from it and into the `pa[]` it is
+  stored in -- its declaration converted nothing, the sum's type being
+  equal to `vec3` and not the same object. **This one moves**, and it is
+  all that does. Seven of the sources carry the statement and a lane
+  reaches it in one, which returns other bytes in 2 of its 13 runs:
+  `tests/test_legacy.py`'s twin of the BI textures against
+  `core/bitex.py` (thirteen modes at 256 points), in the two modes that
+  reach `bi_voronoi`. Both move TOWARD the CPU's NumPy float32, the
+  reference the twin is held to. Voronoi (Minkowski): 215 lanes move,
+  every one of them nearer; 41 lanes were the CPU's bits before and all
+  256 are now; the largest distance goes from 4.17e-07 to 0. Crackle: 70
+  lanes move, 59 nearer and 11 farther; 186 lanes were the CPU's bits
+  and 231 are; the largest distance goes from 1.85e-05 to 1.43e-05 (what
+  is left is its near-ties, as the test says). The other eleven modes do
+  not move by a bit. Both checks pass at their 1e-4 bar before and
+  after; what changes is the distance they print (`GPU twin: voronoi
+  minkowski  max diff 4.17e-07` prints `0.00e+00`, `GPU twin: crackle
+  max diff 1.85e-05` prints `1.43e-05`), and the constructor alone,
+  switched on over the unchanged code, gives exactly these values. One
+  more engine text held a float as float64 without building a vector:
+  the node emitters write a whole-number socket value as an int
+  (`Emitter._m` formats 1.0 as `1`), so the Hue/Saturation node's
+  `mix(c.rgb, rgb, clamp(1, 0.0, 1.0))` and the Map Range node's
+  `max(abs((1) - (0)), 1e-8)` handed a builtin an int beside floats, in
+  the two sources that two tests assemble by hand (the deferred pass
+  lifts such a constant into a texel, `hal_MV`, and no pass it runs
+  holds one). Those are (5) below, and their outputs do not move. (The
+  emitters write a whole-number colour the same way -- `vec4 _v18 =
+  vec4(1, 1, 1, 1);` in four sources a third test assembles by hand, and
+  a palette's unrolled entry `e = vec3(0, 0, 0);` (`gpu/emit.py`) in one
+  deferred pass. Each is declared or assigned where it is built, which
+  converted it then as now, and nothing was computed from the ints.)
+  Every other run outside the shader tests -- all but those 2 of the
+  9651 -- returns the same bytes and dtypes from both front-ends, and
+  nothing else the suite runs there held a float as anything else,
+  before or after. `gpu/stages.py` knew: its gamma-2 resolve writes
+  `vec3(float(ii.r), float(ii.g), float(ii.b))` with a comment naming
+  the simulator's `vec3(ivec3)` as "a front-end blind spot this pack's
+  twin test found" -- the one place an engine pass had met it and
+  written around it. The text stays as it is pinned; the comment says
+  the blind spot is gone. *The change.* A value typed float is held as
+  float32, and five places make it so. (1) `Interpreter.constructor`
+  converts a float vector where it is built, whatever its parts -- the
+  root, and by itself the reported shader and the Voronoi above. (2)
+  `Interpreter.coerce` converts for a float destination whichever type
+  object names it: every operand of an operator, every declaration,
+  assignment, argument, returned value, field and ternary arm goes
+  through it, so nothing typed float reaches arithmetic as another dtype
+  whatever built it (its comment already said "a float destination is
+  float32, full stop", and the rule held for one object). The other
+  three are where an int array, rightly typed int, met a float without
+  being converted, and NumPy answered float64 in the same way: (3) a
+  write to an array's element was merged in as it came, where a variable
+  and a struct's field are converted (`float a[3]; a[0] = q;` left the
+  element float64) -- `store` converts it to the element's type; (4) a
+  matrix times a vector ran its sum in float64 for an `ivec3`
+  (`mat2(0.1, 0.1, 0.7, 0.7) * ivec2(3, 7)` gave 5.1999998 where the
+  same matrix times `vec2(3.0, 7.0)` gives 5.2000003) -- `binary` hands
+  the vector over as floats; (5) a builtin was handed its arguments as
+  they were evaluated, so `clamp(x, 0, 5)`, `max(x, 1)`, `max(q, 0.5)`,
+  `mix(x, 3, t)` and `smoothstep(0, 1, x)` came back float64 and
+  `outerProduct` of two `ivec2` was a matrix of ints -- `call` converts
+  the numbers of a builtin that answers a float, as a driver converts an
+  int argument on the way in. A bool is left a bool (`mix` selects by
+  one), a builtin that answers an int keeps its ints (`max(a, b)` of two
+  ints), and nothing is converted where a sampler is read (`texelFetch`
+  addresses a texel with its ints: 16777217 is not a float32). *The
+  quotient of two ints is held as it was.* The entry above kept it
+  NumPy's float64 so that `vec2(n / 2, n / 2) * 0.1 * 0.7` would not
+  move, because from an int32 quotient the constructor would have built
+  an int array. That reason is gone -- the vector is float32 from either
+  -- and the pin holds bit for bit as it stands; its comment says so
+  now, and a second check beside it runs the same chain from the
+  quotient through an `int` variable and from the plain `int` the
+  float64 stood in for. How the quotient is held is no longer tied to
+  this, and is left (below). *What moves, and which way.* No check
+  changes state. Two print another number, the Voronoi twin's two
+  distances above, both smaller: toward the float32 reference. Beyond
+  the suite, what moves is a Coded Shader on the CPU road, and always
+  toward float32: 240 seeded chains (a vector of two ints, then two to
+  five of `+ - * /` against written floats and int-built vectors, in one
+  expression) are NumPy's float32 chain bit for bit, where the unchanged
+  front-end answered 107 of them and rounded the other 133 from float64.
+  The moves are a last bit wherever the old value was a float64 chain
+  rounded once (the vector, a component or swizzle of it, a ternary of
+  it, a matrix times it or times an `ivec`, an int stored in a float
+  array, a builtin given an int beside a float); the number itself in
+  the cases under *It was not only a last bit*; and a float32 array
+  where an `out` was float64. The deferred pass, which inlines the same
+  text for a driver, always computed the new value: the two roads
+  disagreed and now do not. Three side effects of (3), each what a
+  variable of the type already did: an `int` element given a float is
+  cut (`int a[2]; a[1] = 2.75;` held 2.75), a `uint` element given a
+  negative int wraps, and a scalar or a wider vector written to a vector
+  element fills or is cut where it raised `ValueError`. The cost is a
+  dtype test where a conversion is asked: on 120 of the seeded shaders
+  below, 5 % at 64 lanes and nothing measurable at 20000. *Nothing that
+  compiled and ran is refused, and nothing else moved.* The change is in
+  five methods the run calls; nothing a compile reads is touched. Held
+  four ways. The suite on the unchanged head and on the changed tree,
+  the checks compared name by name and in order: 13737 pass and 32 FAIL
+  lines are printed before (each the `halcyon-1.89.0.zip` no fresh
+  container has beside the package), 13785 pass and the same 32 lines
+  after, character for character and in the same order; no check is lost
+  and the 48 more are the new ones. (What a check prints beside its name
+  differs in 39 of them between the two runs: timings, thread ids,
+  temporary paths, the order of a printed set -- and the two distances.)
+  Every run the suite makes, as above; in the shader tests themselves,
+  1588 runs of 792 sources, the 338 that differ are the new checks' own
+  shaders. In the changed front-end no value typed float is held as
+  anything else at any node of any source the suite runs, the engine's
+  included -- but for the one check that hands a float array uniform
+  over as ints, to show its uses convert. 6000 seeded random shaders
+  written the way a driver accepts and the old constructor mishandled --
+  ints, uints and bools as the parts of float vectors, written ints in
+  `min`, `max`, `clamp`, `mix`, `step` and `smoothstep`, an `ivec` times
+  a matrix, ints stored in a float array, through swizzles, ternaries,
+  functions, branches and loops -- were compiled and run by both: 2049
+  return the same bits and dtypes, 1367 the same values with a float64
+  output now float32, 2567 other values, and 17 raised `TypeError`
+  before and run (a bool-built vector negated or subtracted). With the
+  five conversions switched off in the changed front-end all 3951 are
+  the old result bit for bit, so the five are all that changed (each
+  alone, switched on over the old code, moves 1985, 3726, 6, 782 and
+  2806 of them in the order above; `coerce` and the array element can be
+  switched off alone without one result moving, because what they leave
+  is converted at its next use -- they are what keeps the value float32
+  where it is HELD, which the check on every node pins). The unchanged
+  front-end held some float as another dtype in 5996 of the 6000 and the
+  changed one in none. And 6000 more with an int nowhere it went wrong
+  (a float part in every float vector, floats to the builtins, float
+  vectors to the matrices) -- all 6000 the same bits and dtypes from
+  both, and every float float32 in both. 17 of 17 mutations of the
+  change each fail the tests: every conversion removed in turn, the
+  constructor leaving ints, uints or bools, the argument rule leaving a
+  float, an int or a uint, converting a bool, converting where a sampler
+  is read, skipping a matrix result, or converting for an int result.
+  What changes value is, by intent: a float vector with no float part
+  and what is computed from it; an int beside a float in an array
+  element, a matrix product or a builtin; and what is stored into an
+  array's element. *Seen and left* (each reproduced; all but the last
+  three are a value typed INT held as something else, the opposite
+  looseness, and none is asked for here): a declared `ivec2 p;` is a
+  float32 array (`Interpreter.zero` makes every vector one), so `p.x =
+  16777217;` reads back 16777216; `uvec2(4000000000u, 1u)` goes through
+  int32 and `u.x == 4000000000u` is false, where a `uint` scalar holds
+  it; a builtin typed by its first argument answers a float typed int
+  when handed an int beside floats (`int z = clamp(q, 0.5, 2.5);` holds
+  2.5, `mix(1, 2, 0.3)` is 1.3 typed int -- a driver takes the float
+  overload); the quotient of two ints is still held as float64, exact
+  and typed int, so `int h = 6 / 2; h * 1000000000` is 3e9 where an int
+  wraps to -1294967296; a bit operator with a float operand (`3 & 1.0`,
+  which no driver compiles) is typed float and held as ints until the
+  next operator converts it; and a float array uniform is bound as the
+  caller hands it -- its uses convert, the binding does not, and on the
+  node an array uniform is one socket, as a `uniform mat3` is; and the
+  node emitters' `1` for 1.0, which a driver converts and the simulator
+  now does too. Pinned in `tests/test_shaders.py`
+  (`test_a_float_vector_is_float32_whatever_it_is_built_from`, 47
+  checks, and one more beside the exact-quotient pin: the reported
+  shader and 23 other ways to 3 * 0.1 * 0.7, each the float32 chain bit
+  for bit; the numbers that were wrong; 511 ints across the 32-bit range
+  lane by lane; the 240 seeded chains; every value typed float at every
+  node of 548 shaders; a float array uniform handed over as ints; what
+  stays -- the int, uint and bool constructors, an int-answering
+  builtin, `mix` by a bool, a texel address past 2^24 -- and the
+  engine's own two: the Voronoi feature point as the float32 sum at 256
+  points, and the texel address at every centre of five frame sizes up
+  to 16384 across). 42 of the 48 fail on the unchanged front-end; the
+  other 6 pin what did not change, and that the two references differ.
 - **Findings judged and left.** The review also named: the cel converters
   landing an Emission shader's colour twice (paint plus self-illumination)
   and the Cartoon era presets overwriting the flat-paint extras; the Toon
@@ -2830,6 +3735,58 @@ there alone.
   a coded shader never reached a driver either: a matrix uniform is
   refused for the deferred pass by name, a local matrix is inlined as
   written.
+- A matrix scaled, stepped and compared in a coded shader of a live file
+  (proven against the headless evaluator alone): a node whose source
+  builds a `mat3`, multiplies and divides it by a varying (`m * vUV.x`,
+  `m / (1.0 + vUV.y)`), adds a float to it and compares it with a copy
+  (`if (m == k)`), shading an F12 frame on the CPU road, where `prog.run`
+  raised; `(m * 2.0).xyz` drawing `line N: 'xyz' of mat3: a matrix is
+  indexed first` in the box under the Compile button. NOT run on a
+  driver: the same source inlined in the deferred pass, where a local
+  matrix is inlined as written and the driver's own `m * 2.0` and `m ==
+  k` answer -- the frame the CPU road should now match. And a `uniform
+  mat3` on a node in a live file: the float socket it is given, and the
+  error a use of it raises, are as they were.
+- `mul()` with a scalar in a coded shader of a live file (proven against
+  the headless evaluator alone): a node set to HLSL whose source builds a
+  `float3x3`, scales it by a varying (`mul(m, vUV.x)`, `mul(1.0 + vUV.y,
+  m)`), scales a `float3` the same way and multiplies a normal by the
+  result, shading an F12 frame on the CPU road, where `prog.run` raised;
+  and `mul(m, 2.0).xyz` drawing `line N: 'xyz' of mat3: a matrix is
+  indexed first` in the box under the Compile button (the name is GLSL's,
+  `mat3`, whichever dialect the node is set to). No driver is asked: the
+  deferred pass refuses an HLSL node by name (`HALCYON_CodeNode HLSL
+  needs translating first`) and a GLSL node that calls `mul` by name
+  (`HLSL-flavoured GLSL (mul)`), so every such frame is the CPU's, on
+  either device.
+- The Coded Shader's assignments on a driver (proven against the headless
+  evaluator alone, and against glslang's source, which was read and not
+  run): a node whose loop sums a random number through an `inout` seed
+  (`acc += next(seed)`), or that chains through swizzles (`a.x = b.x =
+  1.0`), inlined in the deferred pass on a real GPU against the CPU frame
+  of the same file. The two roads disagreed on both -- the CPU road
+  advanced the seed twice a pass -- and should agree now; no driver was
+  asked. The case to look at is the one order this takes from glslang and
+  not from the text of the language: `x += (x = 5.0)`, `x += x++` and `g
+  += f()` where `f` writes `g` read the target AFTER the right side has
+  run. A driver with a front-end of its own may read it before; a shader
+  whose compound assignment writes its own target on the right is the
+  only one that can tell.
+- The Coded Shader's float vectors on a real driver (proven against the
+  headless evaluator alone, with NumPy's float32 as the reference): a
+  node whose source is the reported `int q = 3; vec2 g = vec2(q, q) *
+  0.1 * 0.7;`, inlined in the deferred pass on a real GPU, against the
+  CPU frame of the same file. No driver was asked here. The claim is
+  that a driver's two float32 products are the CPU road's now, where the
+  CPU road rounded once from float64; what a driver's own compiler does
+  with a chain of written constants (folding it, or contracting a
+  multiply and an add) is its business, so the case to look at is a
+  chain fed by a varying -- `vec2(int(vPosition.x), 3) * vUV.x * 0.7` --
+  on both devices. Also open, and the engine's own: a Blender Internal
+  Voronoi texture (any distance metric, and Crackle) on the GPU device
+  against the CPU frame -- the simulator's feature point is the float32
+  sum a driver takes now, and its twin of `core/bitex.py` is exact for
+  Voronoi where it sat 4e-7 off, but no driver drew it here.
 - The release machine itself, where the zips are (the cloud-container
   fix was proven on the container's one Xeon, with the kernel varied by
   `OPENBLAS_CORETYPE` and the previous engine stood in for by this
