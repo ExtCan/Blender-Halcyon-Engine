@@ -4,7 +4,7 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
-## [1.92.0] — 2026-10-12
+## [1.92.0] — 2026-11-29
 
 ### World Light: the sky's own sun or moon lights the scene (R254)
 
