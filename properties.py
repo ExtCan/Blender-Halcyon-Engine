@@ -1166,6 +1166,7 @@ LABELS = {
     'spot_cones': "Volumetric Lights", 'spot_cone_density': "Beam Density",
     'spot_cone_samples': "Beam Samples", 'spot_cone_falloff': "Beam Falloff",
     'spot_cone_reach': "Beam Reach",
+    'beam_lamp_shafts': "Shafts From Beam Lamps",
     # R251 (transparency pack)
     'blend_equation': "Blend Equation", 'translucent_order': "Composite Order",
     'translucent_depth_write': "Translucent Depth Write",
@@ -2656,6 +2657,21 @@ DESCRIPTIONS = {
                   "and 3D Studio did, rather than integrating a volume. A "
                   "Sun has no beam: its Volumetric drives the Light Shafts, "
                   "as a beam lamp's does while this is off",
+    'beam_lamp_shafts': "Kept from a file made before the visible "
+                        "beam's unit changed. There one Volumetric "
+                        "slider fed two effects at once, the beam and "
+                        "the Light Shafts, and the file drew both: "
+                        "opening it multiplied the Beam Density of the "
+                        "scenes that draw beams by 631.65, so the beams "
+                        "keep their brightness, and with this on its "
+                        "Spot, Point and Area lamps go on throwing Light "
+                        "Shafts while Volumetric Lights draws their beam "
+                        "(an Area lamp's at the value its slider held "
+                        "there: its Volumetric was divided by 2 "
+                        "Distance^2 for the beam, and its shafts follow "
+                        "the slider in that proportion). Off, the rule "
+                        "of every scene made since: a lamp whose beam is "
+                        "drawn throws no shafts",
     'spot_cone_samples': "Samples along each view ray. Low counts band, and "
                          "the banding is the period artefact rather than a "
                          "defect -- 8 to 16 is where those renderers sat",
@@ -3891,7 +3907,7 @@ class HalcyonLightSettings(PropertyGroup):
                     "raises already carries Distance squared, so above 1 "
                     "it is a large gain as well as a shape")
     volumetric: FloatProperty(
-        name="Volumetric", default=0.0, min=0.0, max=4.0,
+        name="Volumetric", default=0.0, min=0.0, soft_max=4.0, max=1.0e6,
         description="The light this lamp scatters in the air. Spot, Point "
                     "and Area lamps draw their beam -- a cone, a bounded "
                     "glow, a soft-edged slab, layered against the scene's "

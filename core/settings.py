@@ -20,6 +20,12 @@ class RenderSettings:
     spot_cone_samples: int = 12
     spot_cone_falloff: float = 2.0
     spot_cone_reach: float = 64.0
+    # R254: the mark of a scene from before the beam's unit changed that
+    # drew beams (light_units.keep_beams stores it): its Spot, Point and
+    # Area lamps keep throwing Light Shafts beside the beam, as they did
+    # there. Off -- every scene made since -- a lamp has one volumetric
+    # effect: the beam where beams are drawn, the shafts otherwise
+    beam_lamp_shafts: bool = False
     # R222: real marched volume containers (a material whose output
     # links a Volume chain). Steps per ray; low counts band, and the
     # banding is the era's own slicing artefact

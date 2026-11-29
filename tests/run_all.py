@@ -83,6 +83,10 @@ def run_tests():
     from . import test_r254_lights_core
     # R254: a small or distant Area lamp on the GPU road (driver asin)
     from . import test_r254_area_contour
+    # R254: the size of a sized mapped lamp's emitted shadow lookup
+    from . import test_r254_shader_size
+    # R254: an older file keeps its beams and shafts through every door
+    from . import test_r254_old_files
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -322,6 +326,16 @@ def run_tests():
     print('R254 AREA CONTOUR (A SMALL OR DISTANT AREA LAMP ON THE GPU ROAD)')
     print('=' * 66)
     rc |= test_r254_area_contour.main()
+    print()
+    print('=' * 66)
+    print("R254 SHADER SIZE (A SIZED MAPPED LAMP'S LOOKUP AS LOOPS, SHARED BY LIKE LAMPS)")
+    print('=' * 66)
+    rc |= test_r254_shader_size.main()
+    print()
+    print('=' * 66)
+    print('R254 OLD FILES (AN OLDER FILE KEEPS ITS BEAMS AND SHAFTS THROUGH EVERY DOOR)')
+    print('=' * 66)
+    rc |= test_r254_old_files.main()
     return rc
 
 
