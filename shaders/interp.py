@@ -21,9 +21,10 @@ of nodes, not on the number of pixels.
 import numpy as np
 
 from . import builtins as rt
-from .builtins import BUILTINS
+from .builtins import AS_OPERATOR, BUILTINS
 from .gtypes import (BOOL, BY_NAME, FLOAT, INT, UINT, VOID, GType,
-                     matrix_and_scalar, promote, same_matrix, swizzle_indices)
+                     matrix_and_scalar, promote, same_matrix, swizzle_indices,
+                     vector_and_scalar)
 from .lexer import ShaderError
 
 MAX_LOOP = 4096
@@ -426,7 +427,9 @@ class Interpreter:
                 raise ShaderError(f'unknown identifier {node[1]!r}')
             return slot[0], slot[1]
         if k == 'held':
-            # an index `hold` evaluated ahead of the write it belongs to
+            # a value already in hand: an index `hold` evaluated ahead of
+            # the write it belongs to, or a call's argument on its way to
+            # the operator the call is (`call`)
             return node[1], node[2]
         if k == 'bin':
             return self.binary(node, mask, scope, flags, n)
@@ -562,11 +565,7 @@ class Interpreter:
         # shader with no matrix in it should not pay for the question)
         scaled = None
         if (at.rows or bt.rows) and op in ('*', '/', '+', '-'):
-            scaled = matrix_and_scalar(at, bt)
-            if scaled is not None:
-                m, s = (a, b) if scaled is at else (b, a)
-                if np.ndim(m) != 3 or np.ndim(s) > 1:
-                    scaled = None
+            scaled = self.scaled(a, at, b, bt)
         if op == '*' and (at.is_matrix or bt.is_matrix) and scaled is None:
             if at.is_matrix and bt.is_matrix:
                 return rt.mat_mul_mat(a, b), at
@@ -636,6 +635,33 @@ class Interpreter:
                 r = r.astype(np.int64)         # uint division truncates
             r = r.astype(np.int64) & 0xffffffff
         return r, t
+
+    @staticmethod
+    def scaled(a, at, b, bt):
+        """The matrix's type where `a` and `b` are one matrix and one scalar
+        by VALUE as well as by type -- the matrix the one (lanes, columns,
+        rows) array, the scalar one number a lane -- else None. `binary`
+        asks it for `*`, `/`, `+` and `-`, and `call` for a builtin that is
+        one of those operators (`scalar_pair`): one question, so the
+        operator and the call take the same pairs."""
+        mt = matrix_and_scalar(at, bt)
+        if mt is not None:
+            m, s = (a, b) if mt is at else (b, a)
+            if np.ndim(m) != 3 or np.ndim(s) > 1:
+                return None
+        return mt
+
+    def scalar_pair(self, a, at, b, bt):
+        """Whether `a` and `b` are a matrix with a scalar (`scaled`) or a
+        vector with one -- the scalar, there too, one number a lane by
+        value as well as by type. The vector is asked for its type alone:
+        the operator's conversion takes it in every shape a vector arrives
+        in, the bare (components,) of one read out of a uniform array among
+        them, which `rt.mul` multiplied by the lanes."""
+        if at.rows or bt.rows:
+            return self.scaled(a, at, b, bt) is not None
+        vt = vector_and_scalar(at, bt)
+        return vt is not None and np.ndim(b if vt is at else a) <= 1
 
     def assign(self, node, mask, scope, flags, n):
         op, target, value = node[1], node[2], node[3]
@@ -854,6 +880,23 @@ class Interpreter:
             v, t = self.expr(a, mask, scope, flags, n)
             vals.append(v)
             types.append(t)
+        op = AS_OPERATOR.get(name)
+        if op is not None and self.scalar_pair(vals[0], types[0], vals[1],
+                                               types[1]):
+            # mul(m, s), mul(s, m), mul(v, s), mul(s, v): the `*` operator,
+            # run by the operator's own code on the two values already in
+            # hand -- the product on every component, typed the matrix or
+            # the vector. (They went to `rt.mul`, which multiplied (lanes,
+            # columns, rows) or (lanes, components) by a bare (lanes,): an
+            # error at most lane counts, and at the count that fitted, lane
+            # r's scalar on row r or component r of every lane; the rule
+            # then typed the matrix's product a vector.) Held to the values
+            # as `binary` holds its own: `mul(m, pow(2.0, v))`, typed a
+            # matrix and a float, holds a vector and goes on below, the
+            # linear product it always was
+            return self.binary(('bin', op, ('held', vals[0], types[0]),
+                                ('held', vals[1], types[1])),
+                               mask, scope, flags, n)
         out = fn(*vals)
         # the rules take the argument-type list, not varargs
         rtype = rule(types) if callable(rule) else rule
