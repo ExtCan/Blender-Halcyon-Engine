@@ -14,7 +14,7 @@ merge had no conflict): every defect was decided from the code and
 re-run with the checker's own repro through the merged tree (the table
 "The seven defects" below), the Point lamp's residue was traced to its
 cause (D6), and one more clamp of the same family as D3 was found and
-made to speak (8).
+made to speak, with the two animated dials that were silent limits (8).
 
 Two units moved in R254: an Area lamp's Power (native) and the visible
 beam (spot-beam), and with the beam the rule that a lamp with a beam
@@ -70,7 +70,12 @@ matrix, copy and paste, the link undo, the rendered viewport, the two
 other xvfb sessions of the checker (`latenew`, `reen`), the timings.
 (The first engineer's new-file check is part of `prove_all.sh` and was
 re-run: built by this tree and by the fork tree, opened by the other,
-bitwise in every direction, no line printed.)
+bitwise in every direction, no line printed.) The pass ran at commit
+b51e3a1; the one code commit after it adds the console lines about
+animated dials (8) and touches no file without keys: mixed, areasmall,
+three and shotc were opened once more through the final code, six
+frames byte-identical to the pass's, no new line
+(`logs/fin_final_spot.log`).
 
 ## The seven defects
 
@@ -463,8 +468,18 @@ captioned with its distance from the old frame; `sheet_fin.py`).
 - **Pictures that change.** None; a console line where the picture
   could not be kept. None of the older files measured here comes near
   (the largest, 30, becomes 18949.6).
+- **The animated dials, the same way.** A keyed (or driven) Beam
+  Density and a keyed Volumetric on an Area beam lamp were declared
+  limits that said nothing: the sort writes the dial once and the keys
+  write the old unit's values back. The sort still does not rewrite an
+  animation, and now names the scene or the lamp with the factor its
+  keys need (Limits; `light_units._animated`).
 - **Proof.** `test_j_a_beam_density_past_the_range_is_said` (headless;
-  fails on the package before: no line).
+  three of its four checks fail on the package before: no line), and
+  the real door: `mb_keys.py` -- an old-tree file with Beam Density
+  200, a key on it and a key on its Area lamp's Volumetric, opened
+  through File > Open in Blender 5.2.2, prints the three lines
+  (`logs/fin_keys_open.log`).
 
 ## Default neutrality
 
@@ -557,6 +572,11 @@ lamp line each.
 - `[Halcyon] <scene>: this scene's Beam Density should read ... to keep
   its beams and stops at ...: its beams are ... of what they were` --
   only where Beam Density's range cuts the product (8).
+- `[Halcyon] <scene>: this scene's Beam Density is animated, ...:
+  multiply them by 631.65 to keep its beams` and `[Halcyon] <lamp>:
+  this Area lamp's Volumetric is animated, ...: divide them by ... (2
+  Distance^2) to keep its beam and its Light Shafts` -- only where the
+  rescaled dial has keys or a driver (8).
 
 ## Pins
 
@@ -585,7 +605,7 @@ what the package's first version had pinned:
 
 ## Tests
 
-`tests/test_r254_old_files.py`, 125 checks in eleven tests, one door each:
+`tests/test_r254_old_files.py`, 127 checks in eleven tests, one door each:
 (a) a scene by the lamps it shows -- a Sun is no beam lamp, three
 scenes of one file, a collection instance, an instance in an instance,
 the background set, the user map's road through a Geometry Nodes tree,
@@ -595,11 +615,11 @@ lamp collection, two scenes in one import, (e) late enable + undo /
 redo / undo / save and the normal session, (f) a pending sort before
 `save_pre`, (g) the lamps inside a linked collection, (h) a file made
 new, (i) the console told per datablock, (j) a Beam Density past the
-dial's range.
+dial's range and the animated dials.
 
 Against the package as it was merged before the repair, copied, with
 one inert stand-in (`shaft_strength` returning None; `base_fail.py
-prev`, `logs/fin_base_fail_prev.log`): 39 checks fail and 86 pass, in
+prev`, `logs/fin_base_fail_prev.log`): 41 checks fail and 86 pass, in
 (a), (b), (c), (c2), (d), (e), (i) and (j). Each defect has its own:
 
 - D1: (d) "an appended older Scene whose beam lamps sit in a collection
@@ -619,7 +639,9 @@ prev`, `logs/fin_base_fail_prev.log`): 39 checks fail and 86 pass, in
   file A's had" (`0 line(s)`), "a lone appended beam lamp is named
   once; another lamp of the same name is named too".
 - D7: (c2) the pooled render (`[1.0, 0.5, 3.0, 0.4, 625.0]`).
-- 8: (j) "...the console names the scene that was cut" (`no line`).
+- 8: (j) "...the console names the scene that was cut" (`no line`),
+  "an Area lamp whose Volumetric is keyed is divided and named ...",
+  "...and a scene whose Beam Density is driven is named ...".
 
 D6 is a claim, not code: its proof is `mb_point_oldglow.py` (above).
 
@@ -642,7 +664,7 @@ console line).
 ## Limits
 
 What an older file does NOT get back, or gets back only in part. The
-first four are pictures that differ from the old frame; the rest are
+first six are pictures that differ from the old frame; the rest are
 doors and edits the sort does not follow.
 
 - **A Point lamp's glow follows this release's integral** (spot-beam
@@ -664,6 +686,23 @@ doors and edits the sort does not follow.
   Distance^2): a Distance under 1.4 mm at Volumetric 4): the beam is
   dimmer by the ratio, the shafts are kept, the console names the lamp
   and the factor.
+- **An animated Beam Density, an animated Volumetric on an Area beam
+  lamp.** The sort writes a dial once; the keys (or a driver) write the
+  old unit's values back at the next evaluation -- in real Blender
+  already on File > Open (`mb_keys.py`: an old-tree file with both
+  dials keyed reads `Panel[AREA] vol=3 ... dens=200` after the open,
+  the old values on the new scale). Not kept: until the keys are
+  rescaled by hand a keyed Beam Density leaves the beams 631.65 times
+  dimmer, and a keyed Area Volumetric leaves that lamp's beam and its
+  shafts 2 Distance^2 times too strong (the shafts follow the dial in
+  proportion). The sort does not rewrite an animation; it SAYS so, once
+  per datablock, with the factor: `[Halcyon] Scene: this scene's Beam
+  Density is animated, and its keys (or its driver) still hold the old
+  unit's values: multiply them by 631.65 to keep its beams`,
+  `[Halcyon] Panel: this Area lamp's Volumetric is animated, ...:
+  divide them by 200 (2 Distance^2) to keep its beam and its Light
+  Shafts` (`light_units._animated`, read through the action's channel
+  bags; `test_j`). Before the last round both were silent.
 - A LINKED scene (rendered from the linking file): nothing on it can be
   stored from here; it is left as it arrives.
 - A divided Area lamp carries its note wherever it goes (it is a
@@ -676,8 +715,6 @@ doors and edits the sort does not follow.
   with the rest once a scene of the file was rescaled: its shafts are
   kept there by the note, and the first beam its own scene draws is on
   the new unit, as for every scene that never drew one.
-- An animated Beam Density (the verifier's also-found A1): the F-curve
-  writes the dial again at the next frame change.
 - A scaled Area lamp's beam in an older file (also-found A2): the
   export's gain, not the sort.
 - A preset applied with its reset over a kept scene returns Beam
@@ -806,7 +843,10 @@ doors and edits the sort does not follow.
     Beam Density stops at 100000 now, so an older Density above 158.3
     keeps only part of its beams: the scene is named with the factor
     (it was announced as kept). The same for an Area lamp whose
-    quotient passes the Volumetric's range.
+    quotient passes the Volumetric's range, and for a Beam Density or
+    an Area lamp's Volumetric that is animated: the keys still hold
+    the old unit's values, and the console gives the factor they need
+    (the sort does not rewrite an animation).
   - *The console lines are per file.* An older file opened while the
     add-on was disabled is told its own lines when it is enabled.
 - **Neutral.** A file made new renders bitwise what it rendered; the

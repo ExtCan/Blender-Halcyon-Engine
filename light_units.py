@@ -153,7 +153,11 @@ background script creates, moves a Halcyon dial on, writes out with
 `libraries.write` and appends elsewhere without a save or a viewport
 update in between (it arrives looking like an older Halcyon lamp); a
 LINKED scene (its Beam Density cannot be stored from here); an
-animated Beam Density (the F-curve writes the dial again); a preset
+animated Beam Density or an animated Volumetric of an Area beam lamp
+(the keys write the old unit's values again; the console names the
+scene or the lamp and the factor its keys need, `_animated`); a Beam
+Density whose product passes the dial's range (cut there, and said); a
+preset
 applied with its reset over a kept scene (Beam Density and the mark
 return to their defaults together: the scene is on the new unit, its
 Area lamps' divided dials stay); a kept scene's Area beam lamp linked
@@ -571,6 +575,30 @@ def _beam_lamp(light):
         return False
 
 
+def _animated(idb, path):
+    """True when an F-curve or a driver of the datablock writes `path`.
+    The sort writes a dial once; keys go on writing the values of the
+    old unit at every frame change, so the door that meets them says so
+    (it does not rewrite an animation). Read through whichever form the
+    action has: its channel bags (layered actions) or its own list."""
+    try:
+        ad = getattr(idb, 'animation_data', None)
+        if ad is None:
+            return False
+        curves = list(getattr(ad, 'drivers', None) or ())
+        act = getattr(ad, 'action', None)
+        if act is not None:
+            curves += list(getattr(act, 'fcurves', None) or ())
+            for layer in getattr(act, 'layers', None) or ():
+                for strip in getattr(layer, 'strips', None) or ():
+                    for bag in getattr(strip, 'channelbags', None) or ():
+                        curves += list(getattr(bag, 'fcurves', None) or ())
+        return any(str(getattr(fc, 'data_path', '')) == path
+                   for fc in curves)
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
 def _beam_distance(light):
     """The Distance an Area lamp's beam reads: the panel's dial on
     Blender Internal units, the fixed one in watts (as exported)."""
@@ -669,6 +697,15 @@ def _divide(light):
                  'was. Raise Render > Lighting > Volumetric Lights > '
                  f'Beam Density by {want / left:.6g} to see it as it '
                  'was')
+        if _animated(light, 'halcyon.volumetric'):
+            # the dial is divided, its keys are not: the next frame
+            # change writes the old unit's value again
+            _say(('keys', _said_key(light)),
+                 f'[Halcyon] {getattr(light, "name", "?")}: this Area '
+                 'lamp\'s Volumetric is animated, and its keys (or its '
+                 'driver) still hold the old unit\'s values: divide them '
+                 f'by {2.0 * d * d:.6g} (2 Distance^2) to keep its beam '
+                 'and its Light Shafts')
         return True
     except Exception:                                           # noqa: BLE001
         return False
@@ -813,6 +850,13 @@ def _keep_beams(data, scenes=None, lamps=None, divide=None, shown=None):
                  'Volumetric of its Spot, Point and Area lamps by '
                  f'{want / left:.6g} brings the beams back, and raises '
                  'those lamps\' Light Shafts by the same factor')
+        if _animated(sc, 'halcyon.spot_cone_density'):
+            # the dial is rescaled, its keys are not
+            _say(('keys', _said_key(sc)),
+                 f'[Halcyon] {getattr(sc, "name", "?")}: this scene\'s '
+                 'Beam Density is animated, and its keys (or its driver) '
+                 'still hold the old unit\'s values: multiply them by '
+                 f'{BEAM_UNIT_GAIN:.2f} to keep its beams')
         try:
             setattr(hs, MARK, True)
         except Exception:                                       # noqa: BLE001

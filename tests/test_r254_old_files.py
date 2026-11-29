@@ -1475,6 +1475,39 @@ def test_j_a_beam_density_past_the_range_is_said():
           (line[0][:70] if line else 'no line'))
     LU._forget()
 
+    # ---- keys go on writing the old unit: the sort says so
+    def curve(path):
+        return types.SimpleNamespace(data_path=path)
+
+    def layered(path):
+        bag = types.SimpleNamespace(fcurves=[curve(path)])
+        strip = types.SimpleNamespace(channelbags=[bag])
+        return types.SimpleNamespace(action=types.SimpleNamespace(
+            layers=[types.SimpleNamespace(strips=[strip])]), drivers=[])
+    slab = _lamp('Slab', 'AREA', volumetric=3.0, decay_end=10.0)
+    slab.animation_data = layered('halcyon.volumetric')
+    still = _lamp('Still', 'AREA', volumetric=3.0, decay_end=10.0)
+    still.animation_data = layered('energy')
+    keyed = _scene('Keyed', [slab, still], spot_cones=True,
+                   spot_cone_density=8.0)
+    keyed.animation_data = types.SimpleNamespace(
+        action=None, drivers=[curve('halcyon.spot_cone_density')])
+    out = _said(lambda: LU.sort_file(_data([keyed], [slab, still])))
+    lines = [ln for ln in out.splitlines() if 'is animated' in ln]
+    check('an Area lamp whose Volumetric is keyed is divided and named: '
+          'its keys still hold the old unit, with the divisor (2 x 10^2); '
+          'a lamp animated on another dial is not named',
+          abs(float(slab.halcyon.volumetric) * 200.0 / 3.0 - 1.0) < 1e-9
+          and sum(ln.startswith('[Halcyon] Slab:') and ' 200 ' in ln
+                  for ln in lines) == 1
+          and not any('Still' in ln for ln in lines),
+          f'{len(lines)} line(s)')
+    check('...and a scene whose Beam Density is driven is named with '
+          'the factor its keys need',
+          sum(ln.startswith('[Halcyon] Keyed:') and '631.65' in ln
+              for ln in lines) == 1 and len(lines) == 2)
+    LU._forget()
+
 
 def main():
     utf8_console()
