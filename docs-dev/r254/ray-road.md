@@ -193,6 +193,24 @@ geometry, inside the penumbra.
   31.57 -> 0.3416 (GLSL 0.66%); RECTANGLE 1 x 0: GLSL 302% off -> 0.00%.
   Real Blender F12: Size 0 frame mean 0.36878 -> 0.04400 (the 0.25 lamp:
   0.04400), DISK 0 0.40805 -> 0.04400.
+- **Correction (the second review, gpu-parity-1 and -2; fixed in
+  `area-contour.md`).** The GLSL figures above (0.0023, 0.23%, 0.66%) were
+  measured in the simulator, whose asin is NumPy's, and with the lamp 6
+  units from the floor. Neither carries: the clamp bounds the face, not the
+  float32 error of the contour that draws it, and that error followed
+  (distance / side)^2 -- the same twin was 2.3% (square) to 6.3% (disc) off
+  at 20 units and 12% to 28% at 40 -- while a GLSL driver computes asin as
+  pi/2 minus a polynomial, good to an absolute 4e-4, which made the 6-unit
+  figures 1.7% to 4.1%. Real Blender, GPU device against CPU device on
+  OpenGL: a Size 0 disc 8 / 51 / 197 codes off at 6 / 20 / 40 units, a Size
+  0 square 3 / 23 / 103. The CPU half of this section stands as written
+  (the Real Blender means above are CPU-device frames). The GPU half holds
+  since the contour was rebuilt from exact edge vectors: every one of those
+  frames within one code, the twin within 0.045% of the lamp's peak out to
+  40 units under either asin, and
+  `tests/test_r254_ray_road.test_f_area_lamp_of_size_zero` now runs its twin
+  checks under the driver's asin / acos as well (0.0001 where the old
+  contour gave 0.0354 and 0.1004).
 
 ## 7. A very wide sun crowds its rays at the rim
 

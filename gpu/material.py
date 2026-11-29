@@ -1537,15 +1537,54 @@ def lint_declaration_order(src):
     return out
 
 
+#: the Area contour's arc angle (`_area_function`): while an edge's sine
+#: is under this (and its cosine positive) the arc is the asin series
+#: below, past it acos of the cosine. 0.4 is where the six-term series
+#: is still the arc to float32 rounding (1.3e-7 of it; 1.1e-6 at 0.5),
+#: so the two branches meet without a step
+AREA_ARC_SERIES = 0.4
+#: asin(x) / x as a polynomial in x^2 (the emitted `as2`): the Taylor
+#: terms through x^13 -- 1/6, 3/40, 5/112, 35/1152, 63/2816, 231/13312
+AREA_ARC_POLY = ('(1.0 + as2 * (0.16666667 + as2 * (0.075 + as2 * '
+                 '(0.044642857 + as2 * (0.030381944 + as2 * '
+                 '(0.022372159 + as2 * 0.017352764))))))')
+
+
 def _area_function(i, light, consts):
     """vec2 hal_area_inp{i}(P, N): BI's area lamp energy, both sides.
 
     The GLSL twin of lights.area_inp -- ONE Stokes contour over the
     rectangle's corners, front and flipped-normal energies read off
-    its sign (the sum is linear in the normal). The edge angle is
-    2*asin(||a-b||/2), mathematically acos(dot(a,b)) but stable in
-    float32 where acos of a near-1 dot sheds digits -- the C could
-    afford plain acos because area_lamp_energy ran in doubles.
+    its sign (the sum is linear in the normal).
+
+    The C could afford acos of the dot of two unit vectors because
+    area_lamp_energy ran in doubles. In float32 nothing here may be
+    built from the DIFFERENCE of two unit vectors: seen from far away
+    the corners' directions agree in every digit but the last few, and
+    the contour's terms -- each of order side / distance -- cancel to
+    (side / distance)^2. So each edge is taken from the exact edge
+    vector e = o_b - o_a between two corner OFFSETS (small numbers,
+    exact to an ulp of the face, not of the distance). With q = P - hp
+    and u_c = q - o_c (so u_b = u_a - e):
+
+        u_a x u_b = cross(e, u_a)
+        sin(arc)  = |u_a x u_b| / (|u_a| |u_b|)
+        cos(arc)  = dot(u_a, u_b) / (|u_a| |u_b|)
+
+    (q - o_c rounds to an ulp of its own result when the point is near
+    the corner and to an ulp of q otherwise, which is the precision q
+    arrives with.) The arc is the asin SERIES of the sine
+    (AREA_ARC_POLY) while the sine is under AREA_ARC_SERIES and the
+    cosine positive, acos of the cosine otherwise. No driver asin /
+    acos ever sees a small argument -- a driver builds asin as pi/2 -
+    sqrt(1 - x) * poly, good to an absolute 4e-4 and so to nothing at
+    all for an arc of 1e-4 (tests/fakedevice.driver_trig is that
+    formula for the simulator). What is left is float32 rounding of
+    the edge terms, about 2e-7 x distance / shortest side of the peak:
+    0.04% for a Size 0 lamp (0.02 units) at 40 units, where the old
+    form -- 2 * asin(|a - b| / 2) on normalised corner vectors a, b --
+    was 12% (square) to 28% (disc) off in the simulator and 91% to
+    147% with a driver's asin.
 
     Corners derive in-shader from the texel POSITION plus half-extent
     offsets, so dragging the lamp re-uploads a texel; the facing
@@ -1603,10 +1642,10 @@ def _area_function(i, light, consts):
         else:
             L += [f'    vec3 hax = {_v3(hx)};',
                   f'    vec3 hay = {_v3(hy)};']
-        L += ['    vec3 av0 = normalize(P - (hp - hax - hay));',
-              '    vec3 av1 = normalize(P - (hp - hax + hay));',
-              '    vec3 av2 = normalize(P - (hp + hax + hay));',
-              '    vec3 av3 = normalize(P - (hp + hax - hay));']
+        L += ['    vec3 ao0 = -hax - hay;',
+              '    vec3 ao1 = hay - hax;',
+              '    vec3 ao2 = hax + hay;',
+              '    vec3 ao3 = hax - hay;']
         nc = 4
     else:
         # R225: the round shapes' equal-area polygon (lights.
@@ -1618,7 +1657,7 @@ def _area_function(i, light, consts):
         for c in range(nc):
             off_x = f'hal_ltex({ab + c}).xyz' if ab is not None \
                 else _v3(offs[c])
-            L.append(f'    vec3 av{c} = normalize(P - (hp + {off_x}));')
+            L.append(f'    vec3 ao{c} = {off_x};')
     L += [
          # BI shades with normals flipped along the view ray; the
          # contour sees the normal bare, so -N is the C's own frame
@@ -1626,13 +1665,28 @@ def _area_function(i, light, consts):
          # proof)
          '    vec3 avn = -N;',
          '    float fac = 0.0;',
-         '    vec3 acr; float acl;']
+         '    vec3 aq = P - hp;',
+         '    vec3 ae; vec3 acr; float acl; float aw; float asn; float acs;',
+         '    float as2; float aang;']
+    # each corner's vector to the point, and its length (the two
+    # lengths of an edge's ends scale its sine and cosine)
+    for c in range(nc):
+        L += [f'    vec3 au{c} = aq - ao{c};',
+              f'    float al{c} = length(au{c});']
     for a in range(nc):
         b = (a + 1) % nc
-        L += [f'    acr = cross(av{a}, av{b});',
+        L += [f'    ae = ao{b} - ao{a};',
+              # u_a x u_b = e x u_a, from the exact edge: no unit vector
+              # is ever subtracted from another
+              f'    acr = cross(ae, au{a});',
               '    acl = max(length(acr), 1e-30);',
-              f'    fac += (2.0 * asin(clamp(0.5 * length(av{a} - av{b}),'
-              ' 0.0, 1.0))) * (dot(avn, acr) / acl);']
+              f'    aw = max(al{a} * al{b}, 1e-30);',
+              '    asn = acl / aw;',
+              f'    acs = dot(au{a}, au{b}) / aw;',
+              '    as2 = asn * asn;',
+              f'    aang = (acs > 0.0 && asn < {_f(AREA_ARC_SERIES)}) '
+              f'? asn * {AREA_ARC_POLY} : acos(clamp(acs, -1.0, 1.0));',
+              '    fac += aang * (dot(avn, acr) / acl);']
     L += [f'    float afront = (dot(P - hp, {vdir}) >= 0.0) '
           '? 1.0 : 0.0;',
           f'    float aas = {asize};',

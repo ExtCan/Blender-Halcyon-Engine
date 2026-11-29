@@ -81,6 +81,8 @@ def run_tests():
     from . import test_r254_panels
     # R254: Ground Plane flags, the Light Limit's cost and report
     from . import test_r254_lights_core
+    # R254: a small or distant Area lamp on the GPU road (driver asin)
+    from . import test_r254_area_contour
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -315,6 +317,11 @@ def run_tests():
     print("R254 LIGHTS CORE (GROUND PLANE FLAGS, THE LIGHT LIMIT'S COST AND REPORT)")
     print('=' * 66)
     rc |= test_r254_lights_core.main()
+    print()
+    print('=' * 66)
+    print('R254 AREA CONTOUR (A SMALL OR DISTANT AREA LAMP ON THE GPU ROAD)')
+    print('=' * 66)
+    rc |= test_r254_area_contour.main()
     return rc
 
 
