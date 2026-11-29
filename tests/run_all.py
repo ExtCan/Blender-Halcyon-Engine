@@ -87,6 +87,8 @@ def run_tests():
     from . import test_r254_shader_size
     # R254: an older file keeps its beams and shafts through every door
     from . import test_r254_old_files
+    # R254: a small or distant Area lamp on the CPU road (the exact edge)
+    from . import test_r254_area_cpu
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -336,6 +338,11 @@ def run_tests():
     print('R254 OLD FILES (AN OLDER FILE KEEPS ITS BEAMS AND SHAFTS THROUGH EVERY DOOR)')
     print('=' * 66)
     rc |= test_r254_old_files.main()
+    print()
+    print('=' * 66)
+    print('R254 AREA CPU (A SMALL OR DISTANT AREA LAMP ON THE CPU ROAD)')
+    print('=' * 66)
+    rc |= test_r254_area_cpu.main()
     return rc
 
 

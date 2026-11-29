@@ -60,6 +60,14 @@ model." Three answers on the Halcyon Volume node:
   at the centres of an N^3 lattice over the bound instead of at the
   sample point -- the blocky voxel volume of the era's grid
   volumetrics, and a stylized look in its own right. 0 is continuous.
+
+R253 (review) -- a Coded Shader in a volume chain runs its program.
+The sampler built its evaluator with none of the material's compiled
+programs, a node with no program reads zeros, and a coded Density
+marched an empty container without a word. `march` hands every sample
+the container material's programs; the shader's inputs read the
+sample's context like every other node of the chain, and its
+derivatives read zero (a march's samples are no pixel grid).
 """
 
 import numpy as np
@@ -661,7 +669,7 @@ def _fill_volume_context(ctx, P, lo, hi, frame, pix):
 
 
 def _sample_volume(vnode, graph, textures, settings, P, lo, hi,
-                   voxels=0, frame=None, pix=None):
+                   voxels=0, frame=None, pix=None, programs=None):
     """Evaluate one volume node at world points P.
 
     Returns dict with sigma (n,3) extinction, scatter (n,3) albedo x
@@ -676,6 +684,11 @@ def _sample_volume(vnode, graph, textures, settings, P, lo, hi,
     and `pix` the flat pixel index of each sample's ray: together they
     give the chain Window/Camera/Object coordinates, the clock and the
     Object Info fields (R226).
+
+    `programs` are the container material's compiled Coded Shader
+    programs, by graph id (`Material.programs`): a Coded Shader upstream
+    of the volume node runs its program at every sample (R253 review;
+    without them it read zeros -- see the evaluator's construction below).
     """
     from .nodeeval import RGBA, VALUE, GraphEvaluator, ShadeContext
     n = P.shape[0]
@@ -693,7 +706,20 @@ def _sample_volume(vnode, graph, textures, settings, P, lo, hi,
     ctx.uv = gen[:, :2].astype(np.float32)
     _fill_volume_context(ctx, ctx.P, lo, hi, frame, pix)
     ctx.settings = settings
-    ev = GraphEvaluator(graph, ctx, images=textures or {})
+    # R253 (review): the material's own programs. This evaluator was
+    # built with none, n_halcyon_code answers zeros for a node with no
+    # program, and a Coded Shader feeding Density marched an empty
+    # container -- no volume in the frame and nothing in `problems` (a
+    # zero is a value, not a failure). The shader's inputs read THIS
+    # context, as every other node of the chain does: the sample point
+    # as vPosition, the box coordinate as vObject (its xy as vUV), the
+    # ray as I and vView, the ray's pixel as gl_FragCoord and vScreenUV,
+    # the eye, the clock -- and ShadeContext's defaults for what a point
+    # in a medium has none of (the normals, the tangent, depth, facing,
+    # the vertex colour). Its derivatives read zero here: the batch is
+    # no pixel grid (n_halcyon_code, shaders.builtins.Ctx.grid)
+    ev = GraphEvaluator(graph, ctx, images=textures or {},
+                        programs=programs)
     kind = vnode.get('bl_idname')
     model = node_model(vnode)
     density = np.maximum(_read(ev, vnode, 'Density', VALUE, 1.0, n), 0.0)
@@ -891,6 +917,11 @@ def march(img, scene, st, gbuf, vp, eye, w, h, bvh=None, sel_mask=None,
                 grid_spec = None
         vframe = VolumeFrame(eye=eye, width=w, height=h, time=clock[0],
                              frame=clock[1], obj=ob, view_matrix=view_m)
+        # R253 (review): the container material's compiled Coded Shader
+        # programs ride down to every sample's evaluator (None on a
+        # material built by hand: the evaluator takes that as none)
+        progs = getattr(mats[_vi], 'programs', None) \
+            if 0 <= _vi < len(mats) else None
         shape = node_shape(vnode)
         voxels = node_voxels(vnode)
         model = node_model(vnode)
@@ -941,7 +972,7 @@ def march(img, scene, st, gbuf, vp, eye, w, h, bvh=None, sel_mask=None,
             Pv = P[liveT]
             sm = _sample_volume(vnode, graph, textures, st, Pv, lo, hi,
                                 voxels=voxels, frame=vframe,
-                                pix=pix[idx][liveT])
+                                pix=pix[idx][liveT], programs=progs)
             bands = sm['bands'] or bands
             if sm['problems']:
                 problems.setdefault(_vi, set()).update(sm['problems'])

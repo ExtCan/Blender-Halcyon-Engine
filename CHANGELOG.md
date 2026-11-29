@@ -857,12 +857,37 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   units are all within one code of the CPU device. No new texel and no
   signature change; an ordinary Area lamp moves by under 0.002 codes, a frame
   without an Area lamp is the same shader text and the same picture bitwise,
-  and CPU-device frames do not move. The simulator learned a driver's asin and
-  acos (`tests/fakedevice.driver_trig`, measured equal to llvmpipe's to
-  2.4e-7): the suite's Size 0 proof had passed with NumPy's exact asin and
+  and this change moves no CPU-device frame. The simulator learned a driver's
+  asin and acos (`tests/fakedevice.driver_trig`, measured equal to llvmpipe's
+  to 2.4e-7): the suite's Size 0 proof had passed with NumPy's exact asin and
   fails by 3.5% to 10% under a driver's on the old contour, and runs under
   both now (`tests/test_r254_area_contour.py`, `tests/test_r254_ray_road.py`
   test_f).
+- **A small or distant Area lamp on the CPU device.** The GPU fix above
+  measured the CPU device on the way: its Area form factor, the reference
+  every GPU proof is held to, was itself wrong for a face tiny against its
+  distance. `core/lights.area_inp` ran BI's `area_lamp_energy` verbatim, in
+  doubles: acos of the dot of two normalised corner vectors. The acos of a
+  number that close to 1 loses the arc and the outline's terms cancel to (side
+  / distance)^2, so the error grew as the cube of distance / shortest side:
+  under 0.003% of the lamp's peak out to 2 000 sides, 1% at 13 000 (disc) to
+  34 000 (square), 11% for a Size 0 disc 600 units away -- a pixel 2.8 codes
+  off on average and up to 17, as grain. `lights.area_stokes` now takes each
+  edge from the exact edge vector between two corner offsets, as the GPU twin
+  does: the cross product for the edge plane, atan2 of its length and the dot
+  product for the arc. It is the same sum over the same polygon. Against that
+  sum carried at fifty digits, for square, disc, rectangle and ellipse out to
+  a distance of 100 000 shortest sides: worst 5e-11 of the peak (was 28% to
+  370%); what is left is 3e-16 to 5e-16 x distance / shortest side. An
+  ordinary Area lamp's CPU frame is the frame it was -- twelve of thirteen
+  test frames bitwise, three values one float32 step apart in the thirteenth
+  -- and a Size 0 lamp 40 units away moves by 0.004 codes; only past the old
+  horizon does a picture change. The GPU road's text is untouched, and past a
+  ratio of 10 000 it is now compared with a reference better than itself. No
+  pin changed (the compiled-C 76.5325 and the exact zeros of
+  `tests/test_render.py` among them); the contour is 30% faster. Not verified
+  in real Blender (`tests/test_r254_area_cpu.py`, 68 checks, 15 of 15
+  mutations caught; `docs-dev/r254/area-cpu.md`).
 - **The Ground Plane reads a lamp's flags.** It was the last reader of the
   lamp list that ignored them: a Negative lamp brightened the infinite Ground
   Plane it should darken, an Only Shadow lamp lit it and its shadow never fell
@@ -1186,6 +1211,14 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   - With the GPU Rasteriser on, on a real driver only: a device-baked map may
     sit one ulp of NDC z from the CPU fill's (up to 1.3e-4 world units at the
     far end of a spot's range). Unmeasured on hardware.
+- **Pictures that change: the CPU device, an Area lamp tiny against its
+  distance.** Past a distance of roughly 10 000 times the lamp's shortest
+  side (a Size 0 lamp, which lights as 0.02, 200 units away) the grain of the
+  old arithmetic is gone: a Size 0 disc at 300 units moves by up to 1.6
+  codes, at 600 units by up to 17. Nearer than that nothing visible moves (a
+  Size 0 disc at 40 units: 0.004 codes; an ordinary lamp: bitwise, or one
+  float32 step in a handful of values). Reason: the form factor lost the cube
+  of distance / side.
 - **Unchanged, by proof.** A lamp of size 0 under Shadow Maps at Softness 1 or
   less, at any Samples; hard traced shadows; every frame with shadows off.
   Real Blender against the add-on as it was before the audit: a default Point
@@ -5108,10 +5141,12 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   a Halcyon Volume's Density gives extinction 0.5, the coded shader that
   writes 0.5 gives 0: the volume is not there) and the Anime Shader's
   two bakes, `bake_anime_ramp` and `bake_face_sdf` (the Shadow Ramp and
-  Face Shadow (SDF) tables come out all zero). A `uniform sampler2D` has
-  no road to an image -- nothing in the add-on writes the socket's
-  `halcyon_image_key` -- and `texture()` on the unbound sampler raises
-  inside `prog.run` (`'numpy.ndarray' object has no attribute
+  Face Shadow (SDF) tables come out all zero) -- closed since by their
+  own entry below ("A Coded Shader upstream of a volume node, and behind
+  the Anime Shader's ramp and face map, runs its program"). A `uniform
+  sampler2D` has no road to an image -- nothing in the add-on writes the
+  socket's `halcyon_image_key` -- and `texture()` on the unbound sampler
+  raises inside `prog.run` (`'numpy.ndarray' object has no attribute
   'sample'`); the evaluator swallows that, the node reads zero, and
   where a material's evaluator errors are printed (`node evaluator:
   ...`) the world road reads neither `ev.unsupported` nor `ev.errors`,
@@ -6614,6 +6649,201 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   is; 300 seeded constant expressions whose declared size, value in the
   body of the shader at 1, 4 and 7 lanes, and value in plain Python agree;
   what a frame cannot compute being no size).
+- **A Coded Shader upstream of a volume node, and behind the Anime
+  Shader's ramp and face map, runs its program (it read zeros: an empty
+  container, two tables of zeros).** The three evaluators the world-tree
+  entry above left. Every evaluator of a material's graph is handed the
+  material's compiled Coded Shader programs (`Material.programs`, by
+  graph id) -- but three were built with none:
+  `core/volume._sample_volume`, which every march sample of a volume
+  container is read through, and the Anime Shader's two bakes,
+  `core/nodeeval.bake_anime_ramp` and `bake_face_sdf`, which resolve
+  whatever feeds Shadow Ramp and Face Shadow (SDF) once into a table the
+  lamp loop samples. `n_halcyon_code` answers zeros for a node with no
+  program, so a Coded Shader upstream of any of the three read zero --
+  and a zero is a value, not a failure: the march's `problems` stayed
+  empty and nothing was printed. *Wrong picture or fallback: the wrong
+  picture, and nothing said.* Each was reproduced at the picture level
+  first, the real node class (stand-in sockets) through the real
+  `serialize_tree`, against the same value from stock nodes. *The
+  volume*: the demo scene at 120x90 with a fog box whose Volume
+  Absorption (Color 0.2) takes its Density from a shader that writes 0.5
+  -- the frame was the frame with no container in it, bit for bit, where
+  a Value node at 0.5 changes 2112 of the 10800 pixels (up to 0.81).
+  *The ramp*: the demo Ball under an Anime Shader whose Shadow Ramp is a
+  shader writing `vec4(vUV, 0.0, 1.0)` -- the table was all zeros and
+  all 339 pixels of the Ball (96x72) differed from the frame of Texture
+  Coordinate > UV in the node's place, up to 0.76. *The face map*: the
+  same shader into Face Shadow (SDF) with the key 2.2 radians round --
+  312 pixels of the Ball wrong, up to 0.43. (1) *The march hands its
+  samples the container material's programs.* `_sample_volume` takes
+  `programs` and builds its evaluator over them; `march` reads them off
+  the material `scene_volumes` names by index (None on a material built
+  by hand: the evaluator takes that as none). Node groups needed nothing
+  more, as in the world tree: a program is filed under its node's path
+  and `group_evaluator` hands its sub-evaluator the same dict. (2) *The
+  bakes take the material's programs, from all four callers*: the
+  frame's pre-bake of the ramp (`core/render.render`), the node's own
+  evaluation (`n_anime_shader` hands on `ev.programs` -- the only bake
+  of the face map on the CPU road), and the two the deferred plan makes
+  for its atlases (`gpu/shade.plan_frame`). (3) *The tables' cache holds
+  the programs.* Each table is cached ON the graph dict under a
+  fingerprint (`_anime_ramp_sig`) of the graph's nodes and the pixels of
+  the images they name. An edited source was already another key for a
+  node of the material's own tree -- the exporter writes the resolved
+  source into `props.source_text`, and a re-export is a fresh dict with
+  no table on it at all -- but WHETHER the bake had the programs was not
+  in it: a table baked by a caller that had none is zeros under the same
+  key, and with no image in the scene the cached table was returned
+  without a look at the key (the rule that keeps an imageless caller
+  from clobbering a real bake). The fingerprint's node loop also stops
+  at the material's own tree, so nothing inside a node group was in it.
+  The key holds `_programs_sig(programs)` now -- (graph id, language,
+  source) of each program, sorted -- the spec records it, and the
+  imageless shortcut asks for the same programs before it answers. A
+  program's id is its node's whole path, so a Coded Shader inside a
+  group is in the fingerprint through its program. {} and None are the
+  same (no) programs, and a graph with no Coded Shader bakes and caches
+  as it did. (4) *The device's two atlases are keyed on their texels.*
+  Following the tables to the device found a key that was wrong for
+  stock nodes too. `plan_frame` uploaded them under `('animeramp', n,
+  sums)` and `('facesdf', n, sums, frames)`, each sum
+  `round(float(l[::5, ::7].sum()), 4)` of a table, and
+  `device.upload_cached` answers a key it has seen with the texture it
+  holds. A ramp edited to another of the same sum -- red and blue
+  swapped, (0.9, 0.4, 0.2) to (0.2, 0.4, 0.9) -- re-planned (the plan's
+  signature hashes the graph), re-baked, and drew the ramp from BEFORE
+  the edit on the device: all 339 pixels of the Ball, up to 0.53 off the
+  CPU's frame, with an RGB node as with a Coded Shader.
+  `gpu/shade._texel_key` is a table's shape and a digest of every texel.
+  (5) *What the inputs read at a volume sample: the sample's context, as
+  every other node of the chain reads it.* Nothing was added to that
+  context. `vPosition` / `P` / `worldPos` is the sample point (the
+  voxel's centre under Voxels), `vObject` its coordinate in the
+  container's box (Texture Coordinate's Generated) and `vUV`, under each
+  of its names, that coordinate's xy; `I` runs from the eye to the
+  sample (Camera Data's View Vector), `vView` / `V` back along it, and
+  `vCamera` is the eye; `gl_FragCoord` is the centre of the ray's pixel
+  (z 0, w 1), `vScreenUV` that over the frame's WIDTH (the surface
+  road's own rule: its x is Texture Coordinate > Window's) and
+  `iResolution` the frame; `iTime` and `iFrame` are the scene's clock,
+  which the march already carried down, so a coded density animates.
+  What a point in a medium has none of reads the context's default:
+  zeros for `vNormal` / `N` / `normal`, `vGeoNormal`, `vTangent`,
+  `vBitangent`, `vDepth`, `vBackfacing`, `vRandom` and `vUV2`, white for
+  `vColor`. `dither4x4` is the ray's pixel's, and `discard` is not read
+  (a density has no alpha to cut; a lane that left at it hands on what
+  it had written). *Derivatives read zero there.* `dFdx` / `dFdy` /
+  `fwidth` difference the lanes of a batch as the pixels of one surface,
+  and a march's batch is each ray's own point in the medium, at its own
+  depth, for whichever rays are live in this band, region and step: with
+  the programs handed down and nothing else changed, a density that
+  reads a derivative, rendered in three bands, differed from the whole
+  frame in 114 pixels (up to 0.38). `shaders/builtins.Ctx.grid` says
+  whether the lanes are such a grid; `n_halcyon_code` clears it for a
+  volume sample, and a surface batch differences as it did. A program
+  that RAISES when it runs is named by the march's own line, once a
+  frame (`[Halcyon] volume 'Fog': its chain has problems --
+  HALCYON_CodeNode: ...`); one that does not compile has no program, the
+  export warns by the node's id as it did, and the chain reads the zeros
+  such a node reads on every road. None of the 29 inputs raises: the
+  test runs them all with the evaluator's STRICT switch on. (6) *What
+  the inputs read in a bake: the sweep.* `vUV` (under each of its
+  names), `vUV2` and the xy of `vObject` are the bake's (u, v) -- for
+  the ramp u the light term and v the row, swapped under Sparking! ZERO
+  as the bake swaps them; for the face map the map's own UV. Everything
+  else reads the context's default: zeros (no position, no normal, no
+  ray, no eye, no pixel -- derivatives read zero and `dither4x4` hands
+  its value on), `vColor` white, `iResolution` (0, 0, 1), `iTime` 0 and
+  `iFrame` 1 (a table is baked once; the node's own docstring says a
+  clock-driven ramp bakes its first frame). (7) *The GPU device refuses
+  nothing here, and is right.* Neither is a road it cannot take, because
+  it takes neither: containers are marched on the CPU over the shared
+  G-buffer on both devices, and the deferred pass samples the texels the
+  CPU baked -- the chain behind Shadow Ramp and Face Shadow (SDF) is
+  never emitted, so the pass of such a material holds none of the
+  shader's text, and a ramp written in HLSL bakes and plans like any
+  other. Where the pass would have to RUN the shader it refuses by name,
+  as before (the same HLSL node into Diffuse Color: `HALCYON_CodeNode
+  HLSL needs translating first`), and the CPU draws the material.
+  *Pictures that change*: a volume whose chain holds a Coded Shader
+  marched zeros in the node's place (a coded Density: no container at
+  all) and marches the shader now, on both devices; an Anime Shader
+  whose ramp or face map comes from a Coded Shader shaded from a table
+  of zeros and shades from the shader's. On the GPU device, a ramp or a
+  face map edited to another whose sampled sum is the same is the new
+  one (stock nodes included). Nothing else moves: a material with no
+  Coded Shader is evaluated over the same (no) programs, bakes the same
+  tables and caches them as it did, and a surface batch's derivatives
+  are what they were. The suite, `python3 -m halcyon.tests.run_all`, the
+  checks compared line by line: on `claude-cloud` at `2eeb421`, 14141
+  checks pass and 32 FAIL lines are printed before (each the
+  `halcyon-1.89.0.zip` no fresh container has beside the package), 14210
+  pass and the same 32 lines after, in the same order -- no check is
+  lost and the 69 more are the new ones; merged with `claude-cloud` at
+  `0459e6b`, 14428 pass and the same 32 lines. Pinned in
+  `test_code_node_in_a_volume_chain` (30 checks) and
+  `test_code_node_in_the_anime_bakes` (39 checks) of
+  `tests/test_r253_review.py`, with the real Coded Shader, Halcyon
+  Volume and Anime Shader classes through the real `serialize_tree`.
+  *The volume*: the reported sample (a coded Density of 2.5 under Color
+  0.2 is extinction (2, 2, 2), bit for bit the Value node's; handed no
+  programs it is (0, 0, 0) with `problems` empty); the frame of the
+  coded Density against the Value node's, bit for bit, and the same
+  material without its programs the frame of no container; `vObject.z *
+  0.8 + 0.1` against Texture Coordinate > Separate XYZ > Multiply > Add
+  and a linked uniform against a Value node, bit for bit; Volume
+  Scatter, Principled Volume and the Halcyon Volume on a coded Density,
+  Color and Emission Color; a node group, and the same-named pair across
+  trees; the compile warning; the run-time failure named; the 29 inputs,
+  each held bit for bit (negative components included) to the stock node
+  that reads the same field at a volume sample, or to the value worked
+  out from the sample itself; the derivatives, the dither, `discard`,
+  and a surface batch still differencing; Voxels; three bands of a
+  density that reads its pixel against the whole frame; the pickled
+  material; `iTime`; and on the stand-in driver the device's frame of
+  the coded container, bit for bit its frame of the Value node's and
+  within 1e-5 of the CPU's (the shading twin's rounding: 3.8e-6 at most
+  on these frames), and an edited source followed with every cache left
+  warm (the surfaces are planned again: the plan's signature hashes
+  every material's graph, a container's with them). *The bakes*: both
+  tables against the stock node's, bit for bit, and zeros without the
+  programs; both frames against the stock node's, bit for bit; a ramp
+  written as arithmetic, a linked uniform and the Sparking! ZERO sweep;
+  a ramp and a face map on one node from two Coded Shaders; a node
+  group; the node's own bake and a second frame that bakes nothing; the
+  cache (the same programs a hit, no programs or other programs another
+  table, with and without images in the scene, a program swapped for one
+  of another source or language, two programs swapped between two nodes,
+  a program inside a group, and the plain graph as it was); the compile
+  warning; the 29 inputs in both bakes; three bands; the pickled
+  material; and on the device's road the atlas texel for texel the CPU's
+  table, the pass free of the shader's text, the HLSL ramp planned
+  beside the HLSL colour refused by name, the device's frames of the
+  coded ramp and face map within that 1e-5 of the CPU's, the two keys of
+  two ramps that share a sum, and the edits of a ramp and of a face map
+  followed with every cache left warm. Twenty-six mutations each fail
+  them: the march not handing the programs down, handing another
+  material's or an empty dict, and the sampler building its evaluator
+  without them; a volume batch offered to the program as a pixel grid,
+  no batch offered as one, and the derivative not asking; either bake
+  building its evaluator without the programs, the node not handing its
+  own to either bake, the frame's pre-bake without them or with another
+  material's, and either of the plan's bakes without them; the
+  fingerprint without the programs, either imageless shortcut not asking
+  about them, either spec not recording them, and the programs' key
+  without the source, the language or the node; either atlas keyed on
+  the sampled sum again, and the texel key the shape alone. *Seen from
+  the same probes and left*: a node that RAISES inside a bake's chain
+  says nothing -- the bakes read neither `unsupported` nor `errors` of
+  their evaluator, so the unbound sampler of the world-tree entry
+  (`uniform sampler2D` into Shadow Ramp) bakes zeros in silence where
+  the same shader in a volume chain is named by the march. A face-mapped
+  Anime material is planned twice: the face table lands on the graph
+  during the first plan and the plan's signature hashes the graph (three
+  frames of one export on the stand-in driver: two plans, where a ramp,
+  pre-baked before the plan, makes one); the pictures are the same. And
+  the world's node context still has no clock (the world-tree entry).
   dividend times 1e30. A float vector built from ints alone is held as an
   int array and arithmetic on it runs in float64 -- why the quotient
   keeps its dtype. Pinned in `tests/test_shaders.py` (four tests, 66
@@ -7292,6 +7522,28 @@ What headless cannot prove, per feature (the fakebpy / fakeblender stubs validat
   Bump node inside another Bump's height chain is not in the deferred
   pass yet") with the CPU's frame, and an Adaptive anti-aliased frame of
   a material whose upstream Bump sits in a node group.
+- A Coded Shader in a volume chain and behind the Anime Shader's ramp
+  and face map, in the UI and on a driver. The fix is proven headless
+  and in a real Blender 5.2.2 as the `bpy` module in background -- the
+  registered nodes through `export_material` (the coded frame bit for
+  bit the stock node's on Volume Absorption, Volume Scatter, Principled
+  Volume and the Halcyon Volume, and on both sockets of the Anime
+  Shader), and real F12s of the registered engine at 160x120 on the CPU
+  device: a cube container with a coded Density was 2476 pixels off its
+  Value-node frame under Volume Absorption and 2606 under the Halcyon
+  Volume before, and is that frame bit for bit; a UV sphere under the
+  Anime Shader was 876 pixels off its Texture Coordinate frame for a
+  coded Shadow Ramp and 527 for a coded Face Shadow (SDF) before, and is
+  that frame bit for bit -- never in the UI and never on a GPU. Open
+  there: the rendered viewport following an edit of the Text after
+  Compile, for a container and for a ramp; a coded container at a real
+  frame size through the worker pool, where each band is its own
+  process; the march's console line for a coded shader that raises
+  (`[Halcyon] volume '...': its chain has problems -- HALCYON_CodeNode:
+  ...`) and the F12 report carrying it; an animated coded Density across
+  frames; and on a real driver the ramp and face atlases under their new
+  keys -- a coded ramp drawn from the uploaded table, and a ramp edited
+  to another of the same sum drawn after the edit.
 
 *World Light: the sky's own sun or moon lights the scene.*
 

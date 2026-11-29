@@ -183,6 +183,9 @@ units is tabulated to show there is no second one.
   `core/lights.py`'s arithmetic is outside this package and every CPU
   picture would move in the last bits; the parity proofs above stay inside
   the range where the reference is good to 0.05%.
+  **Since fixed (`area-cpu.md`).** `lights.area_stokes` is that edge form
+  in float64: 5e-11 of the peak at a ratio of 100 000, the CPU the more
+  exact road at every ratio, ordinary CPU frames bitwise where they were.
 - **Pictures that change.** Every GPU-device frame with an Area lamp, and
   only those. A lamp that was drawn wrong (past the 6e-3 bar from a side
   / distance of roughly 1/300 for a disc and 1/500 for a square in the

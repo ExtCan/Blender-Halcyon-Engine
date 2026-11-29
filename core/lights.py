@@ -2081,16 +2081,17 @@ def sample(light, P, settings, area_sample=None):
 AREA_DISC_SIDES = 16
 
 #: the shortest side an area lamp LIGHTS with (world units). The Stokes
-#: contour sums the arc angles between unit vectors to the lamp's
-#: corners and multiplies by dist^2 / A; on a face much smaller than
-#: this the arcs are rounding noise and A is nearly zero -- a Size 0
-#: lamp (Blender lets it be typed) lit the scene with noise seventy-six
-#: times too bright, and the float32 GLSL twin broke fifty times sooner
-#: (3% off the CPU at 0.005, 84% at 0.001). The far-field energy does
-#: not depend on the size at all (BI's area lamp is total-power-like),
-#: so a face clamped here IS the small lamp, drawn cleanly. One
-#: constant for the three places that build the face: area_emit_area,
-#: area_corners and the GLSL rectangle (gpu/material._area_function).
+#: contour of the day summed the arc angles between unit vectors to
+#: the lamp's corners and multiplied by dist^2 / A; on a face much
+#: smaller than this the arcs were rounding noise and A is nearly zero
+#: -- a Size 0 lamp (Blender lets it be typed) lit the scene with
+#: noise seventy-six times too bright, and the float32 GLSL twin broke
+#: fifty times sooner (3% off the CPU at 0.005, 84% at 0.001). The
+#: far-field energy does not depend on the size at all (BI's area lamp
+#: is total-power-like), so a face clamped here IS the small lamp,
+#: drawn cleanly. One constant for the three places that build the
+#: face: area_emit_area, area_corners and the GLSL rectangle
+#: (gpu/material._area_function).
 #:
 #: The clamp bounds the FACE, not the float32 error of a contour: that
 #: follows distance / side, so a 0.02 face is only as good as the
@@ -2102,8 +2103,19 @@ AREA_DISC_SIDES = 16
 #: on real OpenGL) and 91% to 147% at 40. gpu/material._area_function
 #: now takes each arc from the exact edge vector: 0.004% of the peak
 #: at 6 units and 0.04% at 40 with either asin, about 2e-7 x distance
-#: / shortest side (docs-dev/r254/area-contour.md, which also gives
-#: this float64 contour's own, much farther horizon)
+#: / shortest side (docs-dev/r254/area-contour.md).
+#:
+#: Correction (docs-dev/r254/area-cpu.md): that write-up also gave THIS
+#: float64 contour a horizon of its own, and it had one -- acos of the
+#: dot of two unit vectors, off by 3e-16 (square) to 4e-15 (disc) x
+#: (distance / shortest side)^3 of the peak: 1% at a ratio of 13 000
+#: to 34 000, a tenth of the peak for a Size 0 disc (this 0.02 face)
+#: 600 units away, where the rebuilt twin was the more exact road.
+#: area_stokes takes each arc from the exact edge vector too: 3e-16 to
+#: 5e-16 x distance / shortest side, 5e-11 of the peak at a ratio of
+#: 100 000. In float64 a face far under the clamp would now draw
+#: cleanly (1e-6 at 6 units: 7e-10 of its peak); the clamp stays, for
+#: A and for the float32 twin, and because both roads light one face
 AREA_MIN_SIDE = 0.02
 
 
@@ -2171,48 +2183,48 @@ def area_corners(light, dtype=np.float64):
     return pos[None, :] + hx[None, :] * cs[:, None] + hy[None, :] * sn[:, None]
 
 
-def area_inp(light, P, N, want_back=False):
-    """BI's area lamp energy -- shadeoutput.c area_lamp_energy, verbatim.
+def area_stokes(light, P, N):
+    """The Stokes contour sum of an area lamp's face, (n,) float64:
+    area_lamp_energy's `fac`, before dist^2 / A, the front test and
+    Gamma (area_inp applies those).
 
-    The Stokes contour integral over the lamp face's corners, in
-    DOUBLE precision exactly as the C (the acos of near-parallel unit
-    vectors is why BI used doubles here): for each edge, the arc angle
-    times the normal's projection on the edge plane's normal. The sum
-    replaces N.L as the diffuse shader input `inp`, and the specular
-    term is multiplied by it -- shade_one_light's LA_AREA branches.
+    BI's sum, term for term: over the face's edges, the arc between
+    the two corners as the point sees them times the normal's
+    projection on the edge plane's normal. Only the way each term is
+    reached differs from the C. area_lamp_energy normalises the
+    vectors to the corners and takes acos(dot(a, b)) and the
+    normalised cross(a, b). Far from a small face those unit vectors
+    agree in all but their last digits: the acos of a near-1 dot sheds
+    1.1e-16 / arc^2 of the arc, and the terms -- each of order side /
+    distance -- cancel to (side / distance)^2, so that form was off by
+    3e-16 (square) to 4e-15 (disc) x (distance / shortest side)^3 of
+    the lamp's peak: 1% at a ratio of 13 000 to 34 000, where the
+    float32 GLSL twin (rebuilt first, gpu/material._area_function) was
+    already the more exact road. So each edge is taken from the exact
+    edge vector e = o_b - o_a between two corner OFFSETS, as the twin
+    takes it. With q = P - pos and u_c = q - o_c (so u_b = u_a - e):
 
-    Scaled and shaped as area_lamp_energy_multisample at one sample
-    (the 2.79 default, and the exact integral -- the jittered tiles
-    only Monte-Carlo the same quantity):
+        u_a x u_b = cross(e, u_a)
+        arc       = atan2(|u_a x u_b|, dot(u_a, u_b))
+        fac      += arc * dot(vn, u_a x u_b) / |u_a x u_b|
 
-        inp = pow(stokes * areasize, k),  areasize = dist^2 / A
-
-    with `dist` the lamp's Distance (decay_end), A the face's emitting
-    area (area_emit_area) and `k` the 2.79 area lamp's Gamma. A point
-    behind the lamp's plane gets 0 (single sided). The rectangle
-    shapes run BI's four corners bitwise; R225: DISK/ELLIPSE run the
-    same contour over the equal-area polygon of area_corners, so a
-    round lamp lights like a round lamp (the era formula only knew
-    corners, so it gets more of them). lamp_get_visibility gives an
-    area lamp visifac 1.0 (its falloff switch is skipped): the ONLY
-    distance behaviour an area lamp has is this form factor's.
-
-    Returns (n,) float32; with `want_back`, (front, back) where back
-    is the same energy through the flipped normal -- BI's translucency
-    reruns the whole lamp loop with vn negated, and the Stokes sum is
-    linear in vn so both sides fall out of one contour.
+    No unit vector is subtracted from another and no acos sees a
+    near-1 argument: every term is good to a few ulps of ITSELF, so
+    what is left is 3e-16 to 5e-16 x distance / shortest side of the
+    peak (5e-11 at a ratio of 100 000). atan2 where the twin has the
+    asin series and acos: float64 has an atan2 good at every angle, so
+    there is no switch to cross. The old form survives, verbatim, as
+    the reference of tests/test_r254_area_cpu.py; docs-dev/r254/
+    area-cpu.md has the measurements.
     """
     n = P.shape[0]
     pos = np.asarray(light.position, np.float64)
-    d = np.asarray(light.direction, np.float64)
-    d = d / max(float(np.linalg.norm(d)), 1e-12)          # lar->vec
-    corners = area_corners(light)
-    P64 = P.astype(np.float64)
-    vec = []
-    for c in corners:
-        v = P64 - c[None, :]                              # VECSUB(v, co, area)
-        v /= np.maximum(np.sqrt((v * v).sum(axis=1)), 1e-300)[:, None]
-        vec.append(v)
+    # the corners as OFFSETS from the lamp's position. The subtraction
+    # is exact wherever the position dwarfs the face (Sterbenz), so
+    # this is the polygon area_corners always described
+    offs = area_corners(light) - pos[None, :]
+    q = P.astype(np.float64) - pos[None, :]
+    u = [q - o[None, :] for o in offs]                    # VECSUB(v, co, area)
     # BI shades in a flipped frame: shade_input_set_normals negates
     # normals to lie ALONG the view ray (dot(facenor, view) >= 0 with
     # view camera->point), so shade_one_light's vn points AWAY from
@@ -2224,14 +2236,60 @@ def area_inp(light, P, N, want_back=False):
     # gives the positive contour).
     vn = -N.astype(np.float64)
     fac = np.zeros(n, np.float64)
-    nc = len(vec)
+    nc = len(u)
     for i in range(nc):
-        a, b = vec[i], vec[(i + 1) % nc]
-        cr = np.cross(a, b)
-        cr /= np.maximum(np.sqrt((cr * cr).sum(axis=1)), 1e-300)[:, None]
-        # saacos_d: acos clamped into its domain
-        ang = np.arccos(np.clip((a * b).sum(axis=1), -1.0, 1.0))
-        fac += ang * (vn * cr).sum(axis=1)
+        j = (i + 1) % nc
+        cr = np.cross((offs[j] - offs[i])[None, :], u[i])
+        cl = np.sqrt((cr * cr).sum(axis=1))
+        ang = np.arctan2(cl, (u[i] * u[j]).sum(axis=1))
+        # a point ON a corner has no plane with the two edges that meet
+        # there: both cross products are exactly zero and the terms
+        # drop, as they did when the C normalised a zero vector. (ON an
+        # edge the contour is singular -- its limit depends on the side
+        # it is approached from -- and the value is finite and
+        # arbitrary, in this arithmetic as in the C's.)
+        fac += ang * ((vn * cr).sum(axis=1) / np.maximum(cl, 1e-300))
+    return fac
+
+
+def area_inp(light, P, N, want_back=False):
+    """BI's area lamp energy -- shadeoutput.c area_lamp_energy.
+
+    The Stokes contour integral over the lamp face's corners, in
+    DOUBLE precision as the C: for each edge, the arc angle times the
+    normal's projection on the edge plane's normal (area_stokes: the
+    C's sum, each term reached from the exact edge vector instead of
+    the acos of two unit vectors, which even in doubles gave out for a
+    face small against its distance). The sum replaces N.L as the
+    diffuse shader input `inp`, and the specular term is multiplied by
+    it -- shade_one_light's LA_AREA branches.
+
+    Scaled and shaped as area_lamp_energy_multisample at one sample
+    (the 2.79 default, and the exact integral -- the jittered tiles
+    only Monte-Carlo the same quantity):
+
+        inp = pow(stokes * areasize, k),  areasize = dist^2 / A
+
+    with `dist` the lamp's Distance (decay_end), A the face's emitting
+    area (area_emit_area) and `k` the 2.79 area lamp's Gamma. A point
+    behind the lamp's plane gets 0 (single sided). The rectangle
+    shapes run BI's four corners in its order; R225: DISK/ELLIPSE run
+    the same contour over the equal-area polygon of area_corners, so a
+    round lamp lights like a round lamp (the era formula only knew
+    corners, so it gets more of them). lamp_get_visibility gives an
+    area lamp visifac 1.0 (its falloff switch is skipped): the ONLY
+    distance behaviour an area lamp has is this form factor's.
+
+    Returns (n,) float32; with `want_back`, (front, back) where back
+    is the same energy through the flipped normal -- BI's translucency
+    reruns the whole lamp loop with vn negated, and the Stokes sum is
+    linear in vn so both sides fall out of one contour.
+    """
+    pos = np.asarray(light.position, np.float64)
+    d = np.asarray(light.direction, np.float64)
+    d = d / max(float(np.linalg.norm(d)), 1e-12)          # lar->vec
+    P64 = P.astype(np.float64)
+    fac = area_stokes(light, P, N)
     dist = max(float(getattr(light, 'decay_end', 25.0)), 1e-6)
     areasize = dist * dist / area_emit_area(light)
     k = float(getattr(light, 'area_gamma', 1.0) or 1.0)
