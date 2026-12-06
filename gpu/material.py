@@ -4706,6 +4706,165 @@ def _shader_sides(node, idname, values):
     return links, idname in ADDING_COMPOSITORS, lone_ok
 
 
+#: R256: the least weight total a blend may leave its master shaders
+#: while that total changes from pixel to pixel: ten times the floor
+#: closure_to_surface divides the lobes' weights by (`norm_w`). Under
+#: that floor the shares stop summing to one, and every parameter the
+#: frame bakes scales down with the total
+WEIGHT_FLOOR = 1e-5
+
+
+def _factor_reach(node, name, top):
+    """(least, most, moves) of a blend factor the evaluators clamp to
+    0..`top`: the socket's own number where nothing is linked to it, and
+    anything in the range -- another value at the next pixel -- where
+    something is."""
+    sock = _socket(node, name)
+    if sock is None:
+        return 0.0, 0.0, False
+    if sock.get('link'):
+        return 0.0, top, True
+    try:
+        v = min(max(float(sock.get('default')), 0.0), top)
+    except (TypeError, ValueError):
+        v = 0.0
+    return v, v, False
+
+
+def _blend_factor_reach(node):
+    """...and the Max Blend's, through its curve where Use Curve is on
+    (nodeeval.n_mx_blend)."""
+    lo, hi, moves = _factor_reach(node, 'Mix Amount', 1.0)
+    if not (node.get('props', {}) or {}).get('use_curve', False):
+        return lo, hi, moves
+    ends = []
+    for name, fallback in (('Lower', 0.25), ('Upper', 0.75)):
+        sock = _socket(node, name) or {}
+        if sock.get('link'):
+            moves = True              # the batch mean of a chain: unknown
+        try:
+            ends.append(float(sock.get('default', fallback)))
+        except (TypeError, ValueError):
+            ends.append(fallback)
+    if moves:
+        return 0.0, 1.0, True
+    from ..core import maxmaps as _MX
+    v = float(np.asarray(_MX.mix_curve(ends[0], ends[1], lo)).reshape(-1)[0])
+    return v, v, False
+
+
+def _reach_mix(a, b, fac):
+    """`a` at 1 - fac and `b` at fac, as _weight_reach reads them."""
+    flo, fhi, fmoves = fac
+    if not (a[2] or b[2]):
+        return 0.0, False, False
+    least = min(a[0] * (1.0 - flo) + b[0] * flo,
+                a[0] * (1.0 - fhi) + b[0] * fhi)
+    if fmoves:
+        # under a factor that moves the total stays put only between two
+        # sides whose totals are one and the same number
+        moves = a[1] or b[1] or a[0] != b[0]
+    else:
+        moves = (a[1] and flo < 1.0) or (b[1] and flo > 0.0)
+    return least, moves, True
+
+
+def _reach_add(a, b, k=(1.0, 1.0, False)):
+    """`a` as it stands plus `b` at k."""
+    klo, khi, kmoves = k
+    moves = a[1] or (b[1] and khi > 0.0) or \
+        (kmoves and (b[1] or b[0] > 0.0))
+    return a[0] + b[0] * klo, moves, a[2] or b[2]
+
+
+def _weight_reach(nodes, link, memo):
+    """(least, moves, lobes) of the closure behind a shader link: the
+    least its weight TOTAL can be at a pixel, whether that total can
+    differ between two pixels, and whether the closure holds a lobe at
+    all. R256.
+
+    Read from the graph alone, by the evaluators' own laws
+    (nodeeval.n_mix_shader, n_add_shader and the five n_mx_ compounds): a
+    shader node is one lobe at weight one, an empty socket is no lobe,
+    and a blend re-weighs its sides by a factor that is a number where
+    its socket is free and anything in its range, pixel by pixel, where
+    it is linked. The Double Sided material's factor moves with the face
+    and the Top/Bottom's with the normal, whatever their sockets hold."""
+    if not link:
+        return 0.0, False, False
+    node = None
+    for _hop in range(64):
+        node = nodes.get(link[0])
+        if node is None or node.get('bl_idname') != 'NodeReroute':
+            break
+        link = next((sk.get('link') for sk in node.get('inputs', ())
+                     if sk.get('link')), None)
+        node = None
+        if not link:
+            break
+    idname = str((node or {}).get('bl_idname', '?'))
+    if idname not in SHADER_COMPOSITORS:
+        return 1.0, False, True
+    key = id(node)
+    if key in memo:
+        return memo[key]
+    memo[key] = (1.0, False, True)    # a ring: the emitters refuse it
+
+    def reach(ln):
+        return _weight_reach(nodes, ln, memo)
+
+    def side(name):
+        return reach((_socket(node, name) or {}).get('link'))
+
+    if idname in ('ShaderNodeMixShader', 'ShaderNodeAddShader'):
+        # both sockets, by position (n_mix_shader, n_add_shader). A Fac
+        # pinned at an end is a factor like any other here: the side it
+        # drops stays in the closure at weight zero, and to the Max
+        # Composite a closure of such lobes is still a layer
+        first, second = ([sk.get('link') or None
+                          for sk in node.get('inputs', ())
+                          if 'Shader' in (sk.get('name'),
+                                          sk.get('identifier'))]
+                         + [None, None])[:2]
+        if idname == 'ShaderNodeMixShader':
+            out = _reach_mix(reach(first), reach(second),
+                             _factor_reach(node, 'Fac', 1.0))
+        else:
+            out = _reach_add(reach(first), reach(second))
+    elif idname == 'HALCYON_MaxBlendNode':
+        out = _reach_mix(side('Material 1'), side('Material 2'),
+                         _blend_factor_reach(node))
+    elif idname == 'HALCYON_MaxDoubleSidedNode':
+        # Facing weighs 1 - t on a face toward the camera and t on one
+        # away: the Back's factor is t or 1 - t, by the face
+        tlo, thi, tmoves = _factor_reach(node, 'Translucency', 1.0)
+        out = _reach_mix(side('Facing'), side('Back'),
+                         (min(tlo, 1.0 - thi), max(thi, 1.0 - tlo),
+                          tmoves or tlo != 0.5))
+    elif idname == 'HALCYON_MaxTopBottomNode':
+        out = _reach_mix(side('Bottom'), side('Top'), (0.0, 1.0, True))
+    elif idname == 'HALCYON_MaxShellacNode':
+        out = _reach_add(side('Base'), side('Shellac'),
+                         _factor_reach(node, 'Color Blend', float('inf')))
+    else:
+        # the Max Composite, layer by layer (n_mx_composite: a layer
+        # with no lobe is no layer)
+        props = node.get('props', {}) or {}
+        out = side('Base')
+        for i in (1, 2, 3, 4):
+            layer = side(f'Material {i}')
+            if not layer[2]:
+                continue
+            if str(props.get(f'mode{i}', 'MIX')) == 'ADD':
+                out = _reach_add(out, layer,
+                                 _factor_reach(node, f'Amount {i}', 2.0))
+            else:
+                out = _reach_mix(out, layer,
+                                 _factor_reach(node, f'Amount {i}', 1.0))
+    memo[key] = out
+    return out
+
+
 def lobe_route_block(graph, values, slot):
     """None when the ONE colour chain the emitters write for `graph` is
     the colour closure_to_surface puts in `slot` ('diffuse' or
@@ -4717,11 +4876,22 @@ def lobe_route_block(graph, values, slot):
     carries: by the factor (e_mix_shader, the Max Blend / Double Sided /
     Top/Bottom / Composite), or by addition (e_add_shader, the Max
     Shellac, a Composite layer in Add mode). For one shader node the two
-    are the same thing, and for master shaders alone they are the same by
-    construction (render.closure_to_surface's master branch). With one of
-    Blender's own BSDF nodes among the leaves they agree only when the
-    blend weighs its sides to a total of one and every such leaf is the
-    slot's lobe at its full weight:
+    are the same thing. For master shaders alone they are the same while
+    every side is linked (the weighted sum IS the colour of
+    render.closure_to_surface's master branch once the weights total one
+    or more), and where a side is empty the emitters write the CPU's own
+    arithmetic over the lobes instead (R256, emit._lobes_by_share: until
+    then they handed the other sides on as if the empty one had taken no
+    weight with it, 0.36 to 1.14 from the CPU's frame). What no colour
+    chain can carry there is refused below: a weight TOTAL that changes
+    from pixel to pixel and can reach zero (_weight_reach) -- the CPU's
+    surface loses its level, its highlight and its opacity with it,
+    which the frame bakes once for the material, from sixteen fragments
+    that can all miss the place (a Max Blend of one Halcyon Shader by a
+    mask that covers a twentieth of the object: 1.69 from the CPU's
+    frame). With one of Blender's own BSDF nodes among the leaves the
+    two agree only when the blend weighs its sides to a total of one and
+    every such leaf is the slot's lobe at its full weight:
 
     * a leaf of another kind tints the slot with a colour that is not in
       it: Mix (Glossy, Diffuse) at Fac 0.5 shaded the Diffuse's surface
@@ -4785,8 +4955,24 @@ def lobe_route_block(graph, values, slot):
         stack += linked
     plain = [n for n in leaves
              if str(n.get('bl_idname', '')).startswith('ShaderNode')]
-    if not comps or not plain:
-        # one shader node, or master shaders alone
+    if not comps:
+        return None                   # one shader node
+    if not plain:
+        # master shaders alone: the emitters carry every weight the
+        # blend gives them (R256), and the frame's baked parameters hold
+        # as long as the weight TOTAL cannot reach zero at one pixel and
+        # not at the next
+        least, moves, lobes = _weight_reach(
+            nodes, find_surface_link(graph), {})
+        if lobes and moves and least < WEIGHT_FLOOR:
+            label = next((c[0] for c in comps if c[2]), comps[0][0])
+            return (f'{label} with an empty side leaves its shader nodes '
+                    f'a weight that changes from pixel to pixel and can '
+                    f'reach zero: there the CPU\'s surface has no level, '
+                    f'highlight or opacity left, and the frame pass bakes '
+                    f'those once for the material -- this material shades '
+                    f'on the CPU exactly (with every side linked it '
+                    f'shades on the driver)')
         return None
     tail = (' -- this material shades on the CPU exactly (Convert to '
             'Halcyon Shader puts it on the driver)')

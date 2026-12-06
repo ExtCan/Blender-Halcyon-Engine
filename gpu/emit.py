@@ -71,6 +71,10 @@ class Emitter:
         #                            ONLY by assemble_frame, so height
         #                            passes, worlds and every other
         #                            Emitter user emit plain literals
+        self.lobe_terms = {}       # R256: a blend node's lobes, read once
+        #                            (_blend_terms), by the node's id()
+        self.lobe_open = set()     # ...and the blends being read right
+        #                            now: one that feeds itself is refused
         self._n = 0
 
     # ---------------------------------------------------------------- helpers
@@ -1075,6 +1079,9 @@ def e_bsdf_transparent(em, node, _i):
 
 
 def e_mix_shader(em, node, _i):
+    if _blend_by_share(em, node):
+        # R256: master shaders weighed against an empty side
+        return _lobes_by_share(em, node)
     fac = em.input(node, 'Fac', FLOAT)
     a = _input_indexed(em, node, 'Shader', 0, VEC4)
     b = _input_indexed(em, node, 'Shader', 1, VEC4)
@@ -1082,6 +1089,8 @@ def e_mix_shader(em, node, _i):
 
 
 def e_add_shader(em, node, _i):
+    if _blend_by_share(em, node):
+        return _lobes_by_share(em, node)      # R256
     a = _input_indexed(em, node, 'Shader', 0, VEC4)
     b = _input_indexed(em, node, 'Shader', 1, VEC4)
     return em.tmp(VEC4, f'{a} + {b}')
@@ -5264,6 +5273,335 @@ def e_mx_xyz_coords(em, node, _i):
     return em.tmp(VEC3, f'{tv} * {tile} + {to}')
 
 
+# ---- R256: a blend of master shaders with an empty side ----------------
+#
+# The frame pass carries ONE colour chain for a material. For master
+# shaders the CPU builds that colour in closure_to_surface's master
+# branch: every master lobe's colour by its SHARE of the weight total
+# (w / max(W, 1e-6)), and the result times W where W passes one -- the sum
+# an Add makes. The blend emitters write the weighted SUM (mix(a, b, f),
+# a + b, base + top * k), which is that colour exactly as long as W is at
+# least one, and W is at least one as long as every side of every blend
+# under the Surface is linked.
+#
+# An EMPTY side takes its share of the weight with it. Until this round
+# the emitters let such a side "drop out" and handed the other one on at
+# full weight, which is the CPU's answer for one node alone and no longer
+# is the moment a second lobe is weighed against it. A Max Composite with
+# an empty Base and two Mix layers of Halcyon Shaders at Amount 0.5 is a
+# third of the first and two thirds of the second on the CPU (weights
+# 0.25 and 0.5) and was half and half on the driver, 0.36 from the CPU's
+# frame; one Add layer at 0.5 over an empty Base drew at half strength
+# what the CPU normalises to full, 1.14 apart. The same lost weight sat
+# under every blend one of whose sides was a blend with an empty side
+# (0.19 to 1.14), under a Max Shellac with an empty Base above Color
+# Blend 1 (1.14), and a blend with NOTHING linked to it drew black where
+# the CPU shades the material's own fallback surface (1.9 apart).
+# (Distances: the demo scene's Ball at 96 x 72, the simulator's frame
+# against the CPU device's. tests/test_r256_empty_side.py holds each.)
+#
+# So where a blend of master shaders alone has an empty side, its emitter
+# writes what the CPU computes, lobe by lobe: the weights the evaluators
+# multiply down the tree (nodeeval.n_mix_shader, _mx_weighted,
+# n_mx_composite), their total, each colour by its share, the total's
+# scale past one (_lobes_by_share). Every other tree keeps the text it
+# had: with every side linked the sum IS the colour (the same GLSL, byte
+# for byte), and with one of Blender's own BSDF nodes among the leaves
+# the R255 route rule grants or refuses the frame as before
+# (material.lobe_route_block) -- one such node alone still comes through
+# the emitters below as it stands.
+#
+# What no colour chain carries is a weight TOTAL that is zero at one
+# pixel and not at the next: there the CPU's surface has no level, no
+# highlight and no opacity left, and the frame bakes those once for the
+# material. Such a tree never reaches these emitters: the same route
+# rule refuses it by name, from the tree's structure
+# (material._weight_reach).
+
+#: R256: the master shaders -- the nodes whose closure is ONE lobe of the
+#: master kind at weight one (nodeeval: `cl.add('HALCYON', _w(ev), ...)`,
+#: the seven material.master_node knows), the lobes closure_to_surface
+#: blends by share
+MASTER_NODES = frozenset((
+    'HALCYON_ShaderNode', 'HALCYON_AnimeShaderNode', 'HALCYON_CartoonNode',
+    'HALCYON_BIMaterialNode', 'HALCYON_MaxStandardNode',
+    'HALCYON_MaxRaytraceNode', 'HALCYON_ConsoleShaderNode'))
+
+
+def _shader_side(node, name, nth=0):
+    """The link of a blend's shader socket -- the `nth` one called `name`,
+    by display name or identifier, as the evaluator reads it -- or None
+    where that socket stands empty."""
+    seen = 0
+    for sk in node.get('inputs', ()):
+        if sk.get('name') != name and sk.get('identifier') != name:
+            continue
+        if seen == nth:
+            return sk.get('link') or None
+        seen += 1
+    return None
+
+
+def _lobe_source(em, link):
+    """The node a shader link reaches past any Reroutes, or None where the
+    run ends in something only e_reroute and Emitter.output have words
+    for: a node that is not in the graph, an unlinked Reroute, a ring of
+    them."""
+    for _hop in range(64):
+        node = em.nodes.get(link[0])
+        if node is None or node.get('bl_idname') != 'NodeReroute':
+            return node
+        link = next((sk.get('link') for sk in node.get('inputs', ())
+                     if sk.get('link')), None)
+        if not link:
+            break
+    return None
+
+
+def _blend_reading(em, node):
+    """(leaves, empty) of the blend of shader nodes under `node`: the
+    bl_idname of the node at the end of every side, and whether a shader
+    socket the blend emitters read stands empty anywhere in the tree.
+
+    The sides are the ones the R255 route rule reads, from its own
+    function (material._shader_sides), so the emitters and the rule
+    cannot disagree about a tree: a Mix Shader whose Fac is pinned at an
+    end is the one side it keeps, and a Max Composite's sides are its
+    Base and the layers that are linked."""
+    from .material import SHADER_COMPOSITORS, _shader_sides
+    leaves = []
+    empty = False
+    seen = {id(node)}
+    todo = [node]
+    while todo:
+        cur = todo.pop()
+        idname = str(cur.get('bl_idname', '?'))
+        if idname in ('ShaderNodeMixShader', 'ShaderNodeAddShader') and \
+                None in (_shader_side(cur, 'Shader', 0),
+                         _shader_side(cur, 'Shader', 1)):
+            # their emitters read both sockets, whatever a pinned Fac keeps
+            empty = True
+        for link in _shader_sides(cur, idname, {})[0]:
+            if not link:
+                empty = True
+                continue
+            nxt = _lobe_source(em, link)
+            name = str((nxt or {}).get('bl_idname', '?'))
+            if name not in SHADER_COMPOSITORS:
+                leaves.append(name)
+            elif id(nxt) not in seen:
+                seen.add(id(nxt))
+                todo.append(nxt)
+    return leaves, empty
+
+
+def _blend_by_share(em, node):
+    """True when the chain of `node` -- a blend of shader nodes -- has to
+    be the CPU's own arithmetic over its lobes (_lobes_by_share): a
+    socket stands empty somewhere under it and every leaf is a master
+    shader. R256.
+
+    False keeps the emitter's own text: every side linked (the sum is the
+    colour), or a leaf that is no master shader (the R255 route rule
+    decides those frames). A blend no shader node reaches with any weight
+    has no colour to write at all -- the CPU shades the material's own
+    fallback surface there, or a master at weight zero -- and is refused
+    by name; it drew black."""
+    if em.bare_shader_zero:
+        # the emission slot: lobes scaled by their weights, never shared
+        # out, and an empty side is zero (Emitter.bare_shader_zero)
+        return False
+    leaves, empty = _blend_reading(em, node)
+    if not empty:
+        return False
+    if not leaves:
+        _refuse_empty_blend(em, node)
+    return all(name in MASTER_NODES for name in leaves)
+
+
+def _refuse_empty_blend(em, node):
+    from .material import SHADER_COMPOSITORS
+    label = SHADER_COMPOSITORS.get(str(node.get('bl_idname', '?')),
+                                   ('a blend of shader nodes',))[0]
+    _refuse(em, f'{label} with no shader node on a side that carries '
+                f'weight (the frame pass has no colour chain to write for '
+                f'it) -- this material shades on the CPU exactly')
+
+
+def _lobe_terms(em, link):
+    """The lobes behind a shader link, in the CPU closure's own order:
+    [(colour chain, weight)], the weight a GLSL float expression or None
+    for exactly one. A blend's lobes are its sides' lobes re-weighed; any
+    other node is one lobe, its emitted chain at weight one."""
+    node = _lobe_source(em, link)
+    if node is not None and str(node.get('bl_idname', '?')) in _BLEND_TERMS:
+        return _blend_terms(em, node)
+    # (a run of Reroutes that ends nowhere is e_reroute's to refuse)
+    var, vt = em.output(link[0], link[1])
+    return [(em.cast(var, vt, VEC4), None)]
+
+
+def _side_lobes(em, link):
+    """...and an empty socket is the empty closure: no lobe at all."""
+    return _lobe_terms(em, link) if link else []
+
+
+def _blend_terms(em, node):
+    """The lobes of one blend node, read once (its factor lines are
+    emitted once however many blends it feeds)."""
+    key = id(node)
+    if key in em.lobe_terms:
+        return em.lobe_terms[key]
+    if key in em.lobe_open:
+        _refuse(em, 'a blend of shader nodes that feeds itself')
+    em.lobe_open.add(key)
+    try:
+        terms = _BLEND_TERMS[str(node.get('bl_idname', '?'))](em, node)
+    finally:
+        em.lobe_open.discard(key)
+    em.lobe_terms[key] = terms
+    return terms
+
+
+def _lobes_scaled(em, terms, w):
+    """The evaluators' `w * wa` on every lobe: each weight times the
+    float `w`, one product a statement."""
+    return [(c, w if wt is None else em.tmp(FLOAT, f'{wt} * {w}')[0])
+            for c, wt in terms]
+
+
+def _one_minus(em, w):
+    return em.tmp(FLOAT, f'1.0 - {w}')[0]
+
+
+def _lobes_mixed(em, a, b, fac):
+    """`a`'s lobes at 1 - fac, then `b`'s at fac: n_mix_shader, and
+    _mx_weighted(a, 1.0 - fac, b, fac)."""
+    out = _lobes_scaled(em, a, _one_minus(em, fac)) if a else []
+    return out + _lobes_scaled(em, b, fac)
+
+
+def _lobes_by_share(em, node):
+    """The chain of a blend node as the colour closure_to_surface gives
+    its closure of master lobes, statement for statement (the master
+    branch: `wsum`, `norm_w`, `hmix`, `over`): the weights' total, each
+    lobe's colour by its share of it, and the total's own scale where it
+    passes one. The alpha is the share-weighted one and takes no scale --
+    the CPU's opacity is an `hmix` like every other parameter, and the
+    albedo pass hands that to the decal combines (assemble_frame's
+    base_alpha)."""
+    terms = _blend_terms(em, node)
+    if not terms:
+        _refuse_empty_blend(em, node)
+    weights = [em.tmp(FLOAT, '1.0')[0] if wt is None else wt
+               for _c, wt in terms]
+    total = weights[0]
+    for w in weights[1:]:
+        total, _t = em.tmp(FLOAT, f'{total} + {w}')
+    norm, _t = em.tmp(FLOAT, f'max({total}, 1e-6)')
+    acc = None
+    for (c, _wt), w in zip(terms, weights):
+        # one operation a statement, the CPU's own order: the share, the
+        # colour times it, the running sum
+        share, _t = em.tmp(FLOAT, f'{w} / {norm}')
+        part, _t = em.tmp(VEC4, f'{c} * {share}')
+        acc = part if acc is None else em.tmp(VEC4, f'{acc} + {part}')[0]
+    over, _t = em.tmp(FLOAT, f'({total} > 1.000001) ? {total} : 1.0')
+    return em.tmp(VEC4, f'vec4({acc}.rgb * {over}, {acc}.a)')
+
+
+def _t_mix_shader(em, node):
+    # n_mix_shader: both sockets, whatever the Fac. One pinned at an end
+    # leaves the other side's lobes IN the closure at weight zero, and a
+    # closure of such lobes is still a layer to the Max Composite above
+    # it (`if not len(layer)`), which weighs everything under it down
+    a = _side_lobes(em, _shader_side(node, 'Shader', 0))
+    b = _side_lobes(em, _shader_side(node, 'Shader', 1))
+    if not (a or b):
+        return []
+    fac, _t = em.tmp(FLOAT, f'clamp({em.input(node, "Fac", FLOAT)}, 0.0, 1.0)')
+    return _lobes_mixed(em, a, b, fac)
+
+
+def _t_add_shader(em, node):
+    return _side_lobes(em, _shader_side(node, 'Shader', 0)) \
+        + _side_lobes(em, _shader_side(node, 'Shader', 1))
+
+
+def _t_mx_blend(em, node):
+    # _mx_weighted(Material 1, 1.0 - fac, Material 2, fac)
+    a = _side_lobes(em, _shader_side(node, 'Material 1'))
+    b = _side_lobes(em, _shader_side(node, 'Material 2'))
+    if not (a or b):
+        return []
+    return _lobes_mixed(em, a, b, _mx_blend_fac(em, node))
+
+
+def _t_mx_doublesided(em, node):
+    # _mx_weighted(Facing, wf, Back, 1.0 - wf)
+    facing = _side_lobes(em, _shader_side(node, 'Facing'))
+    back = _side_lobes(em, _shader_side(node, 'Back'))
+    if not (facing or back):
+        return []
+    wf = _mx_doublesided_wf(em, node)
+    out = _lobes_scaled(em, facing, wf)
+    return out + (_lobes_scaled(em, back, _one_minus(em, wf)) if back else [])
+
+
+def _t_mx_topbottom(em, node):
+    # _mx_weighted(Top, tt, Bottom, 1.0 - tt)
+    top = _side_lobes(em, _shader_side(node, 'Top'))
+    bottom = _side_lobes(em, _shader_side(node, 'Bottom'))
+    if not (top or bottom):
+        return []
+    tt = _mx_topbottom_tt(em, node)
+    out = _lobes_scaled(em, top, tt)
+    return out + (_lobes_scaled(em, bottom, _one_minus(em, tt)) if bottom
+                  else [])
+
+
+def _t_mx_shellac(em, node):
+    # _mx_weighted(Base, 1.0, Shellac, k)
+    out = _side_lobes(em, _shader_side(node, 'Base'))
+    top = _side_lobes(em, _shader_side(node, 'Shellac'))
+    if top:
+        k, _t = em.tmp(FLOAT, f'max({em.input(node, "Color Blend", FLOAT)}, 0.0)')
+        out = out + _lobes_scaled(em, top, k)
+    return out
+
+
+def _t_mx_composite(em, node):
+    # n_mx_composite, layer by layer
+    out = _side_lobes(em, _shader_side(node, 'Base'))
+    for i in (1, 2, 3, 4):
+        layer = _side_lobes(em, _shader_side(node, f'Material {i}'))
+        if not layer:
+            continue                # `if not len(layer)`: no side at all
+        amt, _t = em.tmp(FLOAT, f'max({em.input(node, f"Amount {i}", FLOAT)}, 0.0)')
+        if str(prop(node, f'mode{i}', 'MIX')) == 'ADD':
+            w, _t = em.tmp(FLOAT, f'min({amt}, 2.0)')
+        else:
+            w, _t = em.tmp(FLOAT, f'min({amt}, 1.0)')
+            if out:
+                out = _lobes_scaled(em, out, _one_minus(em, w))
+        out = out + _lobes_scaled(em, layer, w)
+    return out
+
+
+#: R256: the nodes that build a closure out of other shader nodes'
+#: closures (material.SHADER_COMPOSITORS's seven), each with the reading
+#: of its lobes
+_BLEND_TERMS = {
+    'ShaderNodeMixShader': _t_mix_shader,
+    'ShaderNodeAddShader': _t_add_shader,
+    'HALCYON_MaxBlendNode': _t_mx_blend,
+    'HALCYON_MaxDoubleSidedNode': _t_mx_doublesided,
+    'HALCYON_MaxTopBottomNode': _t_mx_topbottom,
+    'HALCYON_MaxShellacNode': _t_mx_shellac,
+    'HALCYON_MaxCompositeNode': _t_mx_composite,
+}
+
+
 def _mx_shader_chain(em, node, name):
     """A sub-material's colour chain, or None when the socket is bare."""
     for sk in node.get('inputs', ()):
@@ -5273,8 +5611,11 @@ def _mx_shader_chain(em, node, name):
 
 
 def _mx_mix_chains(em, a, b, fac):
-    """mix(a, b, fac) with a bare side dropping out -- the CPU's closure
-    normalises a lone material to full strength."""
+    """mix(a, b, fac) with a bare side dropping out: one node alone under
+    the blend is that node, whatever weight it arrives at. (R256: master
+    shaders weighed against an empty side never reach here -- they are
+    _lobes_by_share's -- and a Blender BSDF beside one is refused by the
+    R255 route rule before the pass is assembled.)"""
     if a is None and b is None:
         return em.tmp(VEC4, 'vec4(0.0, 0.0, 0.0, 1.0)')
     if a is None:
@@ -5284,18 +5625,25 @@ def _mx_mix_chains(em, a, b, fac):
     return em.tmp(VEC4, f'mix({a}, {b}, {fac})')
 
 
-def e_mx_blend(em, node, _i):
+def _mx_blend_fac(em, node):
     fac, _t = em.tmp(FLOAT, f'clamp({em.input(node, "Mix Amount", FLOAT)}, 0.0, 1.0)')
     if prop(node, 'use_curve', False):
         _need_pattern(em, 'mx_prims')
         fac, _t = em.tmp(FLOAT, (
             f'hal_mx_mixcurve({_pat_scalar(em, node, "Lower", 0.25)}, '
             f'{_pat_scalar(em, node, "Upper", 0.75)}, {fac})'))
+    return fac
+
+
+def e_mx_blend(em, node, _i):
+    if _blend_by_share(em, node):
+        return _lobes_by_share(em, node)
+    fac = _mx_blend_fac(em, node)
     return _mx_mix_chains(em, _mx_shader_chain(em, node, 'Material 1'),
                           _mx_shader_chain(em, node, 'Material 2'), fac)
 
 
-def e_mx_doublesided(em, node, _i):
+def _mx_doublesided_wf(em, node):
     t, _t = em.tmp(FLOAT, f'clamp({em.input(node, "Translucency", FLOAT)}, 0.0, 1.0)')
     # the stored face normal against the view -- the CPU's own test
     tn, _t = e_new_geometry(em, {'outputs': [{'name': 'True Normal'}]}, 0)
@@ -5303,23 +5651,39 @@ def e_mx_doublesided(em, node, _i):
                                f'? 1.0 : 0.0')
     # facing weight: 1 - t on a face toward the camera, t on one away
     wf, _t = em.tmp(FLOAT, f'({facing} > 0.5) ? (1.0 - {t}) : {t}')
+    return wf
+
+
+def e_mx_doublesided(em, node, _i):
+    if _blend_by_share(em, node):
+        return _lobes_by_share(em, node)
+    wf = _mx_doublesided_wf(em, node)
     return _mx_mix_chains(em, _mx_shader_chain(em, node, 'Facing'),
                           _mx_shader_chain(em, node, 'Back'), f'(1.0 - {wf})')
 
 
-def e_mx_topbottom(em, node, _i):
+def _mx_topbottom_tt(em, node):
     _need_pattern(em, 'mx_prims')
     up, _t = em.tmp(FLOAT, '0.5 + 0.5 * normalize(hal_N).z')
     pos = _pat_scalar(em, node, 'Position', 0.5)
     blend = _pat_scalar(em, node, 'Blend', 0.0)
     tt, _t = em.tmp(FLOAT, f'hal_mx_mixcurve({pos} - max({blend}, 0.0) * 0.5, '
                            f'{pos} + max({blend}, 0.0) * 0.5, {up})')
+    return tt
+
+
+def e_mx_topbottom(em, node, _i):
+    if _blend_by_share(em, node):
+        return _lobes_by_share(em, node)
+    tt = _mx_topbottom_tt(em, node)
     # Top carries weight tt: mix(bottom, top, tt)
     return _mx_mix_chains(em, _mx_shader_chain(em, node, 'Bottom'),
                           _mx_shader_chain(em, node, 'Top'), tt)
 
 
 def e_mx_shellac(em, node, _i):
+    if _blend_by_share(em, node):
+        return _lobes_by_share(em, node)
     k, _t = em.tmp(FLOAT, f'max({em.input(node, "Color Blend", FLOAT)}, 0.0)')
     base = _mx_shader_chain(em, node, 'Base')
     top = _mx_shader_chain(em, node, 'Shellac')
@@ -5333,6 +5697,8 @@ def e_mx_shellac(em, node, _i):
 
 
 def e_mx_composite(em, node, _i):
+    if _blend_by_share(em, node):
+        return _lobes_by_share(em, node)
     result = _mx_shader_chain(em, node, 'Base')
     for i in (1, 2, 3, 4):
         layer = _mx_shader_chain(em, node, f'Material {i}')

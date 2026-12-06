@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 14,886-check test suite.
+without Blender for its 15,762-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-14,886-check suite that runs without Blender · about 159,000 lines
-of Python and NumPy (286,000 with the tests), no compiled dependencies.
+15,762-check suite that runs without Blender · about 159,000 lines
+of Python and NumPy (288,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -1936,7 +1936,7 @@ Fifteen further modules (`tests/test_r251_*.py`, 1.90) hold the period
 features: each pins its pack's defaults bitwise against the 1.89.0 zip,
 then its laws, its GLSL twins and its refusals by name. The light audit's
 modules (`tests/test_r254_*.py`, 1.92) hold each package's fixes on both
-roads, and its unedited frames against the tree before it. Two modules hold
+roads, and its unedited frames against the tree before it. Three modules hold
 1.93. `tests/test_r255_realtime.py` drives the real-time road on the fake
 device -- a recorded refine against the unrecorded one bit for bit, the
 hardware G-buffer against the CPU's, the replay against the standard road at
@@ -1947,7 +1947,11 @@ order or an enum word outside it raises), and holds each CPU-road economy to
 the statement it replaces.
 `tests/test_r255_principled.py` holds a Principled BSDF on the driver road to
 the CPU device's frame, its fences by name, and the blends of shader nodes
-the frame pass refuses.
+the frame pass refuses. `tests/test_r256_empty_side.py` holds a blend of
+master shaders with an empty side to the CPU device's frame -- the Max
+Composite's layers over no Base at four Amounts, the six other blend nodes,
+forty random trees -- and both refusals by name with the frame the CPU's bit
+for bit.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2239,11 +2243,33 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   blends engaged before 1.93 and drew another picture than the CPU device,
   0.23 to 2.2 apart on the demo scene's Ball (the table is in
   `docs-dev/r255/realtime.md`). **Still on the device:** any blend of master
-  shaders alone; a Mix Shader, a Max Blend, Double Sided, Top/Bottom or a
-  Composite Mix layer whose Blender BSDF leaves are one kind of lobe at full
-  weight (Diffuse, Specular and Principled at Metallic 0 with one another and
-  with master shaders, or Glossy with Metallic); a Mix Shader whose Fac is
-  pinned at 0 or 1; one node alone under a Max compound.
+  shaders alone with every side linked; a Mix Shader, a Max Blend, Double
+  Sided, Top/Bottom or a Composite Mix layer whose Blender BSDF leaves are
+  one kind of lobe at full weight (Diffuse, Specular and Principled at
+  Metallic 0 with one another and with master shaders, or Glossy with
+  Metallic); a Mix Shader whose Fac is pinned at 0 or 1; one node alone under
+  a Max compound.
+- **A blend of master shaders with an empty side** (1.93). The CPU weighs
+  each master shader's colour by its share of the weight the blend nodes
+  above it leave it, and an empty side takes its share with it: a Max
+  Composite with no Base and two Mix layers at Amount 0.5 is a third of the
+  first layer and two thirds of the second. The blend emitters used to hand
+  the other sides on whole (half of each, 0.36 from the CPU device's frame
+  on the demo scene's Ball; one Add layer at 0.5 over no Base, 1.14 to 1.20),
+  under the Max Composite and the six other blend nodes alike. They write
+  the CPU's arithmetic over the lobes now -- the weights, their total, each
+  colour by its share, the total's scale past one -- and such a material
+  shades on the device, the CPU's frame within 0.000004 on the simulator. A
+  Mix Shader or an Add Shader with a bare socket over master shaders shades
+  there too (its frame used to fall back to the CPU). **Refusing by name,
+  shading on the CPU:** a tree whose weight total can change from pixel to
+  pixel and reach zero -- one shader node under a blend with an empty side
+  and a linked factor, a Max Double Sided with one side at Translucency 0 or
+  1, a Max Top/Bottom with one side -- because at no weight the CPU's
+  surface has no level, highlight or opacity, and the frame pass bakes those
+  once for a material; and a blend no shader node reaches (it drew black).
+  Read from the tree's structure, like the rule above: a linked factor is
+  taken to reach both ends. The tables are in `docs-dev/r256/empty-side.md`.
 - **Real-Time Navigation** (1.93). While the view of the rendered viewport
   moves, the device replays the last finished frame under the new camera
   (`gpu/realtime.py`). The refine at rest is recorded at the device boundary
@@ -2669,13 +2695,28 @@ is the fastest way to tell me what happened.
   for that scene until the material is converted (Convert to Halcyon Shader,
   Convert to Anime / Cartoon / Game). The Principled emitter itself has run
   on the simulator only.
-- **A Max Composite with an empty Base draws another picture on Device: GPU,
-  master shaders included.** Found in 1.93's testing and not changed: two Mix
-  layers of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from
-  the CPU's frame, and one Add layer at Amount 0.5 is 1.2 from it (the CPU
-  normalises what the chain scales). With a Blender BSDF node under it the
-  blend is refused by name; with master shaders alone it still engages. Link
-  the Base, or render that material on Device: CPU.
+- **A blend with an empty side whose weight can reach zero shades on the
+  CPU.** A Max Composite with an empty Base draws the CPU device's picture on
+  Device: GPU since 1.93 (see *GPU support*), and so does every other blend
+  of master shaders with an empty side whose factors are numbers. With a
+  LINKED factor on such a blend over one shader node, a Max Double Sided
+  with one side at Translucency 0 or 1, or a Max Top/Bottom with one side,
+  the frame is refused by name and takes the CPU's shading time: link the
+  empty side, or unlink the factor, to put the material back on the device.
+- **One Blender BSDF node under a blend with an empty side and a linked
+  factor can still draw another picture on Device: GPU.** Found in 1.93's
+  testing and not changed: a Max Blend of a Diffuse BSDF and nothing, its Mix
+  Amount a mask over a twentieth of the object, engaged and was 1.18 from the
+  CPU's frame on that twentieth (the frame probe bakes the node's level from
+  sixteen fragments, and none landed there). Master shaders are refused by
+  name in that position; Blender's own nodes are not yet. Link the other
+  side, convert the node (Convert to Halcyon Shader), or render that
+  material on Device: CPU.
+- **A Max Double Sided lit at the vertices can differ on a few silhouette
+  pixels between the devices** when its two sides differ in Diffuse Level,
+  Specular Level or Glossiness (8 pixels of 6,912 on the demo scene's Ball,
+  up to 0.09 apart): the two devices pick a silhouette vertex's face normal
+  from different sets of triangles. Sides that differ in colour alone agree.
 - **Vertex-rate, face-rate and Painter's looks arm on light scenes only**
   (their per-frame CPU part passes 25 ms at 15,600 triangles), and the
   PlayStation presets need the hardware to reject whole triangles at the near
@@ -3393,9 +3434,11 @@ halcyon/
     test_r254_lights_core.py  test_r254_panels.py
     test_r254_old_files.py  test_r254_integration.py
     test_r254_world_light.py
-                 and 1.93.0's two: the real-time road and the CPU road's
-                 economies, and Blender's own BSDF nodes on the driver:
+                 and 1.93.0's three: the real-time road and the CPU road's
+                 economies, Blender's own BSDF nodes on the driver, and a
+                 blend of master shaders with an empty side:
     test_r255_realtime.py  test_r255_principled.py
+    test_r256_empty_side.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

@@ -93,6 +93,8 @@ def run_tests():
     from . import test_r255_realtime
     # R255: the Principled BSDF on the driver; blends of shader nodes
     from . import test_r255_principled
+    # R256: a blend of master shaders with an empty side, on the driver
+    from . import test_r256_empty_side
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -357,6 +359,11 @@ def run_tests():
     print('R255 PRINCIPLED (BLENDER\'S DEFAULT MATERIAL ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r255_principled.main()
+    print()
+    print('=' * 66)
+    print('R256 EMPTY SIDE (A BLEND OF MASTER SHADERS WITH AN EMPTY SIDE)')
+    print('=' * 66)
+    rc |= test_r256_empty_side.main()
     return rc
 
 
