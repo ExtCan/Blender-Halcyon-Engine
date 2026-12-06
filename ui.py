@@ -1495,6 +1495,16 @@ class HALCYON_PT_performance(HalcyonPanel, Panel):
         col.prop(hs, 'preview_scale')
         col.prop(hs, 'orbit_scale')
         col.prop(hs, 'viewport_camera_frame')        # R253
+        # R255: real-time navigation, and what it is doing in this
+        # session -- a switch that silently does nothing is worse than
+        # none, so the reason it is not drawing stands under it
+        col.prop(hs, 'viewport_realtime')
+        note = col.column(align=True)
+        note.active = False
+        first = True
+        for line in _wrap(_realtime_note(hs), 46):
+            note.label(text=line, icon='INFO' if first else 'BLANK1')
+            first = False
 
 
 
@@ -4769,6 +4779,17 @@ def _uses_nodes(mat):
             return bool(getattr(mat, 'use_nodes', True))
     except Exception:                                           # noqa: BLE001
         return True
+
+
+def _realtime_note(hs):
+    """R255: the Performance panel's line on real-time navigation --
+    what the rendered viewport's moving frames are drawn by, or why not
+    (gpu/realtime.status; pure of the driver, a few dictionary reads)."""
+    try:
+        from .gpu import realtime
+        return 'Real-time navigation: ' + realtime.status(hs)
+    except Exception:                                           # noqa: BLE001
+        return 'Real-time navigation: state unknown'
 
 
 def _cpu_count():

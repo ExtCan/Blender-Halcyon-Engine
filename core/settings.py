@@ -70,6 +70,12 @@ class RenderSettings:
     # the viewport's own device gate, for BISECTING field problems: OFF
     # forces every viewport frame onto the CPU while F12 keeps the switch
     viewport_gpu: bool = True
+    # R255: real-time navigation in the rendered viewport. On Device GPU
+    # a view in motion is not a draft: the hardware redraws the last
+    # finished frame's own draw list under the new camera, at the
+    # frame's full size (gpu/realtime.py). OFF keeps every motion frame
+    # on the draft road -- the picture at rest is the same either way
+    viewport_realtime: bool = True
     use_processes: bool = False
     process_count: int = 0
     displacement_scale: float = 1.0

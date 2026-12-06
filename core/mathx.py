@@ -35,6 +35,43 @@ def content_digest(a):
     return zlib.crc32(np.ascontiguousarray(a)) & 0xffffffff
 
 
+#: R255: the last arrays `extent` measured --
+#: (weak reference to the array, digest, lo, hi), newest last
+_EXTENT_MEMO = []
+
+
+def extent(verts):
+    """(verts.min(axis=0), verts.max(axis=0)), remembered for the array.
+
+    Two stages of every frame asked for the whole mesh's box (the shadow
+    frame's `scene_bounds` and softmap.stamp_scene), each a pass over
+    every vertex whose reduction runs three floats at a time: 10 ms per
+    call at 380,000 vertices, on every frame of an orbit though the mesh
+    never changed. The memo answers only for the very array it measured
+    (held weakly and compared with `is`, so a freed array's address
+    reused by another can never answer) and only while that array still
+    holds the bytes it measured (content_digest: an edit in place
+    misses, the law of every position-keyed cache). It returns what the
+    first call's own statements produced -- the same bits by
+    construction -- as copies, so a caller may edit what it receives.
+    """
+    import weakref
+    d = content_digest(verts)
+    for ent in list(_EXTENT_MEMO):
+        if ent[0]() is verts and ent[1] == d:
+            return ent[2].copy(), ent[3].copy()
+    lo = verts.min(axis=0)
+    hi = verts.max(axis=0)
+    try:
+        ref = weakref.ref(verts)
+    except TypeError:
+        return lo, hi
+    _EXTENT_MEMO.append((ref, d, lo, hi))
+    while len(_EXTENT_MEMO) > 4:
+        _EXTENT_MEMO.pop(0)
+    return lo.copy(), hi.copy()
+
+
 def v3(x, y, z, n=None):
     """Build an (N,3) array from scalars or arrays."""
     x = np.asarray(x, dtype=np.float32)
@@ -75,12 +112,124 @@ def broadcast1(a, n):
     return a
 
 
+#: R255: sum a length-3 last axis as three column additions (see sum3).
+#: False = np.sum, the statement this replaces. Set at import by
+#: `_sum3_probe`: the shortcut is only taken where this NumPy's own
+#: reduction gives the same bits.
+SUM3 = True
+
+_SUM3_TYPES = (np.dtype(np.float32), np.dtype(np.float64))
+
+
+def _sum3_columns(p):
+    """((p0 + p1) + p2) + 0 along the last axis: the statement sum3
+    stands on, with no switch in front of it (the probe calls it)."""
+    s = p[..., 0] + p[..., 1]
+    s += p[..., 2]
+    s += 0.0
+    return s
+
+
+def sum3(p, keepdims=False):
+    """np.sum(p, axis=-1, keepdims=keepdims) of a float (..., 3) array.
+
+    R255. A reduction over a length-3 axis runs NumPy's inner loop once
+    per ROW, three elements at a time: about 18 ns a row, so a dot
+    product over a 262,144-pixel chunk was 4.8 ms where its multiply is
+    0.5. dot / length / normalize are called some 3,000 times a frame:
+    at 1920 x 1080 these sums were a fifth of the whole frame. Three
+    column additions are the same additions in the same order -- np.sum
+    starts from +0.0 and adds the elements left to right,
+    ((0 + x0) + x1) + x2 -- with the leading zero added last instead of
+    first, which lands on the same float in every case: x + 0 is x
+    unless x is -0.0, and the sum of the three is -0.0 only when all
+    three are (the one row where the order of the zero could matter, and
+    there both forms give +0.0).
+
+    That order is NumPy's habit, not its promise, so it is asked at
+    import (`_sum3_probe`): a build that sums three another way keeps
+    np.sum and the picture, and gives up only the time.
+    """
+    if SUM3 and type(p) is np.ndarray and p.ndim >= 2 and p.shape[-1] == 3 \
+            and p.dtype in _SUM3_TYPES:
+        s = _sum3_columns(p)
+        return s[..., None] if keepdims else s
+    return np.sum(p, axis=-1, keepdims=keepdims)
+
+
+def probe_rows(dtype, seed=255):
+    """(K, 3) rows that tell one order of three additions from another:
+    every sign of zero, roundings and cancellations in each of their six
+    arrangements, the smallest and the largest magnitudes, infinities,
+    and seeded noise over forty decades."""
+    dt = np.dtype(dtype)
+    info = np.finfo(dt)
+    eps, tiny, big = float(info.eps), float(info.tiny), float(info.max) / 4.0
+    rows = [(a, b, c) for a in (0.0, -0.0) for b in (0.0, -0.0)
+            for c in (0.0, -0.0)]
+    for t in ((1.0, eps / 2.0, eps / 2.0), (1.0, -1.0, eps),
+              (1.0, eps, -eps / 2.0), (big, -big, 1.0), (big, big, -big),
+              (tiny, -tiny, tiny / 2.0), (tiny / 4.0, tiny / 4.0, 1.0),
+              (-0.0, 1.0, -1.0), (3.0, 1e-7, -3.0),
+              (float('inf'), 1.0, -1.0), (float('inf'), -float('inf'), 1.0)):
+        for i, j, k in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0),
+                        (2, 0, 1), (2, 1, 0)):
+            rows.append((t[i], t[j], t[k]))
+    rng = np.random.default_rng(seed)
+    with np.errstate(over='ignore'):
+        noise = (rng.standard_normal((768, 3))
+                 * 10.0 ** rng.uniform(-20.0, 20.0, (768, 3))).astype(dt)
+    return np.concatenate([np.array(rows, dt), noise])
+
+
+def same_floats(a, b):
+    """Two float arrays hold the same VALUES bit for bit (a NaN matches
+    a NaN: its payload is the processor's business)."""
+    a = np.asarray(a)
+    b = np.asarray(b)
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    na, nb = np.isnan(a), np.isnan(b)
+    if not np.array_equal(na, nb):
+        return False
+    bits = np.dtype(f'u{a.dtype.itemsize}')
+    return bool(np.array_equal(a[~na].view(bits), b[~nb].view(bits)))
+
+
+def _sum3_probe():
+    """Is three column additions THIS NumPy's sum over a length-3 axis?
+    Asked once, at import, on rows no other order survives -- in the
+    layouts the renderer hands over (contiguous, strided, with leading
+    axes)."""
+    try:
+        with np.errstate(all='ignore'):
+            for dt in _SUM3_TYPES:
+                rows = probe_rows(dt)
+                tens = (rows.shape[0] // 10) * 10
+                for p in (rows, rows[::2], rows[::-1],
+                          np.ascontiguousarray(
+                              rows[:tens].reshape(-1, 10, 3)),
+                          np.asfortranarray(rows)):
+                    if not same_floats(_sum3_columns(p),
+                                       np.sum(p, axis=-1)):
+                        return False
+        return True
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+if not _sum3_probe():                                           # pragma: no cover
+    SUM3 = False
+    print('[Halcyon] this NumPy sums a 3-long axis in an order of its own: '
+          'the column sums are off (same picture, a little slower)')
+
+
 def dot(a, b, keepdims=False):
-    return np.sum(a * b, axis=-1, keepdims=keepdims)
+    return sum3(a * b, keepdims)
 
 
 def length(a, keepdims=False):
-    return np.sqrt(np.maximum(np.sum(a * a, axis=-1, keepdims=keepdims), 0.0))
+    return np.sqrt(np.maximum(sum3(a * a, keepdims), 0.0))
 
 
 def normalize(a):

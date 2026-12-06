@@ -69,6 +69,18 @@ SHAFT_PROXY_PX = 48_000
 #: the clock has definitely crossed it, small enough to feel instant
 RECHECK_SLACK = 0.05
 
+#: R255: the black guard samples a larger frame down to no fewer than
+#: this many pixels before it measures (see _black_measure); a frame up
+#: to 640x360 is measured whole, exactly as before
+MEASURE_PX = 200_000
+
+#: R255: real-time slices holding the pipeline right now (the main
+#: thread runs one at a time; a list so workers read it without a lock),
+#: and how long another viewport's worker waits one out before it
+#: renders on the CPU instead (see _render)
+_RT_SLICE = [0]
+RT_SLICE_WAIT = 0.5
+
 # ---------------------------------------------------------------- redraws
 #
 # Requesting a redraw from a WORKER THREAD must touch NOTHING of bpy.
@@ -80,7 +92,21 @@ RECHECK_SLACK = 0.05
 # thread) polls it. Zero cross-thread bpy, zero timer churn.
 
 _REDRAW = {'want': False, 'engine': None, 'timer': False,
-           'flags': 0, 'draws': 0}
+           'flags': 0, 'draws': 0, 'busy': 0}
+
+#: R255: the poll's two paces. A parked frame used to wait up to 30 ms
+#: for the poll to notice its flag -- at every rest, on every playback
+#: frame, and under every worker that finished between two redraws. While
+#: any worker is rendering (or a flag is up) the poll now looks on every
+#: pass of Blender's main loop; an idle viewport keeps the slow pace
+POLL_IDLE = 0.03
+POLL_BUSY = 0.002
+
+
+def poll_interval():
+    """The redraw poll's next interval: fast while a frame is coming."""
+    return POLL_BUSY if (_REDRAW['busy'] > 0 or _REDRAW['want']) \
+        else POLL_IDLE
 
 
 def request_redraw_flag(engine=None):
@@ -119,9 +145,9 @@ def ensure_redraw_timer():
                 _dev.collect()
             except BaseException:                               # noqa: BLE001
                 pass
-            return 0.03
+            return poll_interval()
 
-        _bpy.app.timers.register(_poll, first_interval=0.03,
+        _bpy.app.timers.register(_poll, first_interval=POLL_BUSY,
                                  persistent=True)
         _REDRAW['timer'] = True
     except Exception:                                           # noqa: BLE001
@@ -136,7 +162,24 @@ def _black_measure(img, tile=24):
     whole-frame threshold. Tiles smaller than one grid cell fall back to
     the fraction alone."""
     a = np.asarray(img, np.float32)
-    bk = a[..., :3].max(axis=2) <= (1.0 / 255.0)
+    # R255: the guard looked at every pixel of every parked frame through
+    # a reduction over the 3-long channel axis -- 44-59 ms of a 1280x720
+    # frame and 99-129 ms of a 1920x1080 one, more than the whole budget
+    # of a real-time frame, for a number compared against 20% and 50%.
+    # The channel maximum is taken slice against slice (the same bits,
+    # an order of magnitude sooner), and a frame past MEASURE_PX is
+    # sampled on a stride that divides the tile, so the tile map keeps
+    # its meaning: a tile is still `tile` picture pixels on a side
+    step = 1
+    for cand in (2, 3, 4, 6):
+        if tile % cand == 0 and \
+                (a.shape[0] // cand) * (a.shape[1] // cand) >= MEASURE_PX:
+            step = cand
+    if step > 1:
+        a = a[::step, ::step]
+        tile = max(tile // step, 1)
+    bk = np.maximum(np.maximum(a[..., 0], a[..., 1]), a[..., 2]) \
+        <= (1.0 / 255.0)
     frac = float(bk.mean())
     h, w = bk.shape
     th, tw = h // tile, w // tile
@@ -145,6 +188,29 @@ def _black_measure(img, tile=24):
     tiles = bk[:th * tile, :tw * tile].reshape(
         th, tile, tw, tile).mean(axis=(1, 3))
     return frac, tiles.astype(np.float32)
+
+
+def _scrubbed(img):
+    """The frame the viewport parks: float32, finite, and its OWN memory.
+
+    R255: np.nan_to_num ran over every parked frame -- three passes and a
+    copy, 15-18 ms at 1280x720 and 30-50 ms at 1920x1080 -- to repair
+    what a frame almost never holds. One dot product says whether any
+    value is NaN or infinite (either poisons the sum of squares; nothing
+    cancels, the terms are non-negative), and only a frame that fails it
+    pays the repair. The copy stays: the parked frame is uploaded later,
+    on the draw side, and must not alias an array a cache may reuse."""
+    img = np.asarray(img, np.float32)
+    flat = img.reshape(-1)
+    with np.errstate(over='ignore', invalid='ignore'):
+        clean = bool(np.isfinite(np.dot(flat, flat)))
+        if not clean:
+            # the sum can overflow over honest values: ask each one
+            clean = bool(np.isfinite(flat).all())
+    if clean:
+        return np.array(img, np.float32, order='C', copy=True)
+    return np.ascontiguousarray(
+        np.nan_to_num(img, nan=0.0, posinf=1.0, neginf=0.0))
 
 
 class Cancelled(Exception):
@@ -305,6 +371,20 @@ class Viewport:
         self._black_key = None    # the view key those stats belong to
         self.guard_count = 0      # GPU frames the black guard re-shaded
         self._split_said = False  # first refine prints its split once
+        # R255: real-time navigation (gpu/realtime.py). `_rt_kit` is the
+        # last whole-region GPU refine's draw list, good for the scene
+        # version it was recorded at; `_rt_out` is the target its motion
+        # frames land in -- the VIEWPORT's, never the kit's, because it
+        # is what the screen shows
+        self._rt_kit = None
+        self._rt_version = None   # the scene version the kit is of
+        self._rt_out = None       # device.Target the motion frames fill
+        self._rt_tex = None       # ... its colour texture, for the blit
+        self._rt_key = None       # (key, version) of the frame in _rt_out
+        self._rt_show = False     # the newest picture is a real-time one
+        self._rt_pending = False  # a main-thread slice is scheduled
+        self.rt_frames = 0        # motion frames the hardware drew
+        self._blit = None         # the rect of the picture texture() gave
 
     def __del__(self):
         # leaving rendered view destroys the engine and this viewport;
@@ -323,6 +403,14 @@ class Viewport:
             from .gpu import device as _dev
             _dev.bury_screen(self._tex)
             self._tex = None
+            # R255: the armed kit's targets and the motion frames' own
+            # go back the way a frame without a readback must
+            self._rt_drop(self._rt_kit)
+            self._rt_kit = None
+            self._rt_show = False
+            self._rt_tex = None
+            _dev.retire_target(self._rt_out)
+            self._rt_out = None
             try:
                 from . import fault_note
                 # places 'the user left rendered view' on the timeline,
@@ -489,7 +577,7 @@ class Viewport:
                 tuple(float(np.round(float(v), 6)) for v in rect[:4])
                 + (bool(rect[4]) if len(rect) > 4 else False,))
 
-    def kick(self, engine=None):
+    def kick(self, engine=None, standard=False):
         """Start a worker for the newest wanted view, if one is due.
 
         In motion (within DRAFT_WINDOW of the last change) the render is a
@@ -497,9 +585,23 @@ class Viewport:
         current view re-kicks once the view rests, so the picture sharpens
         the moment the orbit ends; a parked full frame of the current view
         kicks nothing, so a resting viewport costs zero.
+
+        R255: with a real-time kit armed for this scene, a moving view is
+        not a draft at all -- the hardware redraws the last refine's own
+        draw list under the new camera, at the refine's full size, in a
+        main-thread slice BETWEEN redraws (never here: this runs inside
+        the draw callback). The refine at rest is unchanged, and is what
+        the next kit is made from. `standard` skips that road for this
+        one call (the slice itself asks, when it could not draw).
         """
+        stale = None
+        slice_due = False
         with self.lock:
             if self.busy or self.scene is None or self.wanted is None:
+                return False
+            if self._rt_pending:
+                # a slice is on its way: it reads the newest wanted view
+                # when it runs, so there is nothing to add
                 return False
             key, camera, w, h = self.wanted[:4]
             rect = self.wanted[4] if len(self.wanted) > 4 else None
@@ -521,18 +623,266 @@ class Viewport:
                     self._arm_recheck(engine)
                     return False
                 # parked draft, view at rest: refine
-            draft = moving
-            self.busy = True
-            self.abort = False
-            self._inflight_draft = draft
-            scene, settings, version = self.scene, self.settings, self.version
+            kit = self._rt_kit
+            if kit is not None and not self._rt_ready(w, h, None):
+                # the scene, the settings or the region moved on: the
+                # kit is of a frame that no longer exists
+                stale, self._rt_kit = kit, None
+                kit = None
+                try:
+                    from .gpu import realtime as _rt
+                    if _rt.LAST.get('status') == 'armed':
+                        _rt.LAST.update(status='waiting')
+                except Exception:                               # noqa: BLE001
+                    pass
+            if kit is not None and not standard and rect is None:
+                if self._rt_key == (key, self.version):
+                    if moving:
+                        # this very view is on screen already, drawn by
+                        # the hardware: the refine invites itself at rest
+                        self._arm_recheck(engine)
+                        return False
+                    # at rest: the refine below replaces it
+                elif moving:
+                    self._rt_pending = True
+                    slice_due = True
+            if not slice_due:
+                draft = moving
+                self.busy = True
+                self.abort = False
+                self._inflight_draft = draft
+                scene, settings, version = (self.scene, self.settings,
+                                            self.version)
+        if stale is not None:
+            self._rt_drop(stale)
+        if slice_due:
+            if self._schedule_rt(engine):
+                return False
+            # no main loop to run a slice in (headless): the standard
+            # road draws this view
+            with self.lock:
+                self._rt_pending = False
+            return self.kick(engine, standard=True)
+        _REDRAW['busy'] += 1
         worker = threading.Thread(
-            target=self._render, name='halcyon-viewport',
+            target=self._work, name='halcyon-viewport',
             args=(engine, scene, settings, camera, w, h, key, version, draft,
                   rect),
             daemon=True)
         worker.start()
         return True
+
+    def _work(self, *args):
+        """The worker thread's body: one frame, and the poll's fast pace
+        for exactly as long as it runs."""
+        try:
+            self._render(*args)
+        finally:
+            _REDRAW['busy'] = max(_REDRAW['busy'] - 1, 0)
+
+    # ------------------------------------------------- R255: real-time frames
+    def _rt_size(self, w, h):
+        """The frame size a refine of this region renders at."""
+        scale = max(int(getattr(self.settings, 'preview_scale', 1)), 1)
+        return max(int(w) // scale, 4), max(int(h) // scale, 4)
+
+    def _rt_ready(self, w, h, rect):
+        """The armed kit when it can draw this region's next frame, else
+        None. Called under the lock."""
+        kit = self._rt_kit
+        if kit is None or rect is not None or self.settings is None \
+                or self._rt_version != self.version:
+            return None
+        try:
+            from .gpu import realtime as _rt
+            W, H = self._rt_size(w, h)
+            out = self._rt_out
+            if not kit.usable(W, H) or not _rt.enabled(self.settings) \
+                    or out is None \
+                    or getattr(out, 'offscreen', None) is None \
+                    or (out.width, out.height) != (W, H):
+                return None
+        except Exception:                                       # noqa: BLE001
+            return None
+        return kit
+
+    @staticmethod
+    def _rt_drop(kit):
+        """Release a kit this viewport no longer draws with."""
+        if kit is None:
+            return
+        try:
+            kit.release()
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _schedule_rt(self, engine):
+        """The bpy half of a real-time slice, split out like the recheck's
+        so the headless suite can run the step itself. True if scheduled.
+
+        A one-shot timer at zero delay: Blender runs it on the main
+        thread at the top of its next loop pass, after that pass's events
+        and BEFORE its redraw -- so the frame the slice draws is the one
+        that very redraw blits."""
+        try:
+            import bpy as _bpy
+        except Exception:                                       # noqa: BLE001
+            return False
+
+        def _fire(vp=self, eng=engine):
+            try:
+                vp._rt_step(eng)
+            except BaseException:                               # noqa: BLE001
+                import traceback
+                vp._rt_pending = False
+                vp.complain('a real-time frame failed',
+                            traceback.format_exc())
+            return None                # run once
+
+        try:
+            _bpy.app.timers.register(_fire, first_interval=0.0)
+        except Exception:                                       # noqa: BLE001
+            return False
+        return True
+
+    def _rt_step(self, engine=None):
+        """One motion frame from the armed kit. MAIN THREAD, between
+        redraws -- a timer slice, never the draw callback.
+
+        The whole frame is one submission with no readback: the hardware
+        rasterises the scene under the wanted camera, every recorded pass
+        runs over that, and the picture lands in the viewport's own
+        target for the next redraw to blit. Anything in the way -- a
+        worker that started meanwhile, a render holding the driver, a
+        kit the scene outgrew, a draw that failed -- hands this view to
+        the standard road, by name where there is something to name."""
+        from .gpu import device as _dev
+        from .gpu import realtime as _rt
+        with self.lock:
+            self._rt_pending = False
+            if self.busy or self.scene is None or self.wanted is None:
+                return False
+            key, camera, w, h = self.wanted[:4]
+            rect = self.wanted[4] if len(self.wanted) > 4 else None
+            version = self.version
+            kit = self._rt_ready(w, h, rect)
+            out = self._rt_out
+        if kit is None:
+            self.kick(engine, standard=True)
+            return False
+        ok, info, held, tex = False, '', False, None
+        try:
+            held = marshal.PIPELINE.acquire(blocking=False)
+            if held:
+                # another viewport's worker that finds the pipeline held
+                # reads this: a slice is milliseconds, worth waiting out
+                # (an F12 is not)
+                _RT_SLICE[0] += 1
+                ok, info = kit.draw(camera, out)
+                if ok:
+                    tex = _dev.target_texture(out)
+        except Exception as exc:                                # noqa: BLE001
+            ok, info = False, f'{type(exc).__name__}: {exc}'
+        finally:
+            if held:
+                _RT_SLICE[0] -= 1
+                marshal.PIPELINE.release()
+        if ok:
+            with self.lock:
+                self._rt_key = (key, version)
+                self._rt_tex = tex
+                self._rt_show = True
+                self.rt_frames += 1
+                # the black guard compares a frame with the one PARKED
+                # before it, and drafts used to walk that comparison
+                # along the orbit. These frames are never read back, so
+                # the refine this motion ends in has no neighbour to be
+                # compared with: a view that turned to face an empty
+                # backdrop is not a blackout
+                self._black_prev = None
+                self._black_tiles_prev = None
+                self._black_key = None
+            self.last_engaged = 'GPU (real-time)'
+            if kit.slow >= _rt.SLOW_FRAMES:
+                # the hardware is not keeping up at this size, and every
+                # frame holds the interface: this picture stays, drafts
+                # take over from the next one
+                why = (f'a moving frame takes '
+                       f'{kit.gpu_ms + kit.prep_ms:.0f} ms at '
+                       f'{kit.width}x{kit.height} on this machine, '
+                       'which holds the interface; drafts leave it free')
+                with self.lock:
+                    if self._rt_kit is kit:
+                        self._rt_kit = None
+                _rt.refuse(kit, why, slow=True)
+                self.complain('real-time navigation stopped: ' + why)
+            if engine is not None:
+                try:
+                    engine.tag_redraw()
+                except Exception:                               # noqa: BLE001
+                    pass
+            return True
+        if held:
+            # the kit itself failed: it is not tried again, and the
+            # reason is printed once
+            with self.lock:
+                if self._rt_kit is kit:
+                    self._rt_kit = None
+            self._rt_drop(kit)
+            why = str(info).splitlines()[0] if info else 'unknown'
+            _rt.LAST.update(status='refused', why=why)
+            self.complain('real-time navigation stopped: ' + why
+                          + '. The standard road draws the view',
+                          str(info) if '\n' in str(info) else '')
+        self.kick(engine, standard=True)
+        return False
+
+    def _rt_arm(self, rec, facts, settings, version):
+        """Turn a finished refine's device record into a kit (or audit
+        the armed one against it). WORKER THREAD, pipeline held: every
+        driver call inside crosses to the main thread like the frame's
+        own did. Never raises."""
+        try:
+            from .gpu import device as _dev
+            from .gpu import realtime as _rt
+            W, H = int(settings.resolution_x), int(settings.resolution_y)
+            with self.lock:
+                prior = self._rt_kit
+                keep = (prior is not None and self._rt_version == version
+                        and prior.usable(W, H))
+                # nothing draws with a kit while it is audited
+                self._rt_kit = None
+                out = self._rt_out
+            if prior is not None and not keep:
+                self._rt_drop(prior)
+                prior = None
+            if out is None or getattr(out, 'offscreen', None) is None \
+                    or (out.width, out.height) != (W, H):
+                # the motion frames' own target, at the frame's size. The
+                # replaced one may be on screen: it goes back the way a
+                # frame without a readback must (device.retire_target)
+                with self.lock:
+                    self._rt_show = False
+                    self._rt_tex = None
+                    self._rt_key = None
+                    self._rt_out = None
+                _dev.retire_target(out)
+                out = _dev.Target(W, H)
+                with self.lock:
+                    self._rt_out = out
+            kit, _why = _rt.arm(rec, facts[0], facts[1], out, prior=prior)
+            with self.lock:
+                # the trial drew into the target: whatever view it held
+                # is gone
+                self._rt_key = None
+                if kit is not None and version == self.version:
+                    self._rt_kit, self._rt_version = kit, version
+                    kit = None
+            self._rt_drop(kit)        # armed for a scene that moved on
+        except Exception:                                       # noqa: BLE001
+            import traceback
+            self.complain('arming real-time navigation failed',
+                          traceback.format_exc())
 
     # ---------------------------------------------------------- worker thread
     def _render(self, engine, scene, settings, camera, w, h, key, version,
@@ -687,6 +1037,14 @@ class Viewport:
                                     'CPU')).upper() == 'GPU'
             if wants_gpu:
                 holding = marshal.PIPELINE.acquire(blocking=False)
+                if not holding and _RT_SLICE[0] > 0:
+                    # R255: the holder is another viewport's real-time
+                    # frame on the main thread -- one slice, not a
+                    # render. Waiting it out keeps this frame on the
+                    # driver (and recordable); nothing the slice does
+                    # waits for a worker, so the wait cannot lock
+                    holding = marshal.PIPELINE.acquire(
+                        timeout=RT_SLICE_WAIT)
                 if holding:
                     marshal.enable()
                     # bursts cross to the main thread via the marshal's
@@ -721,19 +1079,49 @@ class Viewport:
                 pass
             marshal.acct_reset()      # per-frame crossing/wait accounting
             settings._keep_gpu_frame = True     # R250: for the post chain
-            img = core_render.render(scene, settings, progress=tick)
+            # R255: a whole-region refine on the driver is RECORDED at
+            # the device boundary -- every upload, target, draw and
+            # readback, in order -- and that record is what the hardware
+            # replays under a moving camera (gpu/realtime.py). Nothing of
+            # the frame itself changes but one thing: a recorded frame
+            # draws the pass of every material, on screen or not, because
+            # the next camera may look at any of them
+            rec = None
+            rt_facts = None
+            if not draft and rect is None and holding and \
+                    self.last_engaged == 'GPU':
+                try:
+                    from .gpu import device as _rdev
+                    from .gpu import realtime as _rt
+                    if _rt.enabled(settings):
+                        post.LAST_CHAIN.clear()
+                        rec = _rdev.record_begin()
+                except Exception:                               # noqa: BLE001
+                    rec = None
             try:
-                from . import fault_note
-                # splits the crash window: a fatal AFTER this line is in
-                # post/guard/park on the worker's own arrays; a fatal
-                # between 'readback completed' and this line is inside
-                # the render's GPU stage or its return to the worker
-                fault_note('render returned to the worker '
-                           f'({self.last_engaged})', key='vp-back',
-                           limit=3)
-            except Exception:                                   # noqa: BLE001
-                pass
-            img, _rp = _post(img, settings)
+                img = core_render.render(scene, settings, progress=tick)
+                try:
+                    from . import fault_note
+                    # splits the crash window: a fatal AFTER this line is
+                    # in post/guard/park on the worker's own arrays; a
+                    # fatal between 'readback completed' and this line is
+                    # inside the render's GPU stage or its return to the
+                    # worker
+                    fault_note('render returned to the worker '
+                               f'({self.last_engaged})', key='vp-back',
+                               limit=3)
+                except Exception:                               # noqa: BLE001
+                    pass
+                img, _rp = _post(img, settings)
+                if rec is not None:
+                    from .gpu import frame as _FRr
+                    rt_facts = (dict(_FRr.LAST), dict(post.LAST_CHAIN))
+            finally:
+                if rec is not None:
+                    try:
+                        _rdev.record_end()
+                    except Exception:                           # noqa: BLE001
+                        rec = None
             if _rp is not None:
                 frame_rect = (_rp[0] / float(settings.resolution_x),
                               _rp[1] / float(settings.resolution_y),
@@ -813,6 +1201,7 @@ class Viewport:
                     img = core_render.render(scene, retry, progress=tick)
                     img, _rp = _post(img, retry)
                     self.last_engaged = 'CPU (guard)'
+                    rec = None        # R255: nothing of a guarded frame
                     blk, tiles = _measure(img, retry)
                 self._black_prev = blk
                 self._black_tiles_prev = tiles
@@ -905,12 +1294,18 @@ class Viewport:
             if img.shape[2] == 3:
                 img = np.concatenate(
                     [img, np.ones(img.shape[:2] + (1,), np.float32)], 2)
-            img = np.nan_to_num(img, nan=0.0, posinf=1.0, neginf=0.0)
+            img = _scrubbed(img)
+            arming = rec is not None and rt_facts is not None
             with self.lock:
-                self.frame = np.ascontiguousarray(img)
+                self.frame = img
                 self.frame_rect = frame_rect
                 self.done_key = (key, version, draft)
-                self.busy = False
+                self._rt_show = False     # the newest picture is this one
+                # R255: a recorded refine keeps the worker busy while its
+                # record becomes a real-time kit -- the pipeline is held,
+                # and no frame of either road may start under it
+                if not arming:
+                    self.busy = False
             try:
                 from . import fault_note
                 blk_pct = (self._black_prev or 0.0) * 100.0
@@ -922,6 +1317,15 @@ class Viewport:
                     key='vp-frame')
             except Exception:                                   # noqa: BLE001
                 pass
+            if arming:
+                # the refine goes to the screen now; the kit is tried
+                # behind it
+                self._request_redraw(engine)
+                try:
+                    self._rt_arm(rec, rt_facts, settings, version)
+                finally:
+                    with self.lock:
+                        self.busy = False
         except Cancelled:
             with self.lock:
                 self.busy = False     # the next draw kicks the newer view
@@ -976,8 +1380,15 @@ class Viewport:
         """
         from .gpu import device as _dev
         with self.lock:
+            if self._rt_show and self._rt_tex is not None:
+                # R255: the newest picture is a real-time frame, and it
+                # never left the GPU -- the blit reads the target the
+                # hardware drew it into
+                self._blit = None
+                return self._rt_tex
             frame = self.frame
             fid = id(frame)
+            self._blit = self.frame_rect
         if self._tex is not None and self._tex_id == fid:
             return self._tex
         ih, iw = frame.shape[:2]
@@ -995,6 +1406,14 @@ class Viewport:
         # upload freed pages
         _dev.bury_screen((flat, buf))
         return self._tex
+
+    def blit_rect(self):
+        """Where the picture texture() JUST returned goes on the region:
+        the parked frame's rect (camera-frame mode), or None for the
+        whole region -- which a real-time frame always is. Read with the
+        picture, under one lock, so a frame parking between the two
+        calls cannot pair one picture with the other's rect."""
+        return self._blit
 
     @staticmethod
     def placeholder_color(depsgraph):

@@ -435,8 +435,10 @@ def stamp_scene(scene):
     verts = getattr(mesh, 'verts', None)
     if verts is None or not getattr(verts, 'size', 0):
         return
-    lo = verts.min(axis=0)
-    hi = verts.max(axis=0)
+    # R255: the frame's bake just measured this box
+    # (lights.scene_bounds); mathx.extent hands the same rows back
+    from .mathx import extent as _extent
+    lo, hi = _extent(verts)
     radius = float(np.linalg.norm(hi - lo)) * 0.5 + 1e-4
     for light in (getattr(scene, 'lights', None) or ()):
         sm = getattr(light, 'shadow_map', None)

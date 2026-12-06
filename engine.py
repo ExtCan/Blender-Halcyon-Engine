@@ -978,8 +978,8 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
             w = int(getattr(region, 'width', 0) or 0) or 640
             h = int(getattr(region, 'height', 0) or 0) or 480
             settings = _viewport_settings(depsgraph.scene, w, h)
-            kind = _classify_updates(depsgraph) if vp.has_scene() \
-                else 'full'
+            kind = _classify_updates(depsgraph, vp.scene) \
+                if vp.has_scene() else 'full'
             # R254: what THIS viewport shows. H, Alt+H, the outliner's eye
             # on an object or on a collection, Local View and the
             # viewport's own object-type filter all report a bare Scene
@@ -1093,8 +1093,7 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
             return
         try:
             tex = vp.texture(gpu)
-            with vp.lock:
-                _frect = vp.frame_rect
+            _frect = vp.blit_rect()
             if _frect is not None:
                 # camera-frame mode: the parked frame is the rect's own
                 # size -- clear the region to the placeholder colour
@@ -1210,14 +1209,30 @@ def _anim_eta_line(times, start, end, step, current, now=None):
             f'~{_fmt_span(left)} to go, done around {clock}')
 
 
-def _classify_updates(depsgraph):
+def _classify_updates(depsgraph, parked=None):
     """'none' | 'lights' | 'full' -- what this depsgraph poke invalidates.
 
     'lights' means every render-relevant update is a lamp: light data
     (colour, energy, spot angle -- arriving as the concrete subclass,
     SunLight et al) or a light OBJECT's transform. Those re-export
     through the cheap lights-only path; anything else that touches the
-    render re-exports fully, and pure UI churn not at all."""
+    render re-exports fully, and pure UI churn not at all.
+
+    R255: `parked` is the viewport's parked export, when the VIEWPORT
+    asks. A viewport frame is drawn from the view's own matrices
+    (_view_camera), never from the exported camera, so a camera that
+    moves or zooms changes nothing in that export -- and with Lock
+    Camera to View every step of an orbit moves the camera object: each
+    was a full re-export of every mesh for a picture whose scene had not
+    changed. With the parked export in hand, and none of its materials
+    holding a camera's frame (export._camera_bound: an Object Projection
+    node that picked one), a camera update is no update. What rides on
+    the camera -- a child, a lamp parented to it, an object that tracks
+    it -- reports its own update and is classified as before. Without
+    `parked` (the frame hold's handler, which a camera move DOES
+    retire) nothing changes."""
+    cam_free = parked is not None and \
+        getattr(parked, 'camera_bound', True) is False
     try:
         ups = list(getattr(depsgraph, 'updates', ()) or ())
     except Exception:                                           # noqa: BLE001
@@ -1251,6 +1266,10 @@ def _classify_updates(depsgraph):
             continue
         if tname == 'Object' and getattr(uid, 'type', '') == 'LIGHT':
             touched = True
+            continue
+        if cam_free and (tname == 'Camera' or (
+                tname == 'Object'
+                and getattr(uid, 'type', '') == 'CAMERA')):
             continue
         if tname == 'ShaderNodeTree' and lamp_trees and getattr(
                 getattr(uid, 'original', uid), 'session_uid',

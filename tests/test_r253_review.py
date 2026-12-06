@@ -5128,9 +5128,20 @@ def test_a_closure_with_no_diffuse_lobe_has_no_diffuse_at_every_pixel():
             ys_k, xs_k = np.nonzero(side_k)
             pick = np.linspace(0, ys_k.size - 1, GSH.PROBE_FRAGMENTS).astype(np.int64)
             bake, _model, pwhy = GSH._probe_material(job_k, g_k, 1, ys_k[pick], xs_k[pick])
-            check('the probe is a batch too: sixteen glossy fragments of the MASKED Ball bake diffuse level 0 and ambient 0, the '
-                  'frame\'s own rule (they baked the lit fallback for the whole material: a Glossy Ball with a Diffuse island '
-                  'qualified 1.93 off the CPU on all 598 pixels)',
+            # R255: sixteen fragments that all sit on the glossy side cannot see the Diffuse island, and the pass has ONE
+            # colour chain for both -- the blend is refused from its STRUCTURE now, whatever the probe was shown (it baked
+            # the glossy side for the whole material and routed the island's colour to the highlight)
+            check('the probe is a batch too: sixteen glossy fragments of the MASKED Ball do not qualify the material -- the Mix '
+                  'Shader is refused by name, from its structure (a Glossy Ball with a Diffuse island qualified 1.93 off the '
+                  'CPU on all 598 pixels)',
+                  bake is None and 'a Mix Shader blends ShaderNodeBsdfDiffuse into the specular colour' in str(pwhy), str(pwhy))
+            sc_l, st_l = _nd_scene(_nd_lone(kind))
+            g_l, job_l = _job_for(sc_l, st_l)
+            ys_l, xs_l = np.nonzero(ball)
+            pick = np.linspace(0, ys_l.size - 1, GSH.PROBE_FRAGMENTS).astype(np.int64)
+            bake, _model, pwhy = GSH._probe_material(job_l, g_l, 1, ys_l[pick], xs_l[pick])
+            check('...and a Glossy BSDF alone bakes diffuse level 0 and ambient 0, the frame\'s own rule (it baked the lit '
+                  'fallback)',
                   bake is not None and bake.get('diffuse_level') == 0.0 and bake.get('ambient') == 0.0,
                   str(pwhy if bake is None else (bake.get('diffuse_level'), bake.get('ambient'))))
     check('control, a Diffuse BSDF Ball with every lamp removed is NOT black (its lobe answers the ambient pool)',
@@ -5483,13 +5494,29 @@ def test_a_mix_carries_its_ambient_by_share_and_votes_once_per_material():
         step = float(np.abs(near - em)[ball][:, :3].max())
         check(f'{tag} mixed with an Emission at Fac 0.999 is within 0.01 of the Emission alone on every Ball pixel (the lobe kept its '
               f'whole ambient term: 0.146 in the blue channel)', step < 0.01, str(step))
-    for first, tag in ((_nd_node('diffuse'), 'Mix (Diffuse, Glossy, 0.5)'), (_nd_master('a'), 'Mix (Halcyon Shader, Glossy, 0.5)')):
+    # R255: the ambient share reaches the probe's bake -- shown on the one node that carries a diffuse lobe at PART weight
+    # alone, a Principled BSDF at Metallic 0.5. The two Mix Shaders this was first shown on baked that share and still shaded
+    # the average of the two nodes' colours through the pass's one chain (0.45 from the CPU's frame); they are refused by name.
+    half_nodes, half_link = _nd_node('principled_metal')
+    for sock in half_nodes['principled_metal']['inputs']:
+        if sock['name'] == 'Metallic':
+            sock['default'] = 0.5
+    sc, st = _nd_scene(_wired_out(half_nodes, half_link))
+    g, job = _job_for(sc, st)
+    ys, xs = np.nonzero(ball)
+    bake, _mi, pwhy = GSH._probe_material(job, g, 1, ys[::37], xs[::37])
+    check('a Principled BSDF at Metallic 0.5: the probe bakes ambient 0.5, the CPU\'s own share (it baked 1.0)',
+          bake is not None and abs(bake.get('ambient') - 0.5) < 1e-6, str(pwhy if bake is None else bake.get('ambient')))
+    for first, tag, said in ((_nd_node('diffuse'), 'Mix (Diffuse, Glossy, 0.5)',
+                              'a Mix Shader blends ShaderNodeBsdfGlossy into the diffuse colour of another lobe'),
+                             (_nd_master('a'), 'Mix (Halcyon Shader, Glossy, 0.5)',
+                              'a Mix Shader blends a master shader with a glossy lobe alone')):
         sc, st = _nd_scene(_nd_mix(first, _nd_node('glossy'), fac=0.5))
         g, job = _job_for(sc, st)
         ys, xs = np.nonzero(ball)
         bake, _mi, pwhy = GSH._probe_material(job, g, 1, ys[::37], xs[::37])
-        check(f'{tag}: the probe bakes ambient 0.5, the CPU\'s own share (it baked 1.0)',
-              bake is not None and abs(bake.get('ambient') - 0.5) < 1e-6, str(pwhy if bake is None else bake.get('ambient')))
+        check(f'{tag}: the one colour chain cannot carry both lobes, and the probe says so by name (it qualified, and the '
+              f'driver shaded another picture)', bake is None and said in str(pwhy), str(pwhy)[:160])
 
 
 # ------------------------------------------ (21) the emission slot routing

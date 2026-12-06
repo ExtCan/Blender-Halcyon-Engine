@@ -164,18 +164,40 @@ class ShadowMap:
         v = (ndc[:, 1] * 0.5 + 0.5) * self.size
         taps = max(int(samples), 1)
         radius = max(float(softness), 0.0)
-        lit = np.zeros(n, np.float32)
         offs = _pcf_offsets(taps) * radius
-        for ox, oy in offs:
-            xi = np.clip(np.floor(u + ox).astype(np.int32), 0, self.size - 1)
-            yi = np.clip(np.floor(v + oy).astype(np.int32), 0, self.size - 1)
+        if 1 < len(offs) and n <= LOOKUP_TAPS_AT_ONCE:
+            # R255: every tap in one (n, taps) sweep.
+            # A small frame calls this once per material, lamp and cube
+            # face -- three hundred times a frame for a few dozen points
+            # each -- and the loop below is thirteen array statements per
+            # tap whatever the size. Per element these are the loop's own
+            # float32 operations (u + ox, the floor, the clip, the
+            # compare); the count of lit taps is a sum of ones, exact in
+            # any order.
+            xi = np.clip(np.floor(u[:, None] + offs[None, :, 0])
+                         .astype(np.int32), 0, self.size - 1)
+            yi = np.clip(np.floor(v[:, None] + offs[None, :, 1])
+                         .astype(np.int32), 0, self.size - 1)
             occ = self.depth[yi, xi]
-            lit += (dist - bias <= occ).astype(np.float32)
+            near = dist - bias
+            lit = (near[:, None] <= occ).sum(axis=1, dtype=np.float32)
+        else:
+            lit = np.zeros(n, np.float32)
+            for ox, oy in offs:
+                xi = np.clip(np.floor(u + ox).astype(np.int32), 0, self.size - 1)
+                yi = np.clip(np.floor(v + oy).astype(np.int32), 0, self.size - 1)
+                occ = self.depth[yi, xi]
+                lit += (dist - bias <= occ).astype(np.float32)
         lit /= len(offs)
         return np.where(inside, lit, 1.0).astype(np.float32)
 
 
 _PCF_CACHE = {}
+
+#: R255: up to this many points ShadowMap.lookup
+#: compares all its taps in one sweep (0 = always the per-tap loop). Above
+#: it the loop's (n,) temporaries stay in cache and the sweep's would not.
+LOOKUP_TAPS_AT_ONCE = 8192
 
 #: the planes blank maps share, by (size, empty value); see ShadowMap
 _BLANK_PLANES = {}
@@ -246,8 +268,8 @@ class CubeShadow:
 
 
 def scene_bounds(verts):
-    lo = verts.min(axis=0)
-    hi = verts.max(axis=0)
+    # R255: mathx.extent remembers the box per array
+    lo, hi = M.extent(verts)
     centre = (lo + hi) * 0.5
     radius = float(np.linalg.norm(hi - lo)) * 0.5 + 1e-4
     return centre.astype(np.float32), radius
@@ -2043,7 +2065,8 @@ def sample(light, P, settings, area_sample=None):
         delta = pos[None, :] - P if pos.ndim == 1 else pos - P
     else:
         delta = pos[None, :] - P
-    dist = np.sqrt(np.maximum((delta * delta).sum(axis=1), EPS)).astype(np.float32)
+    # R255: M.sum3 is .sum(axis=1) of an (n, 3) array
+    dist = np.sqrt(np.maximum(M.sum3(delta * delta), EPS)).astype(np.float32)
     L = delta / dist[:, None]
     if light.type == 'AREA':
         # lamp_get_visibility SKIPS its falloff switch for LA_AREA:
@@ -2632,7 +2655,14 @@ def visibility(light, P, N, L, dist, settings, bvh=None, rng=None,
     # normal offset: step off the surface by a texel or so, scaled by how
     # obliquely the light hits. Removes acne without the detached shadows a
     # large constant depth bias produces.
-    texel = sm.texel_size(np.linalg.norm(P - sm.origin[None, :], axis=1))
+    # R255: np.linalg.norm(x, axis=1) of a real (n, 3)
+    # array is sqrt(add.reduce(x * x, axis=1)); the sum as M.sum3
+    to_p = P - sm.origin[None, :]
+    if M.SUM3 and type(to_p) is np.ndarray and to_p.ndim == 2 \
+            and to_p.shape[1] == 3 and to_p.dtype == np.float32:
+        texel = sm.texel_size(np.sqrt(M.sum3(to_p * to_p)))
+    else:
+        texel = sm.texel_size(np.linalg.norm(to_p, axis=1))
     shape = SM.lookup_shape(light, shadow_sample_count(light, settings),
                             soft)
     if shape is not None:

@@ -89,6 +89,10 @@ def run_tests():
     from . import test_r254_old_files
     # R254: a small or distant Area lamp on the CPU road (the exact edge)
     from . import test_r254_area_cpu
+    # R255 (1.93.0): the rendered viewport navigates in real time
+    from . import test_r255_realtime
+    # R255: the Principled BSDF on the driver; blends of shader nodes
+    from . import test_r255_principled
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -343,6 +347,16 @@ def run_tests():
     print('R254 AREA CPU (A SMALL OR DISTANT AREA LAMP ON THE CPU ROAD)')
     print('=' * 66)
     rc |= test_r254_area_cpu.main()
+    print()
+    print('=' * 66)
+    print('R255 REAL-TIME (THE RENDERED VIEWPORT NAVIGATES IN REAL TIME)')
+    print('=' * 66)
+    rc |= test_r255_realtime.main()
+    print()
+    print('=' * 66)
+    print('R255 PRINCIPLED (BLENDER\'S DEFAULT MATERIAL ON THE DRIVER)')
+    print('=' * 66)
+    rc |= test_r255_principled.main()
     return rc
 
 

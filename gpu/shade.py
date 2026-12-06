@@ -326,6 +326,20 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                     'only the diffuse chain -- this material shades on '
                     'the CPU exactly (Convert to Halcyon Shader puts it '
                     'on the driver)')
+            # R255: ...and the ONE chain must be that slot's colour. For
+            # a single shader node it is; under a blend of shader nodes
+            # (a Mix or an Add Shader, the Max compound materials) with
+            # one of Blender's own BSDF nodes among its leaves it is only
+            # when the blend weighs to one and every such leaf is the
+            # slot's lobe at full weight (material.lobe_route_block: a
+            # Mix of a Glossy and a Diffuse BSDF had shaded the average
+            # of their colours on the driver, 0.45 from the CPU's frame)
+            from .material import lobe_route_block
+            _blk = lobe_route_block(
+                mat.graph, ev.cache,
+                'specular' if route_slot == 'specular' else 'diffuse')
+            if _blk is not None:
+                return None, None, _blk
     if mat is not None and getattr(mat, 'shadeless', False):
         return None, None, 'shadeless materials take the early CPU path'
     from ..core.render import bi_sss_params
@@ -1618,8 +1632,13 @@ def _pack_dstab(job, rows):
     return arr
 
 
-def plan_frame(job, gbuf, use_cache=True):
+def plan_frame(job, gbuf, use_cache=True, hit_only=False):
     """Decide whether this frame can shade on the GPU, and build its passes.
+
+    R255: `hit_only` answers from the plan cache or not at all -- (None,
+    why, None) on a miss, nothing planned. The real-time viewport's
+    motion frames run on the main thread, where a re-plan (seconds on a
+    heavy file) must never start; a miss sends them back to the worker.
 
     Returns (passes, why, shadow_atlases). `passes` is a list of
     (mat_id, name, source, binds) -- one full-screen pass per material
@@ -1756,7 +1775,11 @@ def plan_frame(job, gbuf, use_cache=True):
                 h_atlases['hal_shadowpack'] = h_pack
                 hit = (h_passes, h_why, h_atlases)
             return hit
+        if hit_only:
+            return None, 'no cached plan covers this frame', None
         PLAN_STATS['miss'] += 1
+    elif hit_only:
+        return None, 'the plan cache is off', None
 
     st = job.settings
     scene = job.scene
@@ -5060,6 +5083,12 @@ SWEEPS = (('reflective', _reflection_rays, _composite_reflections),
           ('refractive', _refraction_rays, _composite_refractions))
 
 
+# R255: how many bytes of corner-light images a recorded frame may leave
+# on its record for the real-time kit's probe (a record lives until the
+# kit is armed, a few moments).
+VLIGHT_KEEP_BYTES = 128 << 20
+
+
 def _vlight_image(job, spec):
     """The corner-light texture for one vertex-rate pass, padded square.
 
@@ -5481,6 +5510,14 @@ def shade_frame(job, gbuf, region=None):
                       f'pass: {why}')
     all_passes = passes
     passes = [p for p in passes if int(p[0]) in present]
+    if device.recording():
+        # R255: a frame being RECORDED for the real-time viewport
+        # (gpu/realtime.py) draws every planned pass. The record is
+        # replayed under other cameras, and a material that is off
+        # screen in this frame may fill the next one; a pass with no
+        # pixel writes nothing, so the frame itself is bit-identical
+        # (R248's own argument, read the other way)
+        passes = list(all_passes)
     ids = GB.pack_ids(gbuf)                    # camera-dependent: every frame
     side_holder = {}
 
@@ -5498,6 +5535,7 @@ def shade_frame(job, gbuf, region=None):
     prepass_tex = {}               # (mat_id, sampler name) -> height texture
     try:
         tex_ids = device.upload(ids)
+        device.note(tex_ids, 'ids', ids)
         # R249: the ink pass reads this frame's ids texture too (the
         # G-buffer holds it; a later drop is safe -- every draw that
         # reads it is followed by a readback that proves it executed)
@@ -5517,6 +5555,7 @@ def shade_frame(job, gbuf, region=None):
             # by name to every pass and height pre-pass that wants them
             tex_shadows['hal_gb_idslin'] = device.upload(
                 GB.pack_ids_lin(gbuf))
+            device.note(tex_shadows['hal_gb_idslin'], 'idslin')
         all_binds = [b for _mi, _n2, _s2, b in
                      (passes + (rplan['secondary'] if rplan else []))]
         for b in list(all_binds):
@@ -5526,11 +5565,13 @@ def shade_frame(job, gbuf, region=None):
             # Pixel Size: camera-dependent, packed per frame like the
             # footprint field, bound by name through tex_shadows
             tex_shadows['hal_vscreen'] = device.upload(_pack_vscreen(job))
+            device.note(tex_shadows['hal_vscreen'], 'vscreen')
         if any('hal_reyes' in (b.get('samplers') or ()) for b in all_binds):
             # R251 C119 (MAT-B): a VALUE (it depends on the camera, which
             # the plan signature excludes): uploaded per frame beside
             # hal_vlight, bound by name to every pass that declares it
             tex_shadows['hal_reyes'] = device.upload(REYES.image(job))
+            device.note(tex_shadows['hal_reyes'], 'reyes')
         tex_images = _gather_pass_textures(all_binds, job.textures,
                                            device.upload_cached)
         # the footprint field: the CPU's analytic UV derivatives for every
@@ -5539,6 +5580,7 @@ def shade_frame(job, gbuf, region=None):
         tex_uvgrad = None
         if any((b or {}).get('needs_uvgrad') for b in all_binds):
             tex_uvgrad = device.upload(_uvgrad_field(job, gbuf))
+            device.note(tex_uvgrad, 'uvgrad')
         # R251 (TEX-2): the CPU-decided LOD fields (hal_lodq /
         # hal_lod_WxH), one upload per distinct key per frame
         tex_lod = {}
@@ -5547,16 +5589,27 @@ def shade_frame(job, gbuf, region=None):
                 if _un not in tex_lod:
                     tex_lod[_un] = device.upload(
                         _lod_field(job, gbuf, job.settings, _lk))
+                    device.note(tex_lod[_un], 'lod', _un)
         # vertex-rate passes: the CPU lights the corners (worker side --
         # cheap, that is the point of the rate) and the values cross as
         # one small texture per material. Fresh each frame: the corners
         # move with the lights, and caching them is a later economy
         vlight_tex = {}
+        # R255: a RECORDED frame leaves each image on its note -- the
+        # real-time kit's corner-light probe (gpu/realtime._settle_vlight)
+        # compares it with a moved camera's instead of running this
+        # lighting a second time. Bounded: past VLIGHT_KEEP_BYTES the
+        # record holds none and the probe recomputes
+        _vkeep = VLIGHT_KEEP_BYTES if device.recording() else 0
         for _vmi, _vn, _vs, binds in passes:
             spec = binds.get('vlight')
             if spec:
-                vlight_tex[int(_vmi)] = device.upload(
-                    _vlight_image(job, spec))
+                _vimg = _vlight_image(job, spec)
+                vlight_tex[int(_vmi)] = device.upload(_vimg)
+                _vkeep -= int(_vimg.nbytes)
+                device.note(vlight_tex[int(_vmi)], 'vlight',
+                            (int(_vmi), _vn, spec,
+                             _vimg if _vkeep >= 0 else None))
     except Exception as exc:                                    # noqa: BLE001
         # R250: an unexpected exception here is a reason AND a traceback
         # (the field's 'object() takes no arguments' named nothing)
@@ -5652,6 +5705,8 @@ def shade_frame(job, gbuf, region=None):
                     himg = _cpu_height_image(job, gbuf, mat_id,
                                              pbinds['node'])
                     prepass_tex[(mat_id, uname)] = device.upload(himg)
+                    device.note(prepass_tex[(mat_id, uname)], 'cpu_height',
+                                name)
                 except Exception as exc:                        # noqa: BLE001
                     for t in prepass_targets:
                         t.free()
@@ -6090,4 +6145,12 @@ def shade_frame(job, gbuf, region=None):
     except AttributeError:
         if _keep_target:
             target.free()
+    # R255: what the real-time viewport needs to replay this frame under
+    # another camera -- nothing when no record is open
+    device.mark('shade', {
+        'job': job, 'width': int(w), 'height': int(h), 'region': region,
+        'passes': passes, 'atlases': atlases, 'mesh_key': mkey,
+        'sky_shader': _sky_draw[0] if (_sky_drawn and _sky_draw) else None,
+        'sky_why': '' if _sky_drawn else str(_sky_why or ''),
+        'resident': bool(_keep_target)})
     return out, hit

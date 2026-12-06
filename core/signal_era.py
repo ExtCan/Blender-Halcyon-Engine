@@ -380,7 +380,7 @@ CRTC_STATE = {}
 CRTC_SKIP = ('threads', 'process_count', 'use_processes',
              'render_device', 'gpu_post', 'gpu_shading', 'gpu_raster',
              'gpu_hold_context', 'layer_gpu_min_frac', 'gpu_scissor',
-             'viewport_gpu')
+             'viewport_gpu', 'viewport_realtime')
 
 
 def crtc_fingerprint(st):

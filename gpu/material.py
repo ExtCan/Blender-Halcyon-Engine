@@ -4618,6 +4618,230 @@ def emission_route_block(graph, values):
     return None
 
 
+#: R255: Blender's own shader nodes whose emitted colour chain IS the
+#: lobe a slot shades, at that lobe's full weight -- the leaves a blend
+#: of shader nodes may carry in that slot (lobe_route_block)
+FULL_DIFFUSE_LEAVES = ('ShaderNodeBsdfDiffuse', 'ShaderNodeEeveeSpecular',
+                       'ShaderNodeBsdfPrincipled')
+FULL_GLOSSY_LEAVES = ('ShaderNodeBsdfGlossy', 'ShaderNodeBsdfMetallic')
+
+#: R255: the nodes that build a closure out of OTHER shader nodes'
+#: closures -- bl_idname -> (what the refusal calls it, its shader
+#: sockets, whether a lone linked side comes through the emitter as it
+#: stands). The Max Composite's sockets are its Base and whichever
+#: layers are linked, read from the node (lobe_route_block)
+SHADER_COMPOSITORS = {
+    'ShaderNodeMixShader': ('a Mix Shader', ('Shader', 'Shader'), False),
+    'ShaderNodeAddShader': ('an Add Shader', ('Shader', 'Shader'), False),
+    'HALCYON_MaxBlendNode': ('a Max Blend material',
+                             ('Material 1', 'Material 2'), True),
+    'HALCYON_MaxDoubleSidedNode': ('a Max Double Sided material',
+                                   ('Facing', 'Back'), True),
+    'HALCYON_MaxTopBottomNode': ('a Max Top/Bottom material',
+                                 ('Top', 'Bottom'), True),
+    'HALCYON_MaxShellacNode': ('a Max Shellac material',
+                               ('Base', 'Shellac'), True),
+    'HALCYON_MaxCompositeNode': ('a Max Composite material', None, True),
+}
+#: ...and the ones that SUM their sides where the others weigh them to a
+#: total of one (the Max Composite joins them per layer, by its mode)
+ADDING_COMPOSITORS = ('ShaderNodeAddShader', 'HALCYON_MaxShellacNode')
+
+
+def _shader_sides(node, idname, values):
+    """(links, adds, lone_ok) of one compositor node: the link of each of
+    its shader sockets (None where the socket is bare), whether it sums
+    what it is given, and whether a single linked side passes through its
+    emitter unchanged."""
+    from ..core.nodeeval import Closure
+    ins = node.get('inputs', ())
+
+    def named(name):
+        return [sk for sk in ins
+                if sk.get('name') == name or sk.get('identifier') == name]
+
+    known = SHADER_COMPOSITORS.get(idname)
+    if known is None:
+        # a node nobody listed that still takes closures in: its law is
+        # unknown, so it is one that sums and never passes a side through
+        links = [sk.get('link') for sk in ins if sk.get('link')
+                 and isinstance(values.get((sk['link'][0],
+                                            int(sk['link'][1]))), Closure)]
+        return links + [None], True, False
+    _label, names, lone_ok = known
+    if idname == 'ShaderNodeMixShader':
+        fac = _socket(node, 'Fac') or {}
+        sides = [sk.get('link') or None for sk in named('Shader')]
+        try:
+            pinned = None if fac.get('link') else float(fac.get('default'))
+        except (TypeError, ValueError):
+            pinned = None
+        if pinned is not None and len(sides) == 2 and \
+                not 0.0 < pinned < 1.0:
+            # a Fac pinned at an end is no blend: mix(a, b, 0) IS a on the
+            # driver, and the other side carries no weight on the CPU
+            return [sides[1] if pinned >= 1.0 else sides[0]], False, True
+    if idname == 'HALCYON_MaxCompositeNode':
+        props = node.get('props', {}) or {}
+        base = (named('Base') or [{}])[0].get('link')
+        links = [base or None]
+        adds = False
+        for i in (1, 2, 3, 4):
+            layer = (named(f'Material {i}') or [{}])[0].get('link')
+            if not layer:
+                continue               # an unused layer is no side at all
+            links.append(layer)
+            if str(props.get(f'mode{i}', 'MIX')) == 'ADD':
+                # an ADD layer is scaled by its Amount even alone
+                adds, lone_ok = True, False
+        return links, adds, lone_ok
+    links = []
+    seen = {}
+    for name in names:
+        socks = named(name)
+        k = seen.get(name, 0)
+        seen[name] = k + 1
+        links.append((socks[k].get('link') or None) if k < len(socks)
+                     else None)
+    return links, idname in ADDING_COMPOSITORS, lone_ok
+
+
+def lobe_route_block(graph, values, slot):
+    """None when the ONE colour chain the emitters write for `graph` is
+    the colour closure_to_surface puts in `slot` ('diffuse' or
+    'specular'), else why it is not. R255.
+
+    The CPU sums each lobe KIND's colour by its weight and divides by
+    that kind's own weight total (a master's colour joins the diffuse by
+    its share). The emitters blend whatever colour each shader node
+    carries: by the factor (e_mix_shader, the Max Blend / Double Sided /
+    Top/Bottom / Composite), or by addition (e_add_shader, the Max
+    Shellac, a Composite layer in Add mode). For one shader node the two
+    are the same thing, and for master shaders alone they are the same by
+    construction (render.closure_to_surface's master branch). With one of
+    Blender's own BSDF nodes among the leaves they agree only when the
+    blend weighs its sides to a total of one and every such leaf is the
+    slot's lobe at its full weight:
+
+    * a leaf of another kind tints the slot with a colour that is not in
+      it: Mix (Glossy, Diffuse) at Fac 0.5 shaded the Diffuse's surface
+      in the average of the two colours -- 0.45 from the CPU's frame on
+      every pixel of the object, and it had done so since the Glossy
+      emitter existed (a Transparent side did the same under Transparency
+      None and Screen Door, 0.54);
+    * a leaf that carries the lobe at PART weight (a Principled BSDF
+      above Metallic 0: its diffuse weighs 1 - Metallic) is weighed by
+      the CPU with that part and by the chain without it;
+    * a sum is summed by the chain and averaged by the CPU (Add Shader
+      over two Diffuse BSDFs: 1.14 apart);
+    * an empty side takes its share of the weight with it on the CPU and
+      leaves the chain's other sides blended as if it had none.
+
+    One leaf alone under compounds that hand a lone side through (the Max
+    ones, a Composite's Add layers excepted) IS the single shader node,
+    whatever weight it arrives at: the probe bakes the level.
+
+    Structural, like emission_route_block: a factor that happens to be 0
+    or 1 at the probed fragments is still a blend elsewhere. `values` is
+    the evaluator's output cache for the graph ((node id, output index)
+    -> value), which says which links carry closures.
+    """
+    from ..core.nodeeval import Closure
+    nodes = (graph or {}).get('nodes', {})
+
+    def closure(link):
+        return bool(link) and isinstance(
+            values.get((link[0], int(link[1]))), Closure)
+
+    stack = [find_surface_link(graph)]
+    seen = set()
+    leaves = []
+    comps = []                    # (label, linked sides, bare, adds, lone)
+    uses = 0                      # leaf ARRIVALS: one node on two sides is two
+    while stack:
+        link = stack.pop()
+        if not closure(link):
+            continue                  # bare, or a colour chain: no shader node
+        key = (link[0], int(link[1]))
+        node = nodes.get(link[0]) or {}
+        idname = str(node.get('bl_idname', '?'))
+        if idname == 'NodeReroute':
+            stack += [sk.get('link') for sk in node.get('inputs', ())[:1]]
+            continue
+        if idname not in SHADER_COMPOSITORS and not any(
+                closure(sk.get('link')) for sk in node.get('inputs', ())):
+            uses += 1
+            if key not in seen:
+                seen.add(key)
+                leaves.append(node)
+            continue
+        if key in seen:
+            continue                  # one compound on two sides: walked
+        seen.add(key)
+        links, adds, lone_ok = _shader_sides(node, idname, values)
+        linked = [ln for ln in links if ln]
+        comps.append((SHADER_COMPOSITORS.get(idname, (idname,))[0],
+                      len(linked), len(linked) < len(links), adds, lone_ok))
+        stack += linked
+    plain = [n for n in leaves
+             if str(n.get('bl_idname', '')).startswith('ShaderNode')]
+    if not comps or not plain:
+        # one shader node, or master shaders alone
+        return None
+    tail = (' -- this material shades on the CPU exactly (Convert to '
+            'Halcyon Shader puts it on the driver)')
+    if uses == 1 and all(c[1] == 1 for c in comps):
+        # ONE leaf at the end of a chain of compounds with one side each
+        for label, _n, _bare, _adds, lone_ok in comps:
+            if not lone_ok:
+                return (f'{label} with an empty side over a Blender BSDF '
+                        f'node: the frame pass does not hand its one '
+                        f'linked side through as it stands' + tail)
+        return None
+    for label, _n, _bare, adds, _lone in comps:
+        if adds:
+            return (f'{label} over a Blender BSDF node: the frame pass '
+                    f'would sum the colours the CPU weighs' + tail)
+    for label, _n, bare, _adds, _lone in comps:
+        if bare:
+            return (f'{label} with an empty side over a Blender BSDF '
+                    f'node: the frame pass blends the other sides as if '
+                    f'it carried no weight' + tail)
+    who = comps[0][0]
+    full = FULL_DIFFUSE_LEAVES if slot == 'diffuse' else FULL_GLOSSY_LEAVES
+    if slot != 'diffuse' and len(plain) != len(leaves):
+        return (f'{who} blends a master shader with a glossy lobe alone: '
+                f'the frame pass emits one colour chain, and it cannot be '
+                f'the master\'s diffuse and that highlight' + tail)
+    for n in plain:
+        idname = str(n.get('bl_idname', '?'))
+        if idname not in full:
+            return (f'{who} blends {idname} into the {slot} colour of '
+                    f'another lobe: the frame pass emits one colour '
+                    f'chain, and it would tint the surface with a colour '
+                    f'the CPU keeps out of that slot' + tail)
+        if idname != 'ShaderNodeBsdfPrincipled':
+            continue
+        for what, names in (('Metallic', ('Metallic',)),
+                            ('Transmission', ('Transmission Weight',
+                                              'Transmission'))):
+            sock = {}
+            for name in names:
+                sock = _socket(n, name) or {}
+                if sock:
+                    break
+            try:
+                part = bool(sock.get('link')) or \
+                    abs(float(sock.get('default') or 0.0)) > 1e-6
+            except (TypeError, ValueError):
+                part = True
+            if part:
+                return (f'{who} over a Principled BSDF above {what} 0: '
+                        f'its diffuse weighs 1 - {what}, which the one '
+                        f'colour chain does not carry' + tail)
+    return None
+
+
 def _replace_all(text, pairs):
     for old, new in pairs:
         text = text.replace(old, new)

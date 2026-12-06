@@ -940,6 +940,21 @@ def _subdivide_screen_tris(sx, sy, iw, z, bw, src, limit_px, max_passes=6):
     return sx, sy, iw, z, bw, src.astype(np.int32)
 
 
+#: R255: build_screen_tris combines its per-corner
+#: masks column by column (False = the axis-1 reductions)
+CORNER_COLUMNS = True
+
+
+def _all3(m):
+    """m.all(axis=1) of a (T,3) bool mask."""
+    return m[:, 0] & m[:, 1] & m[:, 2]
+
+
+def _any3(m):
+    """m.any(axis=1) of a (T,3) bool mask."""
+    return m[:, 0] | m[:, 1] | m[:, 2]
+
+
 def build_screen_tris(clip, tris, width, height, snap=0.0, near_eps=1e-5,
                       depth_bits=24, subdiv_px=0, pixel_shift=0.0,
                       reject=False, size_limit=None):
@@ -975,12 +990,24 @@ def build_screen_tris(clip, tris, width, height, snap=0.0, near_eps=1e-5,
     cp = clip[tris]                                    # (T,3,4)
     f = cp[:, :, 2] + cp[:, :, 3]                      # near plane function
     inside = f >= near_eps
-    n_in = inside.sum(axis=1)
-    all_in = n_in == 3
-    straddle = (n_in > 0) & ~all_in
+    if CORNER_COLUMNS:
+        # R255: the three corners' verdicts combined
+        # column against column. .sum(axis=1) / .all(axis=1) / .any(axis=1)
+        # walk a (T,3) mask three elements at a time -- about 15 ns a
+        # triangle EACH, six of them in this function: a tenth of a
+        # microsecond per triangle of every frame, for boolean logic
+        all_in = _all3(inside)
+        straddle = _any3(inside) & ~all_in
+    else:
+        n_in = inside.sum(axis=1)
+        all_in = n_in == 3
+        straddle = (n_in > 0) & ~all_in
 
     idx_in = np.nonzero(all_in)[0]
-    parts_p = [cp[idx_in]]
+    # R255: every triangle in front of the near plane
+    # (the usual frame) -- cp[idx_in] would be a second copy of the whole
+    # (T,3,4) gather, row for row the array already in hand
+    parts_p = [cp if idx_in.size == cp.shape[0] else cp[idx_in]]
     # a broadcast VIEW, not a copy: for an all-inside mesh this was a
     # (T,3,3) materialised identity per rasterisation -- 30 MB of writes
     # at 800k triangles, for values np.concatenate materialises anyway
@@ -1030,10 +1057,15 @@ def build_screen_tris(clip, tris, width, height, snap=0.0, near_eps=1e-5,
     f_xn = GUARD_BAND * wP + P[:, :, 0]
     f_yp = GUARD_BAND * wP - P[:, :, 1]
     f_yn = GUARD_BAND * wP + P[:, :, 1]
-    dead = ((f_xp < 0).all(axis=1) | (f_xn < 0).all(axis=1)
-            | (f_yp < 0).all(axis=1) | (f_yn < 0).all(axis=1))
-    touches = ((f_xp < 0) | (f_xn < 0) | (f_yp < 0)
-               | (f_yn < 0)).any(axis=1)
+    if CORNER_COLUMNS:
+        dead = (_all3(f_xp < 0) | _all3(f_xn < 0)
+                | _all3(f_yp < 0) | _all3(f_yn < 0))
+        touches = _any3((f_xp < 0) | (f_xn < 0) | (f_yp < 0) | (f_yn < 0))
+    else:
+        dead = ((f_xp < 0).all(axis=1) | (f_xn < 0).all(axis=1)
+                | (f_yp < 0).all(axis=1) | (f_yn < 0).all(axis=1))
+        touches = ((f_xp < 0) | (f_xn < 0) | (f_yp < 0)
+                   | (f_yn < 0)).any(axis=1)
     need = touches & ~dead
     if dead.any() and not need.any():
         keep = ~dead
@@ -1382,7 +1414,12 @@ def rasterize(verts, tris, mvp, width, height, cull='NONE', snap=0.0,
     if subset is not None:
         tri_map = np.asarray(subset, dtype=np.int32)
         tris = tris[tri_map]
-    clip, _, _, _ = project(verts, mvp, width, height, snap=0.0, near_eps=near_eps)
+    # R255: the clip positions alone. `project` also
+    # divided every VERTEX to screen space (_clip_to_screen: seven more
+    # passes over the vertex buffer) and this call dropped all three
+    # results -- the clipper re-derives them per emitted corner. The
+    # matrix product is project's own statement (see clip_positions).
+    clip = clip_positions(verts, mvp)
 
     if scissor is not None and tris.shape[0]:
         # Drop triangles outside the band *before* clipping, not after. Clipping
@@ -1442,6 +1479,34 @@ def rasterize(verts, tris, mvp, width, height, cull='NONE', snap=0.0,
 
 # ------------------------------------------------------- attribute fetching
 
+#: R255: fetch() as three corner terms (False = the product array and
+#: its .sum(axis=1)). Set at import by `_fetch_probe`: the shortcut is
+#: only taken where this NumPy's own reduction gives the same bits.
+FETCH_CORNERS = True
+FETCH_CORNERS_MIN = 64
+
+
+def _fetch_corners(a, bary):
+    """The three corners' products added left to right, then +0.0:
+    the statement fetch() stands on, with no switch in front of it."""
+    if a.ndim == 2:
+        out = a[:, 0] * bary[:, 0]
+        out += a[:, 1] * bary[:, 1]
+        out += a[:, 2] * bary[:, 2]
+    else:
+        out = a[:, 0] * bary[:, 0, None]
+        out += a[:, 1] * bary[:, 1, None]
+        out += a[:, 2] * bary[:, 2, None]
+    out += 0.0
+    return out
+
+
+def _fetch_products(a, bary):
+    """The statement the shortcut replaces."""
+    if a.ndim == 2:
+        return (a * bary).sum(axis=1)
+    return (a * bary[:, :, None]).sum(axis=1)
+
 
 def fetch(attr, tris, tri_idx, bary):
     """Interpolate a per-vertex attribute at shaded fragments.
@@ -1450,9 +1515,49 @@ def fetch(attr, tris, tri_idx, bary):
     """
     idx = tris[tri_idx]                       # (N,3)
     a = attr[idx]                             # (N,3[,C])
-    if a.ndim == 2:
-        return (a * bary).sum(axis=1)
-    return (a * bary[:, :, None]).sum(axis=1)
+    if FETCH_CORNERS and a.dtype == np.float32 and bary.dtype == np.float32 \
+            and a.ndim in (2, 3) and a.shape[1] == 3 and bary.ndim == 2 \
+            and bary.shape[1] == 3 and a.shape[0] >= FETCH_CORNERS_MIN:
+        # R255: the three corners' products added left to right -- what
+        # .sum(axis=1) does with the (N,3[,C]) product (from +0.0: see
+        # mathx.sum3), without building it and without a three-element
+        # inner loop per fragment. float32 only (every attribute the
+        # exporter writes); a few dozen fragments are quicker the old way
+        return _fetch_corners(a, bary)
+    return _fetch_products(a, bary)
+
+
+def _fetch_probe():
+    """Is the three-term fetch THIS NumPy's sum over the corner axis?
+    Asked once, at import, on mathx.probe_rows (rows no other order of
+    three additions survives), for a scalar attribute and a vector
+    one."""
+    try:
+        from .mathx import probe_rows, same_floats
+        with np.errstate(all='ignore'):
+            rows = probe_rows(np.float32)
+            n = rows.shape[0]
+            ones = np.ones((n, 3), np.float32)
+            rng = np.random.default_rng(55)
+            bary = rng.random((n, 3)).astype(np.float32)
+            vec = np.ascontiguousarray(
+                np.stack([rows, rows[::-1], np.roll(rows, 7, axis=0),
+                          rows * np.float32(0.5)], axis=2))     # (n, 3, 4)
+            for a, b in ((rows, ones), (rows, bary), (vec, ones),
+                         (vec, bary)):
+                if not same_floats(_fetch_corners(a, b),
+                                   _fetch_products(a, b)):
+                    return False
+        return True
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+if not _fetch_probe():                                          # pragma: no cover
+    FETCH_CORNERS = False
+    print('[Halcyon] this NumPy sums the three corners of a fetch in an '
+          'order of its own: the corner terms are off (same picture, a '
+          'little slower)')
 
 
 def fetch_face(attr, tri_idx):
@@ -1515,6 +1620,77 @@ def _grid(h, w):
 
 LARGE_TRI_PX = 16384         # a 128x128 box; above this the loop amortises fine
 
+#: R255: drop, before the bucketed sweep, the
+#: triangles `_covers_no_centre` proves fragment-free. Module-level so a
+#: test can A/B the sweep with and without it.
+EMPTY_BOX_REJECT = True
+
+#: below this many emitted triangles the test costs more than it saves
+EMPTY_BOX_MIN_TRIS = 2048
+
+#: R255: the bucketed sweep's edge functions as a row
+#: factor minus a column factor (the depth bake's arrangement, R254).
+#: Module-level so a test can A/B it against the full-grid statements.
+SWEEP_FACTORED = True
+
+#: candidate pixels per sweep of a bucket under SWEEP_FACTORED. The
+#: full-grid sweep took 4,000,000 at a time: every temporary was 16 MB and
+#: each of its sixty-odd passes streamed that through memory. The members
+#: of a bucket are swept in the same order whatever the slice, so the
+#: fragments come out in the same order too.
+SWEEP_BATCH_PX = 262144
+
+
+def _covers_no_centre(xmin, xmax, ymin, ymax, area):
+    """Which triangles cannot own a fragment: no pixel centre lies in
+    their bounding box, in x or in y. (T,) bool.
+
+    A dense mesh seen small is mostly this: at 80 x 45 a 190,000-triangle
+    scene has fifty triangles per pixel, and the sweep below still built
+    a 2 x 2 candidate block for every one of them and ran three edge
+    functions and three wobble windows over it to find nothing.
+
+    WHY IT CHANGES NO FRAGMENT. The candidates of a triangle are the
+    pixel centres (X, Y) of its integer box. The exact edge functions
+    e0 + e1 + e2 = A (the doubled area) reproduce the point:
+    sum(e_i * (X - x_i)) = 0. If X lies beyond the box by d > 0, every
+    (X - x_i) is between d and d + bw (bw the box width), so the negative
+    e_i together weigh at least A * d / bw. The fill accepts a candidate
+    only while each computed e_i is above -EDGE_WOBBLE * w_i, and a
+    computed e_i is within 4 float32 roundings (2.4e-7 * w_i) of the
+    exact one: accepted means the negative ones together weigh less than
+    4.91e-7 * (w0 + w1 + w2), and each w_i is at most
+    bw * (bh + 1.5) + bh * (bw + 1.5) on the candidate lattice. So a
+    candidate farther than m = tol * bw / A from the box in x, with tol
+    four times that bound, FAILS the fill's own test; the same in y. A
+    triangle none of whose columns comes within m of its box in x (or
+    rows in y) has no accepted candidate at all. A is taken at its lower
+    bound (the computed area less its own rounding), and a triangle whose
+    bound is not positive -- a sliver, whose phantom candidates the
+    window does accept -- is never dropped. The bounds are evaluated in
+    float64, where the float32 corners are exact.
+
+    Not for jittered sample positions (C127): those are not centres.
+    """
+    f8 = np.float64
+    xmin = xmin.astype(f8)
+    xmax = xmax.astype(f8)
+    ymin = ymin.astype(f8)
+    ymax = ymax.astype(f8)
+    bw = xmax - xmin
+    bh = ymax - ymin
+    box = bw * bh
+    a2 = np.abs(area.astype(f8)) - 2e-6 * box
+    tol = 6e-6 * (2.0 * box + 1.5 * (bw + bh))
+    ok = a2 > 0.0
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        scale = tol / a2
+        mx = scale * bw
+        my = scale * bh
+        nox = np.ceil((xmin - 0.5) - mx) > np.floor((xmax - 0.5) + mx)
+        noy = np.ceil((ymin - 0.5) - my) > np.floor((ymax - 0.5) + my)
+    return ok & (nox | noy)
+
 
 def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
                  flat_depth=None, depth_write=True, depth_test=True, tri_offset=0,
@@ -1555,16 +1731,26 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     elif cull == 'FRONT':
         live &= area < 0.0
 
-    bxmin = np.maximum(np.floor(np.minimum(np.minimum(x0, x1), x2)), 0).astype(np.int64)
-    bxmax = np.minimum(np.ceil(np.maximum(np.maximum(x0, x1), x2)), W - 1).astype(np.int64)
-    bymin = np.maximum(np.floor(np.minimum(np.minimum(y0, y1), y2)), 0).astype(np.int64)
-    bymax = np.minimum(np.ceil(np.maximum(np.maximum(y0, y1), y2)), H - 1).astype(np.int64)
+    # (the four corner extremes once: the boxes below and the empty-box
+    # reject read the same values)
+    fxmin = np.minimum(np.minimum(x0, x1), x2)
+    fxmax = np.maximum(np.maximum(x0, x1), x2)
+    fymin = np.minimum(np.minimum(y0, y1), y2)
+    fymax = np.maximum(np.maximum(y0, y1), y2)
+    bxmin = np.maximum(np.floor(fxmin), 0).astype(np.int64)
+    bxmax = np.minimum(np.ceil(fxmax), W - 1).astype(np.int64)
+    bymin = np.maximum(np.floor(fymin), 0).astype(np.int64)
+    bymax = np.minimum(np.ceil(fymax), H - 1).astype(np.int64)
     live &= (bxmax >= bxmin) & (bymax >= bymin)
 
     bw_px = bxmax - bxmin + 1
     bh_px = bymax - bymin + 1
 
     big = live & ((bw_px * bh_px) > LARGE_TRI_PX)
+    if EMPTY_BOX_REJECT and JX is None and n >= EMPTY_BOX_MIN_TRIS:
+        # R255: see _covers_no_centre -- the small
+        # triangles that cannot own a fragment never reach the sweep
+        live &= big | ~_covers_no_centre(fxmin, fxmax, fymin, fymax, area)
     written = 0
     if big.any():
         sel = np.nonzero(big)[0]
@@ -1600,6 +1786,9 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     cvg_b = gbuf.cvg if (opts is not None and getattr(opts, 'cvg', False)
                          and depth_write) else None
 
+    factored = SWEEP_FACTORED and JX is None
+    if factored:
+        max_batch_px = min(max_batch_px, SWEEP_BATCH_PX)
     for k in np.unique(key):
         members = idx_all[key == k]
         SW = int(k // 65536)
@@ -1610,36 +1799,82 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
             oy, ox = _grid(SH, SW)
             bx = bxmin[t][:, None, None]
             by = bymin[t][:, None, None]
-            X = (bx + ox).astype(np.float32) + 0.5
-            Y = (by + oy).astype(np.float32) + 0.5
-            if JX is not None:
-                # C127: the offsets gathered at the padded grid's cells
-                # (indices clipped; out-of-box lanes are masked below)
-                gy = np.minimum(by + oy, H - 1)
-                gx = np.minimum(bx + ox, W - 1)
-                X = X + JX[gy, gx]
-                Y = Y + JY[gy, gx]
-
             xa, xb, xc = x0[t][:, None, None], x1[t][:, None, None], x2[t][:, None, None]
             ya, yb, yc = y0[t][:, None, None], y1[t][:, None, None], y2[t][:, None, None]
-            e0 = (xc - xb) * (Y - yb) - (yc - yb) * (X - xb)
-            e1 = (xa - xc) * (Y - yc) - (ya - yc) * (X - xc)
-            e2 = (xb - xa) * (Y - ya) - (yb - ya) * (X - xa)
-            # the watertight window, exactly as the loop fill and the
-            # kernel compute it (see fill() for the story)
-            w0 = np.abs((xc - xb) * (Y - yb)) + np.abs((yc - yb) * (X - xb))
-            w1 = np.abs((xa - xc) * (Y - yc)) + np.abs((ya - yc) * (X - xc))
-            w2 = np.abs((xb - xa) * (Y - ya)) + np.abs((yb - ya) * (X - xa))
             pos = (area[t] > 0)[:, None, None]
-            inside = np.where(
-                pos,
-                (e0 >= EDGE_WOBBLE * -w0) & (e1 >= EDGE_WOBBLE * -w1)
-                & (e2 >= EDGE_WOBBLE * -w2),
-                (e0 <= EDGE_WOBBLE * w0) & (e1 <= EDGE_WOBBLE * w1)
-                & (e2 <= EDGE_WOBBLE * w2))
-            inside &= (ox < bw_px[t][:, None, None]) & (oy < bh_px[t][:, None, None])
-            if not inside.any():
-                continue
+            if factored:
+                # R255: an edge function is a ROW
+                # term minus a COLUMN term -- (xc - xb) * (Y - yb) reads
+                # only the row, (yc - yb) * (X - xb) only the column. The
+                # full-grid statements below evaluate both products at
+                # every candidate, twice (once more for the window): here
+                # each is computed once per row and once per column, with
+                # the SAME float32 operations on the same operands, and
+                # only the subtraction and the window's sum run per
+                # candidate. EDGE_WOBBLE * -w and -(EDGE_WOBBLE * w) are
+                # the same float (a sign never moves a rounding).
+                oxc = ox[:, :1, :]                          # (1, 1, SW)
+                oyr = oy[:, :, :1]                          # (1, SH, 1)
+                Xc = (bx + oxc).astype(np.float32) + 0.5    # (T, 1, SW)
+                Yr = (by + oyr).astype(np.float32) + 0.5    # (T, SH, 1)
+                p0 = (xc - xb) * (Yr - yb)
+                c0 = (yc - yb) * (Xc - xb)
+                p1 = (xa - xc) * (Yr - yc)
+                c1 = (ya - yc) * (Xc - xc)
+                p2 = (xb - xa) * (Yr - ya)
+                c2 = (yb - ya) * (Xc - xa)
+                e0 = p0 - c0
+                e1 = p1 - c1
+                e2 = p2 - c2
+                w0 = np.abs(p0) + np.abs(c0)
+                w0 *= EDGE_WOBBLE
+                w1 = np.abs(p1) + np.abs(c1)
+                w1 *= EDGE_WOBBLE
+                w2 = np.abs(p2) + np.abs(c2)
+                w2 *= EDGE_WOBBLE
+                in_neg = e0 <= w0
+                in_neg &= e1 <= w1
+                in_neg &= e2 <= w2
+                np.negative(w0, out=w0)
+                np.negative(w1, out=w1)
+                np.negative(w2, out=w2)
+                in_pos = e0 >= w0
+                in_pos &= e1 >= w1
+                in_pos &= e2 >= w2
+                inside = np.where(pos, in_pos, in_neg)
+                inside &= oxc < bw_px[t][:, None, None]
+                inside &= oyr < bh_px[t][:, None, None]
+                if not inside.any():
+                    continue
+            else:
+                X = (bx + ox).astype(np.float32) + 0.5
+                Y = (by + oy).astype(np.float32) + 0.5
+                if JX is not None:
+                    # C127: the offsets gathered at the padded grid's
+                    # cells (indices clipped; out-of-box lanes are masked
+                    # below)
+                    gy = np.minimum(by + oy, H - 1)
+                    gx = np.minimum(bx + ox, W - 1)
+                    X = X + JX[gy, gx]
+                    Y = Y + JY[gy, gx]
+
+                e0 = (xc - xb) * (Y - yb) - (yc - yb) * (X - xb)
+                e1 = (xa - xc) * (Y - yc) - (ya - yc) * (X - xc)
+                e2 = (xb - xa) * (Y - ya) - (yb - ya) * (X - xa)
+                # the watertight window, exactly as the loop fill and the
+                # kernel compute it (see fill() for the story)
+                w0 = np.abs((xc - xb) * (Y - yb)) + np.abs((yc - yb) * (X - xb))
+                w1 = np.abs((xa - xc) * (Y - yc)) + np.abs((ya - yc) * (X - xc))
+                w2 = np.abs((xb - xa) * (Y - ya)) + np.abs((yb - ya) * (X - xa))
+                inside = np.where(
+                    pos,
+                    (e0 >= EDGE_WOBBLE * -w0) & (e1 >= EDGE_WOBBLE * -w1)
+                    & (e2 >= EDGE_WOBBLE * -w2),
+                    (e0 <= EDGE_WOBBLE * w0) & (e1 <= EDGE_WOBBLE * w1)
+                    & (e2 <= EDGE_WOBBLE * w2))
+                inside &= (ox < bw_px[t][:, None, None]) & (oy < bh_px[t][:, None, None])
+                if not inside.any():
+                    continue
 
             ti, yy, xx = np.nonzero(inside)
             e_t = t[ti]                         # C001: emitted index per fragment

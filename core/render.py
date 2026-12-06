@@ -254,6 +254,11 @@ def _gbuf_cache_pop(key):
     return ent
 
 
+#: R255: how many prepared textures that the frame in
+#: hand does NOT use the cache keeps (see prepare_textures)
+TEX_CACHE_STALE = 32
+
+
 def clear_caches():
     _TEX_CACHE.clear()
     LI.clear_shadow_cache()
@@ -276,6 +281,7 @@ def prepare_textures(scene, settings):
            str(getattr(settings, 'tex_compress', 'NONE')),
            bool(getattr(settings, 'tex_colorkey', False)))
     images = getattr(scene, 'images', None) or {}
+    used = set()
     for key, buf in images.items():
         if buf is None:
             continue
@@ -283,8 +289,11 @@ def prepare_textures(scene, settings):
         if px is None:
             continue
         ckey = (key, id(px), px.shape, sig)
+        used.add(ckey)
         cached = _TEX_CACHE.get(ckey)
         if cached is not None:
+            # (re-inserted: the dict's order is least recently used first)
+            _TEX_CACHE[ckey] = _TEX_CACHE.pop(ckey)
             out[key] = cached
             continue
         tex = Texture(px, name=getattr(buf, 'name', ''),
@@ -324,10 +333,21 @@ def prepare_textures(scene, settings):
         # the driver's upload keys carry it, so a texture prepared under
         # another law is another upload by construction (A12.13)
         tex.prep = sig[2:]
-        if len(_TEX_CACHE) > 32:
-            _TEX_CACHE.clear()
         _TEX_CACHE[ckey] = tex
         out[key] = tex
+    # R255: the bound. It was "a miss that finds more
+    # than 32 entries empties the cache" -- so a scene with 34 images or
+    # more prepared EVERY texture again on EVERY frame (the clear took the
+    # ones this very call had just prepared, and the three tables below):
+    # with 40 images of 256..1024 px that is 200 ms a frame under a size
+    # clamp or mip chains and about a second under sRGB decoding or a
+    # palette, at any resolution. Now the textures of the frame in hand
+    # never leave (the shadow cache's rule, lights._ShadowCache), and of
+    # the others the 32 most recently used stay.
+    stale = [k for k in _TEX_CACHE
+             if not isinstance(k, str) and k not in used]
+    for k in stale[:max(len(stale) - TEX_CACHE_STALE, 0)]:
+        del _TEX_CACHE[k]
     # the BI texture engine's noise tables, as a prepared texture. The
     # GPU compiler's raw sampler (hal_bitex_tab) looks this key up at
     # plan time and the driver uploads it like any pass texture -- and
@@ -1842,7 +1862,13 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
             continue
         need = None
         if only_accum is None and getattr(light, 'type', '') != 'HEMI':
-            need = (dif != 0.0) | (spec != 0.0).any(axis=1)
+            # R255: .any(axis=1) of an (n, 3) mask
+            # is its three columns or-ed (no three-element loop per row)
+            lobe = spec != 0.0
+            if lobe.ndim == 2 and lobe.shape[1] == 3:
+                need = (dif != 0.0) | (lobe[:, 0] | lobe[:, 1] | lobe[:, 2])
+            else:
+                need = (dif != 0.0) | lobe.any(axis=1)
             if lit_mask is not None:
                 need &= lit_mask         # excluded objects contribute 0
             if not need.any():
@@ -3061,6 +3087,71 @@ def object_inverse(m, obj=None):
     return inv
 
 
+#: R255: per-object bounding boxes of the last few meshes, keyed on the
+#: BYTES they were measured from (mathx.content_digest of the positions,
+#: the triangles and the object index -- a mesh edited in place misses,
+#: a fresh export of the same geometry hits)
+_OBJ_BOUNDS = {}
+_OBJ_BOUNDS_KEEP = 8
+
+
+def _object_bounds(mesh, n_obj):
+    """(lo, span) float32 (n_obj, 3): each object's world bounding box.
+
+    R255: this was a Python loop over the objects, each pass comparing
+    EVERY vertex of the scene against one object's index -- objects x
+    vertices, on every frame, for boxes that only an edit can change. A
+    150-object, 600,000-corner scene paid 0.53 s of each viewport frame
+    here at ANY resolution, which is most of why a busy scene crawled
+    even at the coarsest pixel size. The boxes now come from one sort of
+    the vertices by owner and a segmented min / max (the same numbers:
+    min and max do not care in what order they see their operands), and
+    they are kept across frames under the digest of the bytes they were
+    measured from. The arrays are shared and read-only.
+    """
+    lo = np.zeros((n_obj, 3), np.float32)
+    hi = np.ones((n_obj, 3), np.float32)
+    if mesh is None or mesh.verts is None or not mesh.verts.size:
+        return lo, np.maximum(hi - lo, 1e-6)
+    verts = mesh.verts
+    owned = mesh.obj_index is not None and mesh.tris is not None
+    key = (int(n_obj), tuple(verts.shape), str(verts.dtype),
+           M.content_digest(verts),
+           M.content_digest(mesh.tris) if owned else None,
+           M.content_digest(mesh.obj_index) if owned else None)
+    hit = _OBJ_BOUNDS.get(key)
+    if hit is not None:
+        return hit
+    if owned:
+        # a vertex belongs to whichever object owns its triangles
+        vert_obj = np.zeros(verts.shape[0], np.int32)
+        vert_obj[mesh.tris.reshape(-1)] = np.repeat(mesh.obj_index, 3)
+        order = np.argsort(vert_obj, kind='stable')
+        owner = vert_obj[order]
+        starts = np.flatnonzero(np.concatenate(
+            ([True], owner[1:] != owner[:-1])))
+        ids = owner[starts]
+        by_owner = verts[order]
+        mn = np.minimum.reduceat(by_owner, starts, axis=0)
+        mx = np.maximum.reduceat(by_owner, starts, axis=0)
+        ok = (ids >= 0) & (ids < n_obj)
+        lo[ids[ok]] = mn[ok]
+        hi[ids[ok]] = mx[ok]
+    else:
+        lo[:] = verts.min(0)
+        hi[:] = verts.max(0)
+    out = (lo, np.maximum(hi - lo, 1e-6))
+    for a in out:
+        a.flags.writeable = False
+    while len(_OBJ_BOUNDS) >= _OBJ_BOUNDS_KEEP:
+        try:
+            _OBJ_BOUNDS.pop(next(iter(_OBJ_BOUNDS)))
+        except (StopIteration, KeyError, RuntimeError):
+            break
+    _OBJ_BOUNDS[key] = out
+    return out
+
+
 class ShadeJob:
     """Everything needed to shade an arbitrary set of surface points."""
 
@@ -3116,24 +3207,8 @@ class ShadeJob:
         """
         if self._obj_bounds is not None:
             return self._obj_bounds
-        mesh = self.scene.mesh
-        n_obj = max(len(self.scene.objects), 1)
-        lo = np.zeros((n_obj, 3), np.float32)
-        hi = np.ones((n_obj, 3), np.float32)
-        if mesh is not None and mesh.verts is not None and mesh.verts.size:
-            if mesh.obj_index is not None and mesh.tris is not None:
-                # a vertex belongs to whichever object owns its triangles
-                vert_obj = np.zeros(mesh.verts.shape[0], np.int32)
-                vert_obj[mesh.tris.reshape(-1)] = np.repeat(mesh.obj_index, 3)
-                for i in range(n_obj):
-                    sel = vert_obj == i
-                    if sel.any():
-                        lo[i] = mesh.verts[sel].min(0)
-                        hi[i] = mesh.verts[sel].max(0)
-            else:
-                lo[:] = mesh.verts.min(0)
-                hi[:] = mesh.verts.max(0)
-        self._obj_bounds = (lo, np.maximum(hi - lo, 1e-6))
+        self._obj_bounds = _object_bounds(self.scene.mesh,
+                                          max(len(self.scene.objects), 1))
         return self._obj_bounds
 
     def object_generated_frame(self):
@@ -3601,10 +3676,19 @@ class ShadeJob:
         if not objs:
             return
         n = ctx.n
-        locs = np.array([o.location for o in objs], np.float32)
-        cols = np.array([o.color for o in objs], np.float32)
-        idxs = np.array([o.index for o in objs], np.float32)
-        rnds = np.array([o.random for o in objs], np.float32)
+        # R255: the four per-object tables, built
+        # once per job. They were rebuilt from the Python object list for
+        # EVERY batch (one per material and rate): 4 x n_objects list
+        # walks x 40 batches a frame. Same arrays, same gathers.
+        tab = getattr(self, '_obj_tables', None)
+        if tab is None or tab[0] is not objs or tab[1] != len(objs):
+            tab = self._obj_tables = (
+                objs, len(objs),
+                np.array([o.location for o in objs], np.float32),
+                np.array([o.color for o in objs], np.float32),
+                np.array([o.index for o in objs], np.float32),
+                np.array([o.random for o in objs], np.float32))
+        locs, cols, idxs, rnds = tab[2:]
         oi = np.clip(obj_idx, 0, len(objs) - 1)
         ctx.object_loc = locs[oi]
         ctx.object_color = cols[oi]
@@ -5230,6 +5314,40 @@ def _region_refuse(st, why):
     print(f'[Halcyon] render region: {why}')
 
 
+def view_setup(scene, st, rw, rh):
+    """The frame's camera: (view, proj, vp, eye) at `rw` x `rh`.
+
+    R255: render()'s own lines, moved here verbatim so the real-time
+    viewport (gpu/realtime.py) sets a motion frame's camera up through
+    the SAME statements a full frame runs -- the Y-shear flag, the
+    matrices, the clip-space jitter, the world's pixel footprint. Like
+    render(), it writes the per-frame camera facts onto the scene's own
+    objects (`camera._yshear`, `world._pixel_angle/_pixel_width`).
+    """
+    # R251 C058: the Y-shear flag lives on the bpy-free Camera, rewritten
+    # every frame (a stereo eye or an AA pass re-derives it from the
+    # settings itself; st.copy() drops private flags, the camera keeps it)
+    if scene.camera is not None:
+        scene.camera._yshear = yshear_active(scene.camera, st)
+    view, proj, vp, eye = camera_matrices(scene.camera, rw, rh)
+    # the accumulation jitter and the stereo eye's window shift, as ONE
+    # clip-space translation (clip_jitter: the J block's own lines)
+    J = clip_jitter(st, proj, rw, rh)
+    if J is not None:
+        proj = (J @ proj).astype(np.float32)
+        vp = (J @ vp).astype(np.float32)
+    # the water needs to know how big a pixel is before it can decide which
+    # waves are too small to draw
+    if getattr(scene, 'world', None) is not None:
+        try:
+            pa, pw = pixel_footprint(scene.camera, proj, rh)
+            scene.world._pixel_angle = pa
+            scene.world._pixel_width = pw
+        except Exception:                                       # noqa: BLE001
+            pass
+    return view, proj, vp, eye
+
+
 def render(scene, settings=None, progress=None, band=None):
     """Render `scene`. Returns a linear (H,W,4) float32 image.
 
@@ -5385,27 +5503,7 @@ def render(scene, settings=None, progress=None, band=None):
         ss = max(int(np.round(np.sqrt(max(st.aa_samples, 1)))), 1)
     rw, rh = W * ss, H * ss
 
-    # R251 C058: the Y-shear flag lives on the bpy-free Camera, rewritten
-    # every frame (a stereo eye or an AA pass re-derives it from the
-    # settings itself; st.copy() drops private flags, the camera keeps it)
-    if scene.camera is not None:
-        scene.camera._yshear = yshear_active(scene.camera, st)
-    view, proj, vp, eye = camera_matrices(scene.camera, rw, rh)
-    # the accumulation jitter and the stereo eye's window shift, as ONE
-    # clip-space translation (clip_jitter: the J block's own lines)
-    J = clip_jitter(st, proj, rw, rh)
-    if J is not None:
-        proj = (J @ proj).astype(np.float32)
-        vp = (J @ vp).astype(np.float32)
-    # the water needs to know how big a pixel is before it can decide which
-    # waves are too small to draw
-    if getattr(scene, 'world', None) is not None:
-        try:
-            pa, pw = pixel_footprint(scene.camera, proj, rh)
-            scene.world._pixel_angle = pa
-            scene.world._pixel_width = pw
-        except Exception:                                       # noqa: BLE001
-            pass
+    view, proj, vp, eye = view_setup(scene, st, rw, rh)
     with ST.track('prepare textures'):
         textures = prepare_textures(scene, st)
 
@@ -5853,6 +5951,28 @@ def render(scene, settings=None, progress=None, band=None):
                              batched=False if want_overdraw else None,
                              subdiv_px=subdiv_px, near_eps=near_eps,
                              opts=opts)
+    try:
+        # R255: the raster's own inputs, for a frame being recorded for
+        # the real-time viewport (gpu/realtime.py draws the same
+        # triangles through the hardware rasteriser under a moved
+        # camera). One list read when no record is open
+        from ..gpu import device as _rtdev
+        if _rtdev.recording():
+            _rtdev.mark('raster', {
+                'cull': cull, 'snap': float(snap),
+                'depth_bits': int(st.depth_precision),
+                'subset': opaque, 'see_through': int(transparent.size),
+                'painters': (str(st.painters_key),
+                             (int(st.ot_length), float(st.ot_far))
+                             if str(st.painters_key) == 'ORDERING_TABLE'
+                             else None) if flat_depth is not None else None,
+                'subdiv_px': int(subdiv_px), 'near_eps': float(near_eps),
+                'opts': opts, 'lin': gbuf.bary_lin is not None,
+                'width': int(rw), 'height': int(rh), 'ss': int(ss),
+                'band': band, 'rect': rect, 'view': view,
+                'overdraw': bool(want_overdraw)})
+    except Exception:                                           # noqa: BLE001
+        pass
     if gbuf_ckey is not None and not rastered_from_cache:
         # store copies -- the live gbuf is written by later stages
         # (gpu_alpha, wireframe) and must never alias the cache

@@ -976,6 +976,100 @@ def e_bsdf_specular(em, node, _i):
     return em.tmp(VEC4, em.input(node, 'Base Color', VEC4))
 
 
+def _principled_socket(node, *names):
+    """A Principled socket by any of its spellings (4.x renamed several:
+    Specular -> Specular IOR Level, Transmission -> Transmission Weight),
+    or None when the node does not have it."""
+    for name in names:                # in n_principled's own order
+        for sock in node.get('inputs', ()):
+            if sock.get('name') == name or sock.get('identifier') == name:
+                return sock
+    return None
+
+
+def _principled_scalar(sock, fallback):
+    if sock is None:
+        return fallback
+    v = sock.get('default')
+    try:
+        if hasattr(v, '__len__'):
+            v = v[0]
+        return float(fallback if v is None else v)
+    except (TypeError, ValueError, IndexError):
+        return fallback
+
+
+def e_bsdf_principled(em, node, _i):
+    """R255: Blender's own default material node, where it IS the
+    spec/gloss pair.
+
+    Until 1.93 the node had no emitter at all, so one Principled material
+    -- which is to say any scene nobody converted -- sent the whole frame
+    of a Device: GPU render to CPU shading, and the real-time viewport
+    could never arm for it. Nothing new had to be ported: n_principled
+    writes a DIFFUSE lobe in the Base Color and a GLOSSY lobe that runs
+    from white to the Base Color with Metallic; closure_to_surface folds
+    them into the diffuse and the specular slot; and the frame probe
+    (gpu/shade._probe_material) already bakes everything but the diffuse
+    colour for exactly that pair -- the road the Specular BSDF rides.
+    What the pass owes is the Base Color chain.
+
+    The probe holds its constancy rules on sixteen fragments. What could
+    put ANOTHER lobe, or a second per-pixel colour, somewhere those
+    sixteen do not look is therefore refused here, from the node's own
+    sockets, by name -- and the material shades on the CPU exactly as it
+    did (Convert to Halcyon Shader puts any of these on the driver):
+
+    * Transmission (a GLASS lobe), Emission Strength above zero (an
+      EMISSION lobe beside the others), Alpha linked or below 1 (a
+      TRANSPARENT lobe whose chain this emitter does not write);
+    * a LINKED Metallic, Roughness, Specular, Anisotropic or Normal --
+      each drives a field the pass bakes as one number;
+    * a linked Base Color under a Metallic strictly between 0 and 1:
+      the glossy lobe's colour would follow the texture as well, and the
+      pass carries ONE chain. At Metallic 1 there is no diffuse lobe
+      left, so the probe routes that one chain to the specular slot (the
+      Metallic BSDF's road) and a textured metal shades on the driver;
+    * a Metallic outside 0 to 1, which n_principled does not clamp.
+
+    The sockets n_principled does not read (Subsurface, Coat, Sheen, the
+    IOR of an opaque surface ...) change nothing on either device.
+    """
+    def linked(sock):
+        return sock is not None and bool(sock.get('link'))
+
+    def refuse(what):
+        raise Unsupported(f'a Principled BSDF with {what}')
+
+    trans = _principled_socket(node, 'Transmission Weight', 'Transmission')
+    if linked(trans) or _principled_scalar(trans, 0.0) > 1e-4:
+        refuse('Transmission (a glass lobe)')
+    # (n_principled adds the lobe only where BOTH 4.x sockets exist)
+    estr = _principled_socket(node, 'Emission Strength')
+    ecol = _principled_socket(node, 'Emission Color')
+    if estr is not None and ecol is not None and (
+            linked(estr) or _principled_scalar(estr, 0.0) > 1e-6):
+        refuse('Emission (Emission Strength above 0)')
+    alpha = _principled_socket(node, 'Alpha')
+    if linked(alpha) or _principled_scalar(alpha, 1.0) < 1.0:
+        refuse('Alpha (linked or below 1)')
+    for names in (('Metallic',), ('Roughness',),
+                  ('Specular IOR Level', 'Specular'), ('Anisotropic',),
+                  ('Normal',)):
+        if linked(_principled_socket(node, *names)):
+            refuse(f'a linked {names[0]}')
+    base = _principled_socket(node, 'Base Color')
+    metal = _principled_scalar(_principled_socket(node, 'Metallic'), 0.0)
+    if not -1e-6 <= metal <= 1.0 + 1e-6:
+        # n_principled does not clamp it: past 1 the highlight's colour
+        # leaves the Base Color the routed chain would carry
+        refuse('Metallic outside 0 to 1')
+    if linked(base) and metal > 1e-6 and abs(metal - 1.0) > 1e-6:
+        refuse('a linked Base Color under Metallic between 0 and 1 (the '
+               'highlight would follow the texture as well)')
+    return em.tmp(VEC4, em.input(node, 'Base Color', VEC4))
+
+
 def e_bsdf_transparent(em, node, _i):
     return em.tmp(VEC4, em.input(node, 'Color', VEC4))
 
@@ -5663,6 +5757,7 @@ EMITTERS = {
     'ShaderNodeWireframe': e_wireframe,
     'ShaderNodeBsdfMetallic': e_bsdf_metallic,
     'ShaderNodeEeveeSpecular': e_bsdf_specular,
+    'ShaderNodeBsdfPrincipled': e_bsdf_principled,       # R255
     'ShaderNodeBsdfTransparent': e_bsdf_transparent,
     'ShaderNodeMixShader': e_mix_shader,
     'ShaderNodeAddShader': e_add_shader,

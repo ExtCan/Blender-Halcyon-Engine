@@ -50,6 +50,13 @@ def reset():
     # R254: the session's verdict on the device's shadow-map bake
     # (gpu/craster._depth_state) belongs to the driver world that gave it
     _STATE.pop('depth_bake', None)
+    # R255: so do the real-time viewport's verdicts, and every kit built
+    # in the old world is stale (gpu/realtime.py compares this counter)
+    _STATE.pop('realtime', None)
+    _STATE['world'] = _STATE.get('world', 0) + 1
+    for entry in _STATE.get('mesh_batches', {}).values():
+        bury(entry)
+    _STATE.get('mesh_batches', {}).clear()
     # shaders, batches and cached textures go to the graveyard, not
     # straight to the driver -- a reset can arrive while queued commands
     # still reference them
@@ -485,6 +492,11 @@ class Target:
             except Exception:                                   # noqa: BLE001
                 pass
             self.offscreen = None
+
+
+#: the pool's bound, for the callers that hand a target back by another
+#: road than Target.free (retire_target)
+_POOL_BOUND = Target._POOL_PER_SIZE
 
 
 def target_texture(target):
@@ -1222,3 +1234,438 @@ def _dispatch_compute_impl(shader, width, height, uniforms, samplers,
 #: vs how long reading the images back took. The raster split prints it so
 #: "dispatch+read 920 ms" stops being one unattackable number
 LAST_DISPATCH = {}
+
+
+# ------------------------------------------ R255: geometry on the device
+#
+# Until 1.92.0 the only thing this module ever drew was a four-vertex
+# quad: the G-buffer was rasterised by the CPU's own fill rules (in NumPy,
+# or as the compute kernel that repeats them) and shipped up as a texture.
+# That is what makes an F12 exact, and it is also what a moving camera
+# pays for on every frame. The real-time viewport (gpu/realtime.py) draws
+# the scene's triangles through the hardware rasteriser instead: a vertex
+# stage of its own, a depth test, one draw. Three functions carry that:
+# compile_mesh (a shader with a real vertex stage), mesh_batch (the
+# triangles as a vertex buffer, held for the session) and draw_mesh (the
+# draw, with the depth state bracketed so no later full-screen pass ever
+# sees it). The suite's fake device swaps all three, like every other
+# door here.
+
+#: mesh batches held at once: a viewport keeps the batch of the scene
+#: state it is orbiting; an edit makes a new one and the eldest parks
+MESH_BATCH_MAX = 4
+
+
+def compile_mesh(name, vertex, fragment, spec):
+    """Compile a shader that draws GEOMETRY. Returns (shader, error).
+
+    `spec` is the CreateInfo in plain data: 'vertex_in' [(type, name)],
+    'interface' [(qualifier, type, name)] with qualifier 'smooth', 'flat'
+    or 'no_perspective', 'samplers' [name], the push constants by kind
+    ('floats', 'vec2', 'vec3', 'vec4') and 'depth_write' (None or the
+    CreateInfo's own word) for a fragment stage that writes gl_FragDepth.
+    The sources carry no declarations: CreateInfo writes them. There is
+    no legacy road -- a build without CreateInfo refuses by name -- and a
+    refusal is remembered like every other (R193: a source the driver
+    refused is never handed to it twice).
+    """
+    key = ('mesh', name, hash(vertex), hash(fragment))
+    hit = _STATE['shaders'].get(key)
+    if hit is not None:
+        return hit, None
+    failed = _STATE['failed'].get(key)
+    if failed is not None:
+        return None, failed
+    import time as _t
+    t0 = _t.perf_counter()
+    out = _main(f'compiling {name}', lambda: _compile_mesh_miss(
+        key, name, vertex, fragment, spec))
+    _count_compile(t0)
+    if out[0] is None and out[1]:
+        if len(_STATE['failed']) >= _FAILED_CAP:
+            _STATE['failed'].pop(next(iter(_STATE['failed'])))
+        _STATE['failed'][key] = out[1]
+    return out
+
+
+def _compile_mesh_miss(key, name, vertex, fragment, spec):
+    ok, why = probe()
+    if not ok:
+        return None, why
+    import gpu
+    if not hasattr(gpu.types, 'GPUShaderCreateInfo'):
+        return None, f'{name}: this build has no GPUShaderCreateInfo'
+    try:
+        iface = gpu.types.GPUStageInterfaceInfo('halcyon_' + name.lower())
+        for qual, kind, vname in spec.get('interface', ()):
+            if qual not in ('smooth', 'flat', 'no_perspective'):
+                return None, f'{name}: no interpolation called {qual}'
+            getattr(iface, qual)(kind, vname)
+        info = gpu.types.GPUShaderCreateInfo()
+        for i, (kind, aname) in enumerate(spec.get('vertex_in', ())):
+            info.vertex_in(i, kind, aname)
+        info.vertex_out(iface)
+        info.fragment_out(0, 'VEC4', 'Color')
+        for i, samp in enumerate(spec.get('samplers', ())):
+            info.sampler(i, 'FLOAT_2D', samp)
+        for key_name, kind in (('floats', 'FLOAT'), ('vec2', 'VEC2'),
+                               ('vec3', 'VEC3'), ('vec4', 'VEC4')):
+            for pc in spec.get(key_name, ()):
+                info.push_constant(kind, pc)
+        if spec.get('depth_write'):
+            info.depth_write(str(spec['depth_write']))
+        info.vertex_source(vertex)
+        info.fragment_source(fragment)
+        shader = gpu.shader.create_from_info(info)
+        _STATE['shaders'][key] = shader
+        return shader, None
+    except Exception as exc:                                    # noqa: BLE001
+        return None, f'{name}: CreateInfo failed: {exc}'
+
+
+def mesh_batch(shader, key, build):
+    """A triangle batch for `shader`, held across frames under `key`.
+
+    `build()` runs on a miss only and returns {attribute name: (N, k)
+    float32 array}, N = three vertices a triangle, in draw order (the
+    hardware keeps primitive order, which is what makes an equal-depth
+    tie go to the lowest triangle id under a LESS test). The arrays
+    cross through the buffer protocol; a build whose attr_fill wants
+    sequences gets lists. An evicted batch parks with the SCREEN clock:
+    its last draw fed a frame that was blitted to the viewport, and only
+    later redraws put that draw behind the swap chain (bury_screen).
+    """
+    cache = _STATE.setdefault('mesh_batches', {})
+    ck = (key, id(shader))
+    hit = cache.get(ck)
+    if hit is not None:
+        cache[ck] = cache.pop(ck)             # least recently USED leaves
+        return hit[1]
+
+    def _make():
+        import numpy as np
+        from gpu_extras.batch import batch_for_shader
+        content = {str(k): np.ascontiguousarray(np.asarray(v, np.float32))
+                   for k, v in build().items()}
+        try:
+            batch = batch_for_shader(shader, 'TRIS', content)
+        except (TypeError, ValueError):
+            batch = batch_for_shader(
+                shader, 'TRIS', {k: v.tolist() for k, v in content.items()})
+        # the source memory outlives the transfer (the upload's own rule)
+        bury_screen(tuple(content.values()))
+        return batch
+
+    batch = _main('a mesh batch', _make)
+    while len(cache) >= MESH_BATCH_MAX:
+        _k0 = next(iter(cache))
+        bury_screen(cache.pop(_k0))
+    # the VALUE holds the shader: the id() in the key cannot be recycled
+    # while the entry lives (the full-screen batch cache's rule)
+    cache[ck] = (shader, batch)
+    return batch
+
+
+def draw_mesh(shader, batch, uniforms, samplers, target, state=None):
+    """Rasterise a triangle batch into `target` under its own depth
+    buffer. No readback: the target's colour texture is what the next
+    pass samples.
+
+    `state`: 'cull' ('NONE' | 'BACK' | 'FRONT'), 'front_cw' (True when
+    clockwise triangles are the front ones), 'clear' (the colour every
+    texel starts from; the ids pass clears alpha to -1, 'no triangle').
+    Depth clears to 1 and tests LESS, so of two fragments at one depth
+    the first drawn stays. Every piece of state this sets is put back
+    before the offscreen unbinds: the full-screen passes that follow
+    assume no depth test, no culling and a closed depth mask.
+    """
+    return _main('a mesh pass', lambda: _draw_mesh_impl(
+        shader, batch, uniforms, samplers, target, state or {}))
+
+
+def _draw_mesh_impl(shader, batch, uniforms, samplers, target, state):
+    import gpu
+
+    with target.offscreen.bind():
+        try:
+            prev_mask = bool(gpu.state.depth_mask_get())
+        except Exception:                                       # noqa: BLE001
+            prev_mask = False
+        gpu.state.scissor_test_set(False)
+        gpu.state.depth_mask_set(True)
+        fb = gpu.state.active_framebuffer_get()
+        fb.clear(color=tuple(float(v) for v in
+                             state.get('clear', (0.0, 0.0, 0.0, -1.0))),
+                 depth=1.0)
+        gpu.state.blend_set('NONE')
+        gpu.state.depth_test_set('LESS')
+        gpu.state.face_culling_set(str(state.get('cull', 'NONE')))
+        gpu.state.front_facing_set(bool(state.get('front_cw', False)))
+        try:
+            shader.bind()
+            for k, v in (samplers or {}).items():
+                set_uniform(shader, 'sampler', k, v)
+            for k, v in (uniforms or {}).items():
+                if isinstance(v, (tuple, list)):
+                    set_uniform(shader, 'float', k, v)
+                else:
+                    set_uniform(shader, 'float', k, float(v))
+            batch.draw(shader)
+        finally:
+            gpu.state.front_facing_set(False)
+            gpu.state.face_culling_set('NONE')
+            gpu.state.depth_test_set('NONE')
+            gpu.state.depth_mask_set(prev_mask)
+    LAST_MESH['draws'] = LAST_MESH.get('draws', 0) + 1
+
+
+#: mesh passes drawn this session (the field test and the suite read it)
+LAST_MESH = {}
+
+
+def retire_target(target):
+    """Give back a target the SCREEN may have been shown -- the one a
+    real-time frame lands in, and the targets that fed it.
+
+    The pool takes it: reuse is safe by construction, as it is for every
+    pooled target (the offscreen stays alive, the next stage overwrites
+    it whole, command order holds on the one queue). Past the pool's
+    bound it waits out the SCREEN clock, never the readback epoch: the
+    viewport's blit of it is drawn in Blender's own context, and only
+    later redraws put that draw behind the swap chain (bury_screen says
+    why a readback cannot)."""
+    off = getattr(target, 'offscreen', None)
+    if off is None:
+        return
+    if off is target:
+        target.free()                 # the suite's fake keeps its own books
+        return
+    key = (int(target.width), int(target.height),
+           getattr(target, 'fmt', 'RGBA32F'))
+    pool = _STATE.setdefault('target_pool', {}).setdefault(key, [])
+    target.offscreen = None
+    if len(pool) < _POOL_BOUND:
+        pool.append(off)
+    else:
+        bury_screen(off)
+
+
+# ------------------------------------------------ R255: the frame record
+#
+# The real-time viewport does not plan a frame: it REPLAYS one. A refine
+# that ran whole on the GPU road is a list of draws -- the height
+# pre-passes, a pass per material, the sky, the post chain -- and when
+# only the camera moves, the next frame is the same list with a
+# different G-buffer under it. So the list is recorded here, at the one
+# boundary every GPU road crosses: uploads, cached uploads, targets,
+# target textures, draws and readbacks, in submission order.
+#
+# Recording WRAPS the module's functions by name for the length of one
+# frame -- the same attribute door the suite's fake device swaps -- so
+# with no record open not one statement of the standard road differs,
+# and the fake records exactly as the driver does. One record at a
+# time, opened by the viewport worker while it holds the pipeline lock
+# (gpu/marshal.PIPELINE): nothing else may issue a draw meanwhile.
+
+RECORD_NAMES = ('upload', 'upload_cached', 'Target', 'target_texture',
+                'draw_many', 'draw_fullscreen', 'read_target',
+                'compile_dynamic', 'compile_stage')
+
+_RECORD = [None]
+
+
+class Recording:
+    """What one frame did at the device boundary.
+
+    `events` holds ('draw', shader, uniforms, binds, slot, blend, clear,
+    region) and ('read', slot, pixels, region) in order. A SLOT is one
+    life of a target, from its `Target(...)` to its `free()`: the pool
+    hands the same offscreen out again, so the offscreen is no identity
+    -- the slot is. `binds` maps a sampler name to (texture, symbol):
+    ('target', slot) for a target's colour texture, ('cached', key) for
+    a cached upload, ('upload', n) for a per-frame one and ('unknown',)
+    for a texture that reached the draw by no door this record saw.
+    `notes` are what the callers said about a texture (device.note) and
+    `meta` what they said about the frame (device.mark).
+    """
+
+    def __init__(self):
+        self.events = []
+        self.slots = []               # slot -> (width, height)
+        self.notes = {}               # id(texture) -> (texture, kind, payload)
+        self.meta = {}
+        self.uploads = 0
+        self.names = {}               # id(shader) -> (shader, compile name)
+        self._slot = {}               # id(target) -> (target, slot)
+        self._tex = {}                # id(texture) -> (texture, symbol)
+        self._saved = None
+
+    # ---- what the wrappers report
+
+    def new_target(self, target):
+        self.slots.append((int(target.width), int(target.height)))
+        slot = len(self.slots) - 1
+        self._slot[id(target)] = (target, slot)
+        return slot
+
+    def slot_of(self, target):
+        hit = self._slot.get(id(target))
+        if hit is not None and hit[0] is target:
+            return hit[1]
+        # a target born before the record opened: nothing this frame
+        # drew is in it, and a draw that samples it cannot be replayed
+        slot = self.new_target(target)
+        self.meta.setdefault('foreign_slots', set()).add(slot)
+        return slot
+
+    def saw_texture(self, tex, symbol):
+        self._tex[id(tex)] = (tex, symbol)
+
+    def symbol(self, tex):
+        hit = self._tex.get(id(tex))
+        if hit is not None and hit[0] is tex:
+            return hit[1]
+        return ('unknown',)
+
+    def note_of(self, tex):
+        hit = self.notes.get(id(tex))
+        if hit is not None and hit[0] is tex:
+            return hit[1], hit[2]
+        return None, None
+
+    def name_of(self, shader):
+        """The name a shader was compiled under this frame (every pass
+        asks for its shader every frame; a cache hit answers here too)."""
+        hit = self.names.get(id(shader))
+        if hit is not None and hit[0] is shader:
+            return hit[1]
+        return str(getattr(shader, 'name', None) or '?')
+
+    def saw_draws(self, draws):
+        for shader, uniforms, samplers, target, blend, clear, region in draws:
+            binds = {str(k): (v, self.symbol(v))
+                     for k, v in (samplers or {}).items()}
+            self.events.append(('draw', shader, dict(uniforms or {}), binds,
+                                self.slot_of(target), str(blend), bool(clear),
+                                None if region is None else tuple(region)))
+
+    def saw_read(self, target, pixels, region=None):
+        self.events.append(('read', self.slot_of(target), pixels,
+                            None if region is None else tuple(region)))
+
+
+def record_begin():
+    """Open the frame record, or return None when one is already open.
+    The caller closes it with record_end() in a `finally`."""
+    if _RECORD[0] is not None:
+        return None
+    rec = Recording()
+    g = globals()
+    saved = {n: g[n] for n in RECORD_NAMES}
+    rec._saved = saved
+
+    def upload(image):
+        tex = saved['upload'](image)
+        rec.uploads += 1
+        rec.saw_texture(tex, ('upload', rec.uploads))
+        return tex
+
+    def upload_cached(key, build, stamp=None):
+        tex = saved['upload_cached'](key, build, stamp)
+        rec.saw_texture(tex, ('cached', key))
+        return tex
+
+    def Target(width, height, fmt='RGBA32F'):                   # noqa: N802
+        t = saved['Target'](width, height, fmt)
+        rec.new_target(t)
+        return t
+
+    def target_texture(target):
+        tex = saved['target_texture'](target)
+        rec.saw_texture(tex, ('target', rec.slot_of(target)))
+        return tex
+
+    def draw_many(draws, read=None, read_region=None):
+        out = saved['draw_many'](draws, read=read, read_region=read_region)
+        rec.saw_draws(draws)
+        if read is not None:
+            rec.saw_read(read, out, read_region)
+        return out
+
+    def draw_fullscreen(shader, uniforms, samplers, target, read=True,
+                        blend='NONE', clear=False, region=None):
+        out = saved['draw_fullscreen'](shader, uniforms, samplers, target,
+                                       read=read, blend=blend, clear=clear,
+                                       region=region)
+        rec.saw_draws([(shader, uniforms, samplers, target, blend, clear,
+                        region)])
+        if read:
+            rec.saw_read(target, out, None)
+        return out
+
+    def read_target(target, region=None):
+        out = saved['read_target'](target, region)
+        rec.saw_read(target, out, region)
+        return out
+
+    def compile_dynamic(name, fragment, spec):
+        out = saved['compile_dynamic'](name, fragment, spec)
+        if out[0] is not None:
+            rec.names[id(out[0])] = (out[0], str(name))
+        return out
+
+    def compile_stage(name, fragment, vertex=None):
+        out = saved['compile_stage'](name, fragment, vertex)
+        if out[0] is not None:
+            rec.names[id(out[0])] = (out[0], str(name))
+        return out
+
+    # the pool bound the suite reads off the class rides the wrapper
+    Target._POOL_PER_SIZE = getattr(saved['Target'], '_POOL_PER_SIZE', 8)
+    for name, fn in (('upload', upload), ('upload_cached', upload_cached),
+                     ('Target', Target), ('target_texture', target_texture),
+                     ('draw_many', draw_many),
+                     ('draw_fullscreen', draw_fullscreen),
+                     ('read_target', read_target),
+                     ('compile_dynamic', compile_dynamic),
+                     ('compile_stage', compile_stage)):
+        g[name] = fn
+    _RECORD[0] = rec
+    return rec
+
+
+def record_end():
+    """Close the frame record and put the module's own functions back.
+    Returns the record (None when none was open)."""
+    rec = _RECORD[0]
+    if rec is None:
+        return None
+    _RECORD[0] = None
+    g = globals()
+    for name, fn in (rec._saved or {}).items():
+        g[name] = fn
+    rec._saved = None
+    return rec
+
+
+def recording():
+    """True while a frame record is open (gpu/shade asks: a recorded
+    frame draws every planned pass, on screen or not)."""
+    return _RECORD[0] is not None
+
+
+def note(tex, kind, payload=None):
+    """Tell the open record what a texture IS ('ids', 'vlight', ...): the
+    caller knows, the device boundary cannot. Nothing when no record is
+    open -- one dictionary read."""
+    rec = _RECORD[0]
+    if rec is not None and tex is not None:
+        rec.notes[id(tex)] = (tex, str(kind), payload)
+
+
+def mark(key, value):
+    """Tell the open record something about the frame (its shading job,
+    its plan). Nothing when no record is open."""
+    rec = _RECORD[0]
+    if rec is not None:
+        rec.meta[str(key)] = value

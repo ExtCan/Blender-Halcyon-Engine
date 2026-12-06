@@ -173,6 +173,25 @@ class ComputeShader:
         self.images, self.fmt = tuple(images), str(fmt)
 
 
+class MeshShader:
+    """R255: a compiled GEOMETRY shader as the fake keeps it -- both
+    sources and its CreateInfo, to hold every batch and draw against."""
+
+    def __init__(self, name, vertex, fragment, spec):
+        self.name, self.vertex, self.fragment = name, vertex, fragment
+        self.spec = spec
+
+
+class MeshBatch:
+    """R255: a triangle batch -- the attribute arrays as float32, which
+    is what the driver's vertex buffer holds."""
+
+    def __init__(self, shader, content):
+        self.shader = shader
+        self.content = content
+        self.count = int(next(iter(content.values())).shape[0])
+
+
 _DECL = re.compile(r'^\s*uniform\s+(\w+)\s+(\w+)\s*;', re.M)
 
 
@@ -192,6 +211,17 @@ class Device:
         # dispatches
         self.compute_formats = ('R32F', 'RGBA32F')
         self.compute = {'compiles': [], 'dispatches': []}
+        # R255: the geometry door (gpu/realtime.py): the batches held,
+        # what was compiled and every mesh pass drawn -- [(shader name,
+        # triangles, cull)] -- plus the switch a test flips to make the
+        # "driver" refuse the vertex stage
+        self.mesh_batches = {}
+        self.mesh = {'compiles': [], 'batches': 0, 'draws': []}
+        self.mesh_refuse = None
+        # ... and a "driver quirk": a callable given every mesh pass's
+        # picture (H, W, 4) and returning what this driver's target
+        # holds instead -- upside down, say, or simply wrong
+        self.mesh_quirk = None
 
     def probe(self):
         return True, 'the fake device'
@@ -363,6 +393,121 @@ class Device:
             raise AssertionError('reads a freed target')
         return self._read(target, region)
 
+    # ---- R255: the geometry door, for the real-time viewport
+
+    def compile_mesh(self, name, vertex, fragment, spec):
+        """gpu/device.compile_mesh under the driver's rules: every name
+        the sources use from the `hal_` namespace (and `pos`) must be in
+        the CreateInfo -- an attribute, an interface member, a sampler
+        or a push constant -- and every push constant and sampler of the
+        CreateInfo must be READ by a source (a linker strips the rest,
+        and a mesh pass that lost an input is refused here)."""
+        key = ('mesh', name, hash(vertex), hash(fragment))
+        hit = self.shaders.get(key)
+        if hit is not None:
+            return hit, None
+        self.mesh['compiles'].append(name)
+        if self.mesh_refuse:
+            return None, f'{name}: CreateInfo failed: {self.mesh_refuse}'
+        self.calls['compile'] += 1
+        declared = [nm for _k, nm in spec.get('vertex_in', ())] \
+            + [nm for _q, _k, nm in spec.get('interface', ())] \
+            + list(spec.get('samplers', ()))
+        pcs = [nm for kind in ('floats', 'vec2', 'vec3', 'vec4')
+               for nm in spec.get(kind, ())]
+        body = re.sub(r'//[^\n]*', '', vertex + '\n' + fragment)
+        for nm in sorted(set(re.findall(r'\bhal_\w+\b', body))):
+            if nm not in declared and nm not in pcs:
+                return None, (f'{name}: {nm} is used but not in the '
+                              'CreateInfo')
+        for nm in pcs + list(spec.get('samplers', ())) \
+                + [n2 for _k, n2 in spec.get('vertex_in', ())]:
+            if not re.search(r'\b' + re.escape(nm) + r'\b', body):
+                return None, f'{name}: the sources never read {nm}'
+        for qual, _k, _nm in spec.get('interface', ()):
+            if qual not in ('smooth', 'flat', 'no_perspective'):
+                return None, f'{name}: no interpolation called {qual}'
+        if 'gl_FragDepth' in fragment and not spec.get('depth_write'):
+            return None, (f'{name}: writes gl_FragDepth without a '
+                          'depth_write in the CreateInfo')
+        sh = self.shaders[key] = MeshShader(name, vertex, fragment, spec)
+        return sh, None
+
+    def mesh_batch(self, shader, key, build):
+        """gpu/device.mesh_batch: `build()` on a miss only, every
+        vertex_in attribute filled, three vertices a triangle."""
+        ck = (key, id(shader))
+        hit = self.mesh_batches.get(ck)
+        if hit is not None:
+            return hit
+        content = {str(k): np.ascontiguousarray(np.asarray(v, np.float32))
+                   for k, v in build().items()}
+        want = [nm for _k, nm in shader.spec.get('vertex_in', ())]
+        if sorted(content) != sorted(want):
+            raise AssertionError(f'{shader.name}: the batch fills '
+                                 f'{sorted(content)}, the shader takes '
+                                 f'{sorted(want)}')
+        counts = {int(v.shape[0]) for v in content.values()}
+        if len(counts) != 1 or next(iter(counts)) % 3:
+            raise AssertionError(f'{shader.name}: attribute lengths '
+                                 f'{sorted(counts)} are not whole triangles')
+        self.mesh['batches'] += 1
+        hit = self.mesh_batches[ck] = MeshBatch(shader, content)
+        return hit
+
+    def draw_mesh(self, shader, batch, uniforms, samplers, target,
+                  state=None):
+        """gpu/device.draw_mesh for the shaders this fake has a twin of:
+        the real-time viewport's ids passes (gpu/realtime.py), run
+        through the CPU rasteriser over the batch's own float32 arrays
+        and the push constants the draw set -- the hardware's inputs,
+        nothing else. A draw that leaves a push constant or a sampler
+        unset, sets one the CreateInfo does not declare, or draws a
+        batch built for another shader is refused by name."""
+        from ..gpu import realtime as RTM
+        state = dict(state or {})
+        uniforms, samplers = dict(uniforms or {}), dict(samplers or {})
+        if target.freed:
+            raise AssertionError(f'{shader.name}: draws into a freed target')
+        if batch.shader is not shader:
+            raise AssertionError(f'{shader.name}: a batch built for '
+                                 f'{batch.shader.name}')
+        spec = shader.spec
+        for kind, width in (('floats', 1), ('vec2', 2), ('vec3', 3),
+                            ('vec4', 4)):
+            for nm in spec.get(kind, ()):
+                v = uniforms.get(nm)
+                if width == 1:
+                    if not isinstance(v, float):
+                        raise AssertionError(f'{shader.name}: push constant '
+                                             f'{nm} is not set to a float')
+                elif not isinstance(v, (tuple, list)) or len(v) != width:
+                    raise AssertionError(f'{shader.name}: push constant '
+                                         f'{nm} is not a {kind}')
+        known = [nm for kind in ('floats', 'vec2', 'vec3', 'vec4')
+                 for nm in spec.get(kind, ())]
+        for nm in uniforms:
+            if nm not in known:
+                raise AssertionError(f'{shader.name}: {nm} is not in the '
+                                     'CreateInfo')
+        for nm in spec.get('samplers', ()):
+            if not isinstance(samplers.get(nm), (FakeTexture, TargetTexture)):
+                raise AssertionError(f'{shader.name}: sampler {nm} unbound')
+        for nm in samplers:
+            if nm not in spec.get('samplers', ()):
+                raise AssertionError(f'{shader.name}: sampler {nm} not in '
+                                     'spec')
+        self.calls['draws'] += 1
+        pix = RTM.simulate_mesh_pass(
+            shader.name, batch.content, uniforms,
+            {k: v.pixels for k, v in samplers.items()},
+            target.width, target.height, state)
+        self.mesh['draws'].append((shader.name, batch.count // 3,
+                                   str(state.get('cull', 'NONE'))))
+        if self.mesh_quirk is not None:
+            pix = self.mesh_quirk(pix)
+        target.pixels = np.ascontiguousarray(pix, np.float32)
+
     # ---- R254: the compute door, for the shadow-map bake's kernel
 
     def compile_compute(self, name, source, samplers=(), floats=(),
@@ -452,7 +597,9 @@ class Device:
 
 _NAMES = ('probe', 'upload', 'upload_cached', 'compile_dynamic',
           'compile_stage', 'target_texture', 'draw_many', 'draw_fullscreen',
-          'read_target', 'Target')
+          'read_target', 'Target',
+          # R255: the geometry door (the real-time viewport's ids pass)
+          'compile_mesh', 'mesh_batch', 'draw_mesh')
 
 
 #: R254: the compute door's two functions, swapped in on request only
@@ -477,6 +624,8 @@ def installed(compute=False, compute_formats=None):
     names = _NAMES + (_COMPUTE_NAMES if compute else ())
     saved = {nm: getattr(real, nm) for nm in names}
     verdict = real._STATE.pop('depth_bake', None)
+    # R255: the real-time viewport's session verdicts start fresh too
+    rt_state = real._STATE.pop('realtime', None)
     for nm in names:
         setattr(real, nm, getattr(fake, nm))
     # Target.free() must return the fake target to the fake's pool: the
@@ -492,6 +641,9 @@ def installed(compute=False, compute_formats=None):
         real._STATE.pop('depth_bake', None)
         if verdict is not None:
             real._STATE['depth_bake'] = verdict
+        real._STATE.pop('realtime', None)
+        if rt_state is not None:
+            real._STATE['realtime'] = rt_state
 
 
 def _plain_free(self):
