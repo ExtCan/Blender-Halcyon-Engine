@@ -65,6 +65,12 @@ class Emitter:
         #                            diffuse slot a bare side must drop OUT
         #                            of the mix (the CPU normalises the
         #                            colour by its weight), which zero is not
+        self.principled_rights = {}  # R256: id(node) -> the sockets
+        #                            the PASS carries beside the Base
+        #                            Color for a Principled BSDF alone on
+        #                            the Surface; set ONLY by
+        #                            assemble_frame (e_bsdf_principled
+        #                            refuses the rest by name)
         self.mark_values = False   # R174: wrap graph constants in hal_MV()
         #                            markers so the material-texel lifter
         #                            can pull them out of the source; set
@@ -999,6 +1005,18 @@ def _principled_scalar(sock, fallback):
         return fallback
 
 
+#: R256: the one emission of a Principled BSDF alone on the Surface that
+#: the frame pass does not add. n_principled gives a batch the EMISSION
+#: lobe when ANY of its fragments reads a Strength above 1e-6 -- a decision
+#: per batch, which no per-pixel expression is the twin of (a fragment at
+#: Strength -1 glows negatively in a batch that holds a positive one and
+#: not at all in a batch that holds none). Refused under this name by the
+#: emitter below and by the frame probe (gpu/shade._probe_material, where
+#: its sixteen fragments see the lobe first)
+PRINCIPLED_LINKED_EMISSION = ('a linked Emission Strength (an unlinked one '
+                              'shades on the driver)')
+
+
 def e_bsdf_principled(em, node, _i):
     """R255: Blender's own default material node, where it IS the
     spec/gloss pair.
@@ -1012,10 +1030,10 @@ def e_bsdf_principled(em, node, _i):
     them into the diffuse and the specular slot; and the frame probe
     (gpu/shade._probe_material) already bakes everything but the diffuse
     colour for exactly that pair -- the road the Specular BSDF rides.
-    What the pass owes is the Base Color chain.
+    What the emitter owes is the Base Color chain.
 
     The probe holds its constancy rules on sixteen fragments. What could
-    put ANOTHER lobe, or a second per-pixel colour, somewhere those
+    put ANOTHER lobe, or a second per-pixel value, somewhere those
     sixteen do not look is therefore refused here, from the node's own
     sockets, by name -- and the material shades on the CPU exactly as it
     did (Convert to Halcyon Shader puts any of these on the driver):
@@ -1032,6 +1050,19 @@ def e_bsdf_principled(em, node, _i):
       Metallic BSDF's road) and a textured metal shades on the driver;
     * a Metallic outside 0 to 1, which n_principled does not clamp.
 
+    R256: ...UNLESS the frame pass carries it. For a Principled BSDF
+    alone on the Surface material.assemble_frame writes more than this
+    one chain -- the Normal chain, the opacity of a linked Alpha, the two
+    lobes folded per pixel (material._principled_block), the emission --
+    and tells this emitter which of the fences above it has taken over
+    (`em.principled_rights`, from material.principled_rights: the node's
+    sockets and links again, never a sampled value). The chain this
+    emitter writes is still the Base Color and nothing else. A leaf of a
+    blend, a Reroute's far end, a height pass, a world: none is ever
+    handed a right, and every fence stands. What stays refused for the
+    lone node too: Transmission, a linked Anisotropic, a linked Emission
+    Strength.
+
     The sockets n_principled does not read (Subsurface, Coat, Sheen, the
     IOR of an opaque surface ...) change nothing on either device.
     """
@@ -1041,32 +1072,48 @@ def e_bsdf_principled(em, node, _i):
     def refuse(what):
         raise Unsupported(f'a Principled BSDF with {what}')
 
+    # R256: what the PASS carries for this very node (set by
+    # material.assemble_frame from material.principled_rights, for a
+    # Principled BSDF alone on the Surface). No Emitter but the frame
+    # pass's grants any, and a leaf of a blend is never granted one
+    granted = getattr(em, 'principled_rights', None) or {}
+    rights = granted.get(id(node), ())
+
     trans = _principled_socket(node, 'Transmission Weight', 'Transmission')
     if linked(trans) or _principled_scalar(trans, 0.0) > 1e-4:
         refuse('Transmission (a glass lobe)')
     # (n_principled adds the lobe only where BOTH 4.x sockets exist)
     estr = _principled_socket(node, 'Emission Strength')
     ecol = _principled_socket(node, 'Emission Color')
-    if estr is not None and ecol is not None and (
-            linked(estr) or _principled_scalar(estr, 0.0) > 1e-6):
+    if estr is not None and ecol is not None and 'Emission' not in rights \
+            and (linked(estr) or _principled_scalar(estr, 0.0) > 1e-6):
+        if linked(estr) and id(node) in granted:
+            # the lone node: an unlinked Strength above 0 is the pass's.
+            # A linked one decides the lobe's presence per BATCH on the
+            # CPU (n_principled: any fragment above 1e-6), which no
+            # per-pixel expression is the twin of
+            refuse(PRINCIPLED_LINKED_EMISSION)
         refuse('Emission (Emission Strength above 0)')
     alpha = _principled_socket(node, 'Alpha')
-    if linked(alpha) or _principled_scalar(alpha, 1.0) < 1.0:
+    if (linked(alpha) or _principled_scalar(alpha, 1.0) < 1.0) \
+            and 'Alpha' not in rights:
         refuse('Alpha (linked or below 1)')
     for names in (('Metallic',), ('Roughness',),
                   ('Specular IOR Level', 'Specular'), ('Anisotropic',),
                   ('Normal',)):
-        if linked(_principled_socket(node, *names)):
+        if linked(_principled_socket(node, *names)) \
+                and names[0] not in rights:
             refuse(f'a linked {names[0]}')
     base = _principled_socket(node, 'Base Color')
     metal = _principled_scalar(_principled_socket(node, 'Metallic'), 0.0)
-    if not -1e-6 <= metal <= 1.0 + 1e-6:
-        # n_principled does not clamp it: past 1 the highlight's colour
-        # leaves the Base Color the routed chain would carry
-        refuse('Metallic outside 0 to 1')
-    if linked(base) and metal > 1e-6 and abs(metal - 1.0) > 1e-6:
-        refuse('a linked Base Color under Metallic between 0 and 1 (the '
-               'highlight would follow the texture as well)')
+    if 'lobes' not in rights:
+        if not -1e-6 <= metal <= 1.0 + 1e-6:
+            # n_principled does not clamp it: past 1 the highlight's
+            # colour leaves the Base Color the routed chain would carry
+            refuse('Metallic outside 0 to 1')
+        if linked(base) and metal > 1e-6 and abs(metal - 1.0) > 1e-6:
+            refuse('a linked Base Color under Metallic between 0 and 1 '
+                   '(the highlight would follow the texture as well)')
     return em.tmp(VEC4, em.input(node, 'Base Color', VEC4))
 
 
@@ -1731,6 +1778,17 @@ def e_vertex_color(em, node, _i):
     if name and name != getattr(em, 'color_name', ''):
         raise Unsupported(f"colour layer '{name}' is not in the G-buffer; "
                           f"the active layer '{em.color_name}' is")
+    # R256: the node has TWO outputs and they are two values
+    # (n_vertex_color: the layer's colour, and its alpha channel alone).
+    # This handed the colour for both, so a scalar socket fed by the
+    # Alpha output read the colour's LUMINANCE on the driver (Emitter.cast)
+    # where the CPU reads the alpha: a Halcyon Shader's Diffuse Level
+    # from a painted layer's alpha drew 1.0 off the CPU's frame. By the
+    # output's serialized name, as the evaluator resolves it; by position
+    # only in a graph that names none.
+    out = _o_name(node, _i)
+    if out == 'Alpha' or (not out and _i == 1):
+        return em.tmp(FLOAT, 'hal_vcol.a')
     return em.tmp(VEC4, 'hal_vcol')
 
 

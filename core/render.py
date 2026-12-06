@@ -8780,8 +8780,15 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
     mesh = job.scene.mesh
     key = None
     if ckey is not None:
+        # R256: ...and the global Alpha Threshold, which the fragment
+        # test below applies before the material's own. It was not in
+        # the key: a frame rendered after the dial moved replayed the
+        # visibility of the old setting, and the shading law -- which
+        # reads the new one -- zeroed surfaces the replay had left in
+        # the z-buffer
         key = (ckey, _clip_fingerprint(job.scene, clip_tris, plans),
-               int(job.scene.frame), float(job.scene.time))
+               int(job.scene.frame), float(job.scene.time),
+               float(st.alpha_threshold))
         hit = _CLIP_CACHE.get(key)
         if hit is not None:
             _CLIP_CACHE[key] = _CLIP_CACHE.pop(key)      # LRU touch
@@ -8874,6 +8881,15 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
                             ev.input(nd, str(extra), VALUE),
                             np.float32).reshape(-1)
                     a[s0:e0] = val
+                if nd is not None and nd.get('bl_idname') == \
+                        'ShaderNodeBsdfPrincipled':
+                    # R256: a Principled BSDF's alpha reaches the law as
+                    # 1 - (1 - a), which is not a in float32 below one
+                    # half -- test the value the law will, or an alpha
+                    # AT the threshold is promoted here and zeroed there
+                    # (a surface in the z-buffer drawn with alpha 0)
+                    from .scene import principled_shaded_alpha
+                    a = principled_shaded_alpha(a)
             if st.alpha_threshold > 0.0:
                 # the global hard cutoff runs FIRST in the shading law;
                 # promoted visibility must agree with the shaded alpha

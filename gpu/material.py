@@ -4883,6 +4883,207 @@ def master_normal_linked(graph):
     return bool(sock and sock.get('link'))
 
 
+def principled_node(graph):
+    """R256: the Principled BSDF the output's Surface socket reads
+    DIRECTLY, or None.
+
+    Alone on the Surface the node is the whole material: its sockets are
+    the surface's parameters the way a master shader's are, and the frame
+    pass can carry more of them than the one Base Color chain. Anywhere
+    else -- under a Mix or an Add Shader, behind a Reroute, in one of the
+    Max compounds -- it is a leaf of a blend and keeps every fence of
+    emit.e_bsdf_principled."""
+    link = find_surface_link(graph)
+    if link is None:
+        return None
+    node = (graph or {}).get('nodes', {}).get(link[0])
+    if node is not None and \
+            node.get('bl_idname') == 'ShaderNodeBsdfPrincipled':
+        return node
+    return None
+
+
+def _principled_linked(node, *names):
+    """Whether one of a Principled BSDF's sockets is linked, whichever
+    of its spellings (`names`) the node carries."""
+    for name in names:
+        sock = _socket(node, name)
+        if sock is not None:
+            return bool(sock.get('link'))
+    return False
+
+
+def _pb_pick(node, new, old):
+    """nodeeval.n_principled's own pick between a 4.x socket and its 3.x
+    spelling: the new one when the node carries a socket of that NAME."""
+    if any(sk.get('name') == new for sk in (node or {}).get('inputs', ())):
+        return new
+    return old
+
+
+def _pb_const(node, name):
+    """What the evaluator reads from an UNLINKED scalar socket of `node`
+    (ev.input(node, name, VALUE)), as a float32: the default through
+    to_value, and 0.0 for a socket the node does not carry."""
+    from ..core.nodeeval import to_value
+    sock = _socket(node, name)
+    return np.float32(
+        to_value(None if sock is None else sock.get('default'), 1)[0])
+
+
+#: R256: the surface fields the LOBES block of a Principled BSDF alone on
+#: the Surface writes per pixel (principled_surface()['lobes']), beside
+#: the diffuse colour and the ambient level it also decides
+PB_LOBE_FIELDS = ('diffuse_level', 'specular_level', 'specular',
+                  'glossiness', 'roughness', 'metallic')
+
+
+def principled_surface(graph):
+    """R256: what a Principled BSDF alone on the Surface asks of the frame
+    pass -- or None when the Surface is not such a node.
+
+    Read from the node's sockets and links and from NOTHING else. The
+    probe looks at sixteen fragments, and constancy there is no proof a
+    field is constant everywhere: whatever could put another lobe, or a
+    second per-pixel value, where the probe does not look is decided
+    here. The probe, the assembler and the emitter all ask this one
+    function, so the three cannot disagree.
+
+    nodeeval.n_principled hands closure_to_surface two lobes -- a DIFFUSE
+    weighing (1 - Metallic)(1 - Transmission) in the Base Color, a GLOSSY
+    weighing max(Specular, Metallic) in a colour that runs from white to
+    the Base Color with Metallic -- plus a TRANSPARENT one weighing
+    1 - Alpha where Alpha is below 1 anywhere, and an EMISSION one. The
+    keys:
+
+    'node'     the node itself
+    'spec', 'trans'   the spelling n_principled reads (4.x or 3.x)
+    'linked'   the names of its linked sockets, of those n_principled
+               reads
+    'alpha'    'linked', 'const' (an unlinked Alpha below 1: the lobe is
+               there on every fragment and the opacity is one number the
+               probe bakes) or None (no TRANSPARENT lobe)
+    'lobes'    True when the pass must fold the two lobes PER PIXEL --
+               the block material._principled_block writes, which is
+               closure_to_surface's plain branch statement for statement.
+               It is whenever a field the R255 pass baked as one number
+               can move from pixel to pixel: a linked Metallic, Roughness
+               or Specular; a linked Base Color under a Metallic strictly
+               between 0 and 1 (the highlight's colour follows the
+               texture); a Metallic outside 0 to 1 (the highlight's
+               colour leaves the Base Color); a linked Alpha over a
+               diffuse weight strictly between 0 and 1 (the ambient level
+               carries the diffuse SHARE of the covered surface, which
+               moves with the alpha).
+               False is the R255 pass, bit for bit: every lobe weight is
+               one number, the probe bakes the levels and routes the one
+               chain.
+    'emission' True when the EMISSION lobe is there and the pass adds it
+               per pixel: both 4.x sockets on the node and an UNLINKED
+               Emission Strength above 1e-6 (n_principled's own test,
+               which a constant passes on every batch or on none).
+    """
+    node = principled_node(graph)
+    if node is None:
+        return None
+    spec = _pb_pick(node, 'Specular IOR Level', 'Specular')
+    trans = _pb_pick(node, 'Transmission Weight', 'Transmission')
+    linked = {name for name in (
+        'Base Color', 'Metallic', 'Roughness', spec, trans, 'Alpha',
+        'Normal', 'Anisotropic', 'Emission Color', 'Emission Strength')
+        if _principled_linked(node, name)}
+    one = np.float32(1.0)
+    m0 = _pb_const(node, 'Metallic')
+    a0 = _pb_const(node, 'Alpha')
+    alpha = 'linked' if 'Alpha' in linked else \
+        ('const' if bool(a0 < one) else None)
+    # the constant diffuse weight, where every factor of it is one number
+    # (n_principled's own float32 product, clipped as closure_to_surface
+    # clips every weight)
+    wd0 = None
+    if 'Metallic' not in linked and trans not in linked:
+        tfac = one - np.float32(np.clip(_pb_const(node, trans), 0.0, 1.0))
+        wd0 = np.float32(np.clip((one - m0) * tfac, 0.0, None))
+    lobes = bool({'Metallic', 'Roughness', spec} & linked)
+    if 'Metallic' not in linked:
+        m = float(m0)
+        if not -1e-6 <= m <= 1.0 + 1e-6:
+            lobes = True
+        elif 'Base Color' in linked and m > 1e-6 and abs(m - 1.0) > 1e-6:
+            lobes = True
+    if alpha == 'linked' and wd0 is not None and \
+            bool(wd0 > np.float32(1e-6)) and \
+            bool(wd0 < np.float32(1.0 - 1e-6)):
+        lobes = True
+    emission = False
+    names = {sk.get('name') for sk in node.get('inputs', ())}
+    if 'Emission Color' in names and 'Emission Strength' in names \
+            and 'Emission Strength' not in linked:
+        emission = bool(_pb_const(node, 'Emission Strength')
+                        > np.float32(1e-6))
+    return {'node': node, 'spec': spec, 'trans': trans, 'linked': linked,
+            'alpha': alpha, 'lobes': lobes, 'emission': emission}
+
+
+def principled_rights(graph):
+    """R256: what the frame pass carries for a Principled BSDF alone on
+    the Surface BESIDE the one Base Color chain, as a set of names -- or
+    None when the Surface is not such a node. The assembler hands the
+    answer to the Emitter, whose e_bsdf_principled refuses by name every
+    socket the answer does not hold; a leaf of a blend is never handed
+    one, and keeps every fence.
+
+    'Normal'    a linked Normal: the assembler emits the chain and bends
+                the shading normal by it, exactly shade_batch's
+                `ctx.N = normalize(nrm)`.
+    'Alpha'     an Alpha that is linked or below 1: the opacity is the
+                pass's (a linked chain per pixel, a constant through the
+                bake). WHERE that alpha may reach the picture is the
+                probe's rule (gpu/shade._principled_alpha_refusal): the
+                clip road, never a blend.
+    'Metallic', 'Roughness', 'Specular IOR Level'
+                linked: the lobes block reads the chain.
+    'lobes'     the lobes block is written (principled_surface): the two
+                lobes are folded per pixel, so the highlight's colour may
+                follow a textured Base Color and Metallic may leave 0 to
+                1.
+    'Emission'  the EMISSION lobe is added per pixel.
+    """
+    ps = principled_surface(graph)
+    if ps is None:
+        return None
+    rights = set()
+    if 'Normal' in ps['linked']:
+        rights.add('Normal')
+    if ps['alpha'] is not None:
+        rights.add('Alpha')
+    if ps['lobes']:
+        rights.add('lobes')
+        if 'Metallic' in ps['linked']:
+            rights.add('Metallic')
+        if 'Roughness' in ps['linked']:
+            rights.add('Roughness')
+        if ps['spec'] in ps['linked']:
+            rights.add('Specular IOR Level')
+    if ps['emission']:
+        rights.add('Emission')
+    return rights
+
+
+def principled_normal_linked(graph):
+    """R256: whether a Principled BSDF alone on the Surface bends the
+    shading normal by a chain the assembler emits (master_normal_linked's
+    twin for Blender's own node)."""
+    return 'Normal' in (principled_rights(graph) or ())
+
+
+def surface_normal_linked(graph):
+    """Whether the Surface's own Normal socket drives the shading normal
+    by a chain the frame shader emits: a master shader's, or (R256) a
+    Principled BSDF's alone on the Surface."""
+    return master_normal_linked(graph) or principled_normal_linked(graph)
+
+
 def per_pixel_fields(graph):
     """Surface fields the frame shader will compute per pixel for `graph`.
 
@@ -4893,7 +5094,27 @@ def per_pixel_fields(graph):
     """
     node = master_node(graph)
     if node is None:
-        return {}
+        # R256: a Principled BSDF alone on the Surface. The fields its
+        # block writes per pixel (_principled_block), read from the
+        # node's sockets and links alone (principled_surface). The
+        # 'pb_*' types mark them as that block's -- the generic loop in
+        # assemble_frame reads master sockets and skips them. 'ambient'
+        # is no HalcyonSurface field: it names the ambient LEVEL, which
+        # the block decides too (the diffuse share of the covered
+        # surface)
+        ps = principled_surface(graph)
+        if ps is None:
+            return {}
+        out = {}
+        if ps['alpha'] == 'linked':
+            out['opacity'] = ('Alpha', 'pb_opacity')
+        if ps['lobes']:
+            for field in PB_LOBE_FIELDS:
+                out[field] = ('', 'pb_' + field)
+            out['ambient'] = ('', 'pb_ambient')
+        if ps['emission']:
+            out['emission'] = ('Emission Color', 'pb_emission')
+        return out
     out = {}
     emit_sock = None
     color_linked = False
@@ -5002,6 +5223,142 @@ def per_pixel_fields(graph):
                 or bool(p.get('vcol_light')):
             out['emission'] = ('Emit', 'bi_emit')
     return out
+
+
+def _principled_block(em, ps, base, bake, consts, perpix_exprs):
+    """R256: the per-pixel surface of a Principled BSDF alone on the
+    Surface, as statements in the Emitter's body. Returns the diffuse
+    colour expression (`base` itself unless the lobes are folded here).
+
+    The CPU's arithmetic, statement for statement and in float32:
+    nodeeval.n_principled's lobe weights, then the plain branch of
+    render.closure_to_surface. A weight is clipped at zero the way that
+    function clips every lobe's; the thresholds (1e-6, 1 - 1e-6, 1e-5)
+    are its own; nothing is rearranged, so on a device with the CPU's
+    arithmetic the fields are the CPU's bits.
+
+    * the alpha part, where Alpha is in play: the TRANSPARENT lobe's
+      weight, and -- for a LINKED Alpha -- the opacity (a constant one is
+      the probe's bake);
+    * the lobes part (ps['lobes']): the DIFFUSE and the GLOSSY slot, the
+      shared roughness and its exponent, Metallic as the light models
+      read it, and the ambient level;
+    * the emission part (ps['emission']): colour x Strength, the lobe's
+      weight being one.
+
+    Every scalar socket is bound to a float first: an unlinked one is
+    the value ev.input reads, a linked one the chain's -- except a
+    VECTOR output (a three-component value, by the emitter's type or by
+    the source socket's own), which the evaluator reads as the mean of
+    its components and Emitter.cast as their luminance. That refuses, by
+    name -- and so does an output the graph declares a number for which
+    the emitter hands a colour."""
+    node = ps['node']
+
+    def scalar(name):
+        sock = _socket(node, name)
+        if sock is None:
+            expr = '0.0'            # ev.input of a socket the node lacks
+        else:
+            link = sock.get('link')
+            if link:
+                var, vt = em.output(link[0], link[1])
+                outs = (em.nodes.get(link[0]) or {}).get('outputs') or ()
+                declared = outs[link[1]].get('type') \
+                    if isinstance(link[1], int) and 0 <= link[1] < len(outs) \
+                    else None
+                if vt == 'vec3' or declared == 'VECTOR':
+                    raise Unsupported(
+                        f'a Principled BSDF with a vector output wired '
+                        f'into {name} (the CPU reads the mean of its '
+                        f'components there, the pass their luminance)')
+                if vt != 'float' and declared == 'VALUE':
+                    # an output the graph declares a NUMBER for which
+                    # the emitter hands a colour: an emitter that does
+                    # not tell its outputs apart (the Color Attribute
+                    # node's Alpha did until this round: the colour's
+                    # luminance on the driver, 0.86 off the CPU's frame
+                    # through this very socket). The cast below would
+                    # read a luminance where the evaluator reads the
+                    # output's own value
+                    raise Unsupported(
+                        f'a Principled BSDF with a number output the '
+                        f'pass would read as a colour wired into {name}')
+                expr = em.cast(var, vt, 'float')
+            else:
+                d = sock.get('default')
+                if isinstance(d, (int, float)) and not isinstance(d, bool):
+                    expr = em.const(d, 'float')
+                else:
+                    # no default, or one that is not a number: what
+                    # to_value makes of it
+                    expr = em._m(float(_pb_const(node, name)))
+        return em.tmp('float', expr)[0]
+
+    tr = None
+    if ps['alpha'] == 'linked' or (ps['alpha'] and ps['lobes']):
+        a = scalar('Alpha')
+        tr = em.tmp('float', f'max(1.0 - clamp({a}, 0.0, 1.0), 0.0)')[0]
+        if ps['alpha'] == 'linked':
+            # surf.opacity = clip(1 - transp, 0, 1)
+            perpix_exprs['opacity'] = f'clamp(1.0 - {tr}, 0.0, 1.0)'
+    diffuse = base
+    if ps['lobes']:
+        m = scalar('Metallic')
+        r = scalar('Roughness')
+        sp = scalar(ps['spec'])
+        wd = f'(1.0 - {m})'
+        if float(_pb_const(node, ps['trans'])) > 0.0:
+            # (an unlinked Transmission in (0, 1e-4]: no GLASS lobe, and
+            # the diffuse weight still carries its factor; at or below
+            # zero the factor is exactly one)
+            t = scalar(ps['trans'])
+            wd = f'(1.0 - {m}) * (1.0 - clamp({t}, 0.0, 1.0))'
+        wd = em.tmp('float', f'max({wd}, 0.0)')[0]
+        wg = em.tmp('float', f'max(max({sp}, {m}), 0.0)')[0]
+        # the DIFFUSE slot: the weighted colour over its weight, white
+        # where there is none
+        diffuse = em.tmp(
+            'vec3', f'({wd} > 1e-6) ? (({base}) * {wd}) / max({wd}, 1e-6)'
+                    f' : vec3(1.0)')[0]
+        perpix_exprs['diffuse_level'] = f'clamp({wd}, 0.0, 1.0)'
+        # the GLOSSY slot: white to the Base Color with Metallic
+        # (n_principled's gloss_col), the material's own colour where
+        # the lobe weighs nothing
+        gc = em.tmp('vec3', f'({base}) * {m} + (1.0 - {m}) * 1.0')[0]
+        own = _mv3(consts, bake.get('pb_specular', (1.0, 1.0, 1.0)))
+        perpix_exprs['specular'] = em.tmp(
+            'vec3', f'({wg} > 1e-6) ? ({gc} * {wg}) / max({wg}, 1e-6)'
+                    f' : {own}')[0]
+        perpix_exprs['specular_level'] = f'clamp({wg}, 0.0, 1.0)'
+        # one roughness for both lobes, weighted; its Phong exponent.
+        # (rough_w is at least the heavier lobe's weight, which cannot
+        # fall to zero with the Transmission fenced: at Metallic m the
+        # glossy lobe weighs at least m and the diffuse (1 - m) x 0.9999
+        # -- so closure_to_surface's `has_r` holds on every pixel)
+        rr = em.tmp(
+            'float', f'clamp(({r} * {wd} + {r} * {wg}) / '
+                     f'max({wd} + {wg}, 1e-6), 0.0, 1.0)')[0]
+        perpix_exprs['roughness'] = rr
+        perpix_exprs['glossiness'] = (
+            f'min(max(2.0 / max({rr} * {rr} * {rr} * {rr}, 1e-5) - 2.0, '
+            f'0.5), 8192.0)')
+        perpix_exprs['metallic'] = m
+        # the ambient level: the diffuse SHARE of the covered surface
+        # (1 - the Transparent share), the whole of it within float
+        # noise of one, nothing without a diffuse lobe
+        share = em.tmp(
+            'float', f'{wd} / max(1.0 - {tr if tr is not None else "0.0"}'
+                     f', 1e-6)')[0]
+        amb = _mv(consts, bake.get('pb_ambient', 1.0))
+        perpix_exprs['ambient'] = em.tmp(
+            'float', f'({wd} > 1e-6) ? (({share} < 0.999999) ? {amb} * '
+                     f'clamp({share}, 0.0, 1.0) : {amb}) : 0.0')[0]
+    if ps['emission']:
+        ecol = em.tmp('vec3', em.input(node, 'Emission Color', 'vec3'))[0]
+        estr = scalar('Emission Strength')
+        perpix_exprs['emission'] = f'({ecol} * {estr})'
+    return diffuse
 
 
 def _assemble_height_pass(graph, mat_id, bump_node, consts, textures,
@@ -5221,6 +5578,77 @@ def _layer_blend_lines(lines, consts, mode, var, f_expr, col_expr):
         lines.append(f'    total += {col_expr} * {f_expr};')
 
 
+def _stipple_bit_lines(consts, bake, perpix_exprs, vertex_rate):
+    """The statements that leave Screen Door's keep-or-drop bit in
+    `hal_alpha` (1.0 kept, 0.0 dropped): shade_batch's own chain -- the
+    opacity clamped, the hard cutoff, the punch-through law, then the
+    compare against the CPU's threshold map (hal_stipple carries
+    threshold_map(pattern, 64, 64) verbatim; the CPU indexes it py % 64,
+    px % 64). They read the material's opacity and the pixel, nothing the
+    lighting computes, so assemble_frame may emit them ahead of a
+    corner-rate combine that reads the bit.
+
+    R256: the hard cutoff (Alpha Threshold) belongs to the PIXEL road
+    alone. At the corner rates the CPU's alpha is the albedo pass's --
+    shade_batch returns `_alpha_law(clip(opacity))` there, before the
+    line that applies st.alpha_threshold -- so a material at Opacity 0.2
+    under an Alpha Threshold of 0.5 keeps a fifth of its pixels at
+    Shading Rate Vertex or Face on the CPU, and the pass, which applied
+    the cutoff at every rate, dropped them all (1.0 apart on the kept
+    pixels; found by the sweep that proved a Principled BSDF's constant
+    Alpha under Screen Door, and older than it: master shaders drew it
+    too)."""
+    lines = []
+    aexpr = perpix_exprs.get('opacity',
+                             _mv(consts,
+                                 float(bake.get('opacity', 1.0))))
+    lines.append(f'    float hal_alpha = clamp({aexpr}, 0.0, 1.0);')
+    thr = float(consts.get('alpha_threshold', 0.0))
+    if thr > 0.0 and not vertex_rate:
+        lines.append(f'    hal_alpha = (hal_alpha >= {_f(thr)}) '
+                     '? hal_alpha : 0.0;')
+    ac = float(bake.get('alpha_clip', -1.0))
+    if ac >= 0.0:
+        lines.append(f'    hal_alpha = (hal_alpha >= '
+                     f'{_f(max(ac, 1e-6))}) ? 1.0 : 0.0;')
+    rw, rh = consts.get('resolution', (1.0, 1.0))
+    if str((consts.get('stipple') or {}).get('pattern')) == 'N64_NOISE':
+        # R251 C015 (N64 RDP dither_alpha_en): hal_stipple is the
+        # CPU's FULL-FRAME 8-bit random map, four pixel columns per
+        # RGBA32F texel (pixel x in texel x >> 2, channel x & 3 --
+        # selected by three compares, never an integer divide: the
+        # simulator's int/int is a float). round(alpha * 255) is
+        # roundEven <-> np.round; 255.0 and the texel values 0..255
+        # are exact, so `>` is the CPU's a8 > r8 bit for bit. One op
+        # per statement where the rounding matters.
+        lines += [
+            f'    float hal_spx = floor(vUV.x * {_f(float(rw))});',
+            f'    float hal_spy = floor(vUV.y * {_f(float(rh))});',
+            '    float hal_sq = floor(hal_spx * 0.25);',
+            '    float hal_sc = hal_spx - hal_sq * 4.0;',
+            '    vec4 hal_st4 = texelFetch(hal_stipple, '
+            'ivec2(int(hal_sq), int(hal_spy)), 0);',
+            '    float hal_sthr = hal_st4.r;',
+            '    hal_sthr = (hal_sc > 0.5) ? hal_st4.g : hal_sthr;',
+            '    hal_sthr = (hal_sc > 1.5) ? hal_st4.b : hal_sthr;',
+            '    hal_sthr = (hal_sc > 2.5) ? hal_st4.a : hal_sthr;',
+            '    float hal_a8 = hal_alpha * 255.0;',
+            '    hal_a8 = roundEven(hal_a8);',
+            '    hal_alpha = (hal_a8 > hal_sthr) ? 1.0 : 0.0;',
+        ]
+    else:
+        lines += [
+            f'    float hal_spx = mod(floor(vUV.x * {_f(float(rw))}), '
+            '64.0);',
+            f'    float hal_spy = mod(floor(vUV.y * {_f(float(rh))}), '
+            '64.0);',
+            '    float hal_sthr = texelFetch(hal_stipple, '
+            'ivec2(int(hal_spx), int(hal_spy)), 0).r;',
+            '    hal_alpha = (hal_alpha > hal_sthr) ? 1.0 : 0.0;',
+        ]
+    return lines
+
+
 def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
                    shadows=None, textures=None, programs=None,
                    secondary=False, layer=False, vertex_rate=None):
@@ -5336,8 +5764,17 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
     perpix = {}
     perpix_exprs = {}
     normal_expr = None
+    normal_whole = False
     bump_expr = None
     link = find_surface_link(graph)
+    # R256: what the pass carries for a Principled BSDF alone on the
+    # Surface -- the Emitter is told BEFORE the node is emitted, so
+    # e_bsdf_principled lets exactly these sockets through and refuses
+    # the rest by name
+    pnode = principled_node(graph)
+    pb_rights = principled_rights(graph)
+    if pnode is not None:
+        em.principled_rights = {id(pnode): frozenset(pb_rights)}
     if link is not None:
         try:
             var, vt = em.output(link[0], link[1])
@@ -5352,6 +5789,8 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
             mnode = master_node(graph)
             bake['__perpix'] = frozenset(perpix)
             for field, (sockname, gtype) in perpix.items():
+                if gtype.startswith('pb_'):
+                    continue        # R256: _principled_block's, below
                 if gtype.startswith('anime_'):
                     p = mnode.get('props', {})
                     mode = str(p.get('compat', 'GENERIC'))
@@ -5438,6 +5877,21 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
                     bump_expr = em.input(mnode, 'Bump Strength', 'float')
                 # a node missing the socket bends at full strength on the
                 # CPU (_opt defaults to 1.0); emitting nothing does the same
+            if 'Normal' in (pb_rights or ()):
+                # R256: a Principled BSDF alone on the Surface, its Normal
+                # linked. The lobes carry the chain's vector as it stands
+                # (nodeeval.n_principled) and shade_batch takes it WHOLE,
+                # `ctx.N = normalize(nrm)` -- no Bump Strength lerp, that
+                # is the master node's own socket
+                normal_expr = em.input(pnode, 'Normal', 'vec3')
+                normal_whole = True
+            if pnode is not None:
+                # R256: ...and whatever else of its surface moves from
+                # pixel to pixel -- the opacity of a linked Alpha, the
+                # two lobes folded per pixel, the emission
+                base = _principled_block(
+                    em, principled_surface(graph), base, bake, consts,
+                    perpix_exprs)
             body = em.body()
         except Unsupported as exc:
             missing = ', '.join(sorted(em.unsupported)) or str(exc)
@@ -5460,6 +5914,22 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
         # the chain's alpha, a lone Glossy BSDF (the specular route,
         # since it was ported) whose colour carried alpha 0.3 drew 0.48
         # off the CPU at the corner rates under those three combines
+        base_alpha = '1.0'
+    elif link is not None and master_node(graph) is None:
+        # R256: ...and neither is the alpha of a colour wired into one of
+        # Blender's own BSDF nodes. What the CPU hands those combines is
+        # the SURFACE's alpha after the alpha law (the albedo pass's
+        # fourth channel, render.ShadeJob._alpha_law), and wherever an
+        # opaque pass of such a graph engages that alpha is one at every
+        # pixel it draws: nothing see-through is in it, a cut-out was
+        # promoted (the law forces one), Transparency None forces one, a
+        # Screen Door pixel is kept at one or dropped. The colour
+        # socket's fourth component never reaches the CPU's surface at
+        # all -- so an image WITH an alpha channel on Base Color (the
+        # ordinary cut-out material: colour and Alpha from one image)
+        # drew 0.8 off the CPU under Force Model DS_DECAL, DECAL_ALPHA
+        # and N64_BLENDRGBA, since the node had an emitter. A master or
+        # Console shader keeps what R252 gave it (its own socket rules)
         base_alpha = '1.0'
 
     # image textures: the CPU samples the *prepared* pixels -- resized,
@@ -6151,7 +6621,15 @@ void main()
     # light_surface flips for two-sided lighting, testing the BENT normal
     # against V. Flipping first (as this shader once did) fed the chains a
     # normal the CPU never showed them, wrong on every back face.
-    if normal_expr is not None:
+    if normal_expr is not None and normal_whole:
+        # R256: mathx.normalize, statement for statement (the length
+        # floored at EPS) -- a chain that hands over a zero vector is a
+        # zero normal on both devices, where GLSL's own normalize() of
+        # it is undefined
+        parts.append(f'    vec3 hal_nw = {normal_expr};\n'
+                     f'    vec3 Nsurf = hal_nw / max(length(hal_nw), '
+                     f'1e-8);\n')
+    elif normal_expr is not None:
         k = bump_expr if bump_expr is not None else '1.0'
         parts.append(f'    vec3 Nsurf = normalize(N0 + '
                      f'(normalize({normal_expr}) - N0) * ({k}));\n')
@@ -6325,6 +6803,17 @@ void main()
             '* clamp(s.cartoon_smooth, 0.0, 1.0));',
             '    }',
         ]
+    # the ambient LEVEL: one number per material from the probe -- or
+    # (R256) the expression a Principled BSDF's lobes block decides per
+    # pixel, the diffuse share of the covered surface
+    amb_k = perpix_exprs.get('ambient',
+                             _mv(consts, bake.get("ambient", 1.0)))
+    # R256: Screen Door's keep-or-drop bit (`hal_alpha`), as statements
+    # that read nothing the lighting computes -- so a corner-rate pass
+    # whose combine reads the surface's alpha can have them FIRST
+    stipple_pass = bool(consts.get('stipple')) and not secondary \
+        and not layer
+    stipple_early = False
     if vertex_rate:
         # Gouraud/flat: fetch the three CPU-lit corners of THIS pixel's
         # triangle, interpolate by the G-buffer's own perspective
@@ -6333,13 +6822,32 @@ void main()
         # below -- ambient, lights, clamp, emission, the silhouette
         # cheats, matcap, backface, env -- is already IN the corner
         # values, computed by the renderer's own CPU code
+        from ..core.combine import ALPHA_COMBINES
+        comb_alpha = base_alpha
+        if stipple_pass and bake.get('__model') in ALPHA_COMBINES:
+            # R256: under Screen Door the alpha a decal combine reads is
+            # the STIPPLE BIT. The CPU hands the combine the albedo
+            # pass's fourth channel (core/combine.recombine's `alb_a`),
+            # which is the surface's alpha AFTER the alpha law
+            # (render.ShadeJob._alpha_law), and under Screen Door the law
+            # ends in the keep-or-drop compare: 1 on a kept pixel, 0 on a
+            # dropped one, whatever the colour chain's fourth component
+            # says. A material at Opacity 0.5 under DS_DECAL, DECAL_ALPHA
+            # or N64_BLENDRGBA drew its dropped pixels 0.9 off the CPU's
+            # (their colour under alpha 0; found by the sweep that proved
+            # a Principled BSDF's constant Alpha here, and as old as the
+            # combines' alpha, R252)
+            lines += _stipple_bit_lines(consts, bake, perpix_exprs,
+                                        vertex_rate)
+            comb_alpha = 'hal_alpha'
+            stipple_early = True
         lines += [
             '    float hal_vt = max(f.tri, 0.0) * 3.0;',
             '    vec3 hal_vl = hal_vlight_fetch(hal_vt) * f.bary.x',
             '        + hal_vlight_fetch(hal_vt + 1.0) * f.bary.y',
             '        + hal_vlight_fetch(hal_vt + 2.0) * f.bary.z;',
         ] + GCB.recombine_lines(bake.get('__model'), consts, bake,
-                                alpha=base_alpha)
+                                alpha=comb_alpha)
     elif shadeless:
         # light_surface's early return, verbatim: diffuse x level (+
         # emission, added by the shared block below). No ambient term,
@@ -6351,12 +6859,12 @@ void main()
         # pre-pass gathered -- a texel fetch where the full mode walks
         # the BVH
         lines.append(f'    vec3 total = s.diffuse * (hal_rad_lookup()'
-                     f' * {_mv(consts, bake.get("ambient", 1.0))});')
+                     f' * {amb_k});')
     elif rad_spec:
         # the Radiosity checkbox: gathered ambient replaces the flat
         # term, exactly light_surface's branch -- and plain AO with it
         lines.append(f'    vec3 total = s.diffuse * (hal_rad(P, N)'
-                     f' * {_mv(consts, bake.get("ambient", 1.0))});')
+                     f' * {amb_k});')
     elif int(model_index) >= 100:
         # verbatim shade_lamp_loop (R155/R156): BI's flat ambient rule
         # covers the WORLD pool only; the engine's Global Ambient stays
@@ -6369,8 +6877,8 @@ void main()
             wrld = f'hal_ltex({int(amb_tail) + 2}).xyz'
         lines.append(
             f'    vec3 total = s.diffuse * ({eng}'
-            f' * {_mv(consts, bake.get("ambient", 1.0))})'
-            f' + {wrld} * {_mv(consts, bake.get("ambient", 1.0))};')
+            f' * {amb_k})'
+            f' + {wrld} * {amb_k};')
     else:
         amb = _v3(consts["ambient_color"])
         if amb_tail is not None:
@@ -6378,7 +6886,7 @@ void main()
             amb = f'hal_ltex({int(amb_tail)}).xyz'
         lines.append(
             f'    vec3 total = s.diffuse * ({amb}'
-            f' * {_mv(consts, bake.get("ambient", 1.0))});')
+            f' * {amb_k});')
     if ao_spec and not rad_spec:
         # exactly light_surface's order: ambient occlusion scales the
         # ambient term (with the post-flip N) before any light adds
@@ -6827,67 +7335,21 @@ void main()
             lines.append(f'    hal_alpha = (hal_alpha >= '
                          f'{_f(max(ac, 1e-6))}) ? 1.0 : {cb_else};')
         lines.append('    Color = vec4(total * keep, hal_alpha * keep);')
-    elif consts.get('stipple') and not secondary:
+    elif stipple_pass:
         # Screen Door: shade_batch's own chain -- clamp, the hard
         # cutoff, then keep-or-drop against the CPU's threshold map
-        # (hal_stipple carries threshold_map(pattern, 64, 64) verbatim;
-        # the CPU indexes it py % 64, px % 64). The alpha channel
-        # doubles as the target's ownership flag, so the stipple bit
-        # rides ENCODED above the coverage floor: 0.6 = covered but
-        # dropped, 0.9 = covered and kept -- the readback decodes
-        # coverage at > 0.5 and the stipple bit at > 0.75, and rgb
-        # stays the full shaded colour either way, exactly the CPU's
-        # (rgb shaded, alpha 0/1) split. Ray HITS never stipple: the
-        # CPU gates on ctx.px, which a hit does not have.
-        aexpr = perpix_exprs.get('opacity',
-                                 _mv(consts,
-                                     float(bake.get('opacity', 1.0))))
-        lines.append(f'    float hal_alpha = clamp({aexpr}, 0.0, 1.0);')
-        thr = float(consts.get('alpha_threshold', 0.0))
-        if thr > 0.0:
-            lines.append(f'    hal_alpha = (hal_alpha >= {_f(thr)}) '
-                         '? hal_alpha : 0.0;')
-        ac = float(bake.get('alpha_clip', -1.0))
-        if ac >= 0.0:
-            lines.append(f'    hal_alpha = (hal_alpha >= '
-                         f'{_f(max(ac, 1e-6))}) ? 1.0 : 0.0;')
-        rw, rh = consts.get('resolution', (1.0, 1.0))
-        if str((consts.get('stipple') or {}).get('pattern')) == 'N64_NOISE':
-            # R251 C015 (N64 RDP dither_alpha_en): hal_stipple is the
-            # CPU's FULL-FRAME 8-bit random map, four pixel columns per
-            # RGBA32F texel (pixel x in texel x >> 2, channel x & 3 --
-            # selected by three compares, never an integer divide: the
-            # simulator's int/int is a float). round(alpha * 255) is
-            # roundEven <-> np.round; 255.0 and the texel values 0..255
-            # are exact, so `>` is the CPU's a8 > r8 bit for bit. One op
-            # per statement where the rounding matters.
-            lines += [
-                f'    float hal_spx = floor(vUV.x * {_f(float(rw))});',
-                f'    float hal_spy = floor(vUV.y * {_f(float(rh))});',
-                '    float hal_sq = floor(hal_spx * 0.25);',
-                '    float hal_sc = hal_spx - hal_sq * 4.0;',
-                '    vec4 hal_st4 = texelFetch(hal_stipple, '
-                'ivec2(int(hal_sq), int(hal_spy)), 0);',
-                '    float hal_sthr = hal_st4.r;',
-                '    hal_sthr = (hal_sc > 0.5) ? hal_st4.g : hal_sthr;',
-                '    hal_sthr = (hal_sc > 1.5) ? hal_st4.b : hal_sthr;',
-                '    hal_sthr = (hal_sc > 2.5) ? hal_st4.a : hal_sthr;',
-                '    float hal_a8 = hal_alpha * 255.0;',
-                '    hal_a8 = roundEven(hal_a8);',
-                '    hal_alpha = (hal_a8 > hal_sthr) ? 1.0 : 0.0;',
-                '    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;',
-            ]
-        else:
-            lines += [
-                f'    float hal_spx = mod(floor(vUV.x * {_f(float(rw))}), '
-                '64.0);',
-                f'    float hal_spy = mod(floor(vUV.y * {_f(float(rh))}), '
-                '64.0);',
-                '    float hal_sthr = texelFetch(hal_stipple, '
-                'ivec2(int(hal_spx), int(hal_spy)), 0).r;',
-                '    hal_alpha = (hal_alpha > hal_sthr) ? 1.0 : 0.0;',
-                '    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;',
-            ]
+        # (_stipple_bit_lines). The alpha channel doubles as the
+        # target's ownership flag, so the stipple bit rides ENCODED
+        # above the coverage floor: 0.6 = covered but dropped, 0.9 =
+        # covered and kept -- the readback decodes coverage at > 0.5
+        # and the stipple bit at > 0.75, and rgb stays the full shaded
+        # colour either way, exactly the CPU's (rgb shaded, alpha 0/1)
+        # split. Ray HITS never stipple: the CPU gates on ctx.px, which
+        # a hit does not have.
+        if not stipple_early:
+            lines += _stipple_bit_lines(consts, bake, perpix_exprs,
+                                        vertex_rate)
+        lines.append('    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;')
     else:
         lines.append('    Color = vec4(total, 1.0) * keep;')
     lines.append('}')

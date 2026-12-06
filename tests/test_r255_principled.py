@@ -335,23 +335,38 @@ def test_p1_a_principled_material_shades_on_the_driver():
 def test_p2_what_one_chain_cannot_carry_is_refused_by_name():
     _refuses('Transmission', _lone(_principled(Transmission_Weight=0.5)),
              'GLASS')
-    _refuses('Emission Strength', _lone(_principled(Emission_Strength=2.0)),
-             'EMISSION')
-    _refuses('Alpha below 1', _lone(_principled(Alpha=0.5)), 'opacity')
-    _refuses('a linked Metallic',
-             _lone(_principled(Metallic=['val', 0]), _VALUE),
-             'a Principled BSDF with a linked Metallic')
-    _refuses('a linked Roughness',
-             _lone(_principled(Roughness=['val', 0]), _VALUE),
-             'a Principled BSDF with a linked Roughness')
-    _refuses('a linked Specular',
-             _lone(_principled(Specular_IOR_Level=['val', 0]), _VALUE),
-             'a Principled BSDF with a linked Specular IOR Level')
-    _refuses('a Metallic past 1',
-             _lone(_principled(base=(0.9, 0.6, 0.2, 1.0), Metallic=2.0)),
-             'Metallic outside 0 to 1')
-    _refuses('an image on Base Color under Metallic 0.5',
-             _lone(_principled(tex=True, Metallic=0.5), _IMAGE), 'specular')
+    _refuses('a linked Anisotropic',
+             _lone(_principled(Anisotropic=['val', 0]), _VALUE),
+             'a Principled BSDF with a linked Anisotropic')
+    # R256 changed the rest of this list, on purpose. For a Principled
+    # BSDF alone on the Surface the frame pass now carries more than the
+    # one chain -- the two lobes folded per pixel, the emission, the
+    # opacity (material.principled_surface reads which from the node's
+    # sockets and links) -- so six of the refusals R255 pinned here are
+    # pictures now. The same six graphs, pinned the other way round;
+    # test_r256_principled holds the variations:
+    _agrees('Emission Strength (refused until R256: the pass adds the '
+            'lobe)', _lone(_principled(Emission_Strength=2.0)))
+    _agrees('a linked Metallic (refused until R256)',
+            _lone(_principled(Metallic=['val', 0]), _VALUE))
+    _agrees('a linked Roughness (refused until R256)',
+            _lone(_principled(Roughness=['val', 0]), _VALUE))
+    _agrees('a linked Specular (refused until R256)',
+            _lone(_principled(Specular_IOR_Level=['val', 0]), _VALUE))
+    _agrees('a Metallic past 1 (refused until R256: the fold is the '
+            'CPU\'s, which clamps nothing)',
+            _lone(_principled(base=(0.9, 0.6, 0.2, 1.0), Metallic=2.0)))
+    _agrees('an image on Base Color under Metallic 0.5 (refused until '
+            'R256: the highlight\'s colour follows the texture)',
+            _lone(_principled(tex=True, Metallic=0.5), _IMAGE))
+    # ...and an Alpha below 1 on a material nothing flags see-through is
+    # still refused, but no longer by the probe's sampled "opacity 0.5":
+    # the fence is read from the node now and says what the user did. (A
+    # material the exporter flags see-through blends as layers or cuts out
+    # on the driver: test_r256_principled, section A.)
+    _refuses('Alpha below 1', _lone(_principled(Alpha=0.5)),
+             'a Principled BSDF with an Alpha the opaque pass would have '
+             'to blend')
 
 
 class _Em:
@@ -367,7 +382,12 @@ class _Em:
 def test_p3_the_emitter_reads_its_fences_from_the_sockets():
     """The frame probe looks at sixteen fragments; a lobe or a second
     per-pixel colour somewhere else on the surface must not get past the
-    EMITTER, which reads the node itself."""
+    EMITTER, which reads the node itself.
+
+    R256: every fence below still stands for an Emitter the frame pass
+    granted nothing -- a leaf of a blend, a world, a height pass -- which
+    is what this bare `_Em` is. (What the pass takes over for the lone
+    node, and by which right: test_r256_principled.)"""
     def said(node):
         try:
             return EM.e_bsdf_principled(_Em(), node, 0)
