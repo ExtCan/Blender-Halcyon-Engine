@@ -1889,3 +1889,15 @@ def mark(key, value):
     rec = _RECORD[0]
     if rec is not None:
         rec.meta[str(key)] = value
+
+
+def mark_update(key, **values):
+    """R259: add to what the open record was told about the frame -- a
+    later stage learned more (render() put a frame whose sky the CPU drew
+    back on the GPU). Nothing when no record is open or `key` was never
+    marked, nor inside a record_hold."""
+    rec = _RECORD[0]
+    if rec is not None and not rec.hold:
+        cur = rec.meta.get(str(key))
+        if isinstance(cur, dict):
+            cur.update(values)

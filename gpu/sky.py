@@ -827,10 +827,17 @@ def plan(scene, st, width, height, vp, eye, textures=None, ss=1):
     if env is not None:
         px = np.asarray(env.pixels, np.float32)
         vals['hal_sky_env_size'] = (float(px.shape[1]), float(px.shape[0]))
-        import zlib
-        env_key = ('sky_env', getattr(env, 'name', ''), int(px.shape[1]),
-                   int(px.shape[0]), int(zlib.adler32(px[::7].tobytes())),
-                   int(zlib.adler32(px[3::11].tobytes())))
+        bake_key = getattr(env, 'bake_key', None)
+        if bake_key is not None:
+            # R259: a sky baked for the real-time road names its own
+            # content (gpu/realtime.SkyBake): hashing 32 MB of map every
+            # moving frame would cost more than the frame
+            env_key = ('sky_env', 'baked') + tuple(bake_key)
+        else:
+            import zlib
+            env_key = ('sky_env', getattr(env, 'name', ''), int(px.shape[1]),
+                       int(px.shape[0]), int(zlib.adler32(px[::7].tobytes())),
+                       int(zlib.adler32(px[3::11].tobytes())))
     return {'mode': mode, 'params': vals, 'env': env, 'env_key': env_key,
             'tab': tab, 'm7rows': m7rows, 'm7map': m7map,
             'm7_key': m7_key}, None

@@ -6081,13 +6081,17 @@ def shade_frame(job, gbuf, region=None):
         # no fog, no CPU environment composite, no reflection sweep. The
         # target is then kept for the ink, the resolve and the post chain
         # (gpu/frame.py owns its lifetime); otherwise it is pooled as before
-        _gpu_whole = bool(
-            got is not None and _sky_drawn and not stip
+        # R259: the same test without the sky -- a frame whose sky the
+        # CPU draws can still go back up after it (render._sky_frame_up)
+        # when nothing else on the CPU edits its readback
+        _gpu_alone = bool(
+            got is not None and not stip
             # R251: fog runs in the pass; only a fog_cpu material
             # (traced / env composite, or the module switch) edits it
             and not any((b or {}).get('fog_cpu')
                         for _fm, _fn, _fs, b in passes)
             and not (atlases.get('__env') or {}).get('primary'))
+        _gpu_whole = _gpu_alone and bool(_sky_drawn)
         _keep_target = _gpu_whole and atlases.get('__reflect') is None
         # R258: the traced bounces are then the one CPU edit, and the frame
         # goes back up after them (_frame_back_up) instead of leaving the
@@ -6097,7 +6101,7 @@ def shade_frame(job, gbuf, region=None):
                      # a region, see-through layers composited on the
                      # CPU -- would pay the upload for nothing)
                      and region is None
-                     and not getattr(job, 'layers_on_cpu', False))
+                     and not getattr(job, 'frame_leaves_gpu', False))
         if not _keep_target:
             target.free()
 
@@ -6319,6 +6323,15 @@ def shade_frame(job, gbuf, region=None):
             target.free()
         if _up_t is not None:
             _up_t.free()
+    # R259: the CPU's sky is the one edit left (the bounces aside) -- and,
+    # as for the bounces' copy, not on a frame render() takes off the GPU
+    # right after (a region, see-through layers composited on the CPU)
+    _sky_up_ok = bool(_gpu_alone and not _sky_drawn and region is None
+                      and not getattr(job, 'frame_leaves_gpu', False))
+    try:
+        gbuf.gpu_sky_up_ok = _sky_up_ok
+    except AttributeError:
+        pass
     # R255: what the real-time viewport needs to replay this frame under
     # another camera -- nothing when no record is open
     device.mark('shade', {
@@ -6328,7 +6341,14 @@ def shade_frame(job, gbuf, region=None):
         'sky_why': '' if _sky_drawn else str(_sky_why or ''),
         'resident': bool(_keep_target or _up_t is not None),
         # R258: what a motion frame leaves out (gpu/realtime names it)
-        'motion_skips': _motion_skips(rplan) if _up_t is not None else ()})
+        'motion_skips': _motion_skips(rplan) if (
+            _up_t is not None or (_sky_up_ok and rplan is not None))
+        else (),
+        # R259: render._sky_frame_up may put this frame back up after its
+        # CPU sky -- only when nothing else on the CPU edited it
+        'sky_up_ok': _sky_up_ok,
+        # why the bounces' copy back up was not made (the panel says it)
+        'reup_why': str(_up_why or '')})
     return out, hit
 
 
@@ -6357,20 +6377,34 @@ def _frame_back_up(out, got, w, h):
     The upload is noted 'frame_up': the real-time viewport's record
     follows it to the burst's own readback (gpu/realtime._build), so a
     motion frame draws the frame without the bounces and names them."""
-    from . import device
-    from .stages import STAGES
     rgba = np.empty((h, w, 4), np.float32)
     rgba[:, :, :3] = out
     rgba[:, :, 3] = got[:, :, 3]
+    tgt, why = frame_up(rgba, w, h)
+    if tgt is None:
+        return None, None, why
+    return tgt, rgba, ''
+
+
+def frame_up(rgba, w, h, payload=None):
+    """A finished (h, w, 4) float32 picture onto the GPU as a frame
+    target: (target, '') or (None, why). One upload and one exact texel
+    copy (stages.FRAME_UP) into a target of the frame's own kind, which
+    the caller makes resident (gpu/frame.Resident) -- the target then
+    holds `rgba` byte for byte. The upload is noted 'frame_up' with
+    `payload` (R259: 'sky' when the CPU drew the frame's sky, which the
+    real-time road then draws from a baked map)."""
+    from . import device
+    from .stages import STAGES
     tgt = tex = None
     try:
         # (inside the try: a first compile crosses to the main loop, and
         # a timeout there must cost this optional step, not the frame)
         shader, err = device.compile_stage('FRAME_UP', STAGES['FRAME_UP'])
         if shader is None:
-            return None, None, f'the driver rejected the frame copy: {err}'
-        tex = device.upload(rgba)
-        device.note(tex, 'frame_up')
+            return None, f'the driver rejected the frame copy: {err}'
+        tex = device.upload(np.ascontiguousarray(rgba, np.float32))
+        device.note(tex, 'frame_up', payload)
         tgt = device.Target(w, h)
         device.draw_many([(shader, {'resolution': (float(w), float(h))},
                            {'source': tex}, tgt, 'NONE', False, None)],
@@ -6379,10 +6413,10 @@ def _frame_back_up(out, got, w, h):
         if tgt is not None:
             tgt.free()
         device.bury(tex)
-        return None, None, (f'putting the frame back on the GPU failed: '
-                            f'{type(exc).__name__}: {exc}')
+        return None, (f'putting the frame back on the GPU failed: '
+                      f'{type(exc).__name__}: {exc}')
     # the copy is queued, not drawn: on Vulkan the upload must outlive
     # the queue (device.py's graveyard -- released after the next
     # readback proves the copy executed), never die at this return
     device.bury(tex)
-    return tgt, rgba, ''
+    return tgt, ''

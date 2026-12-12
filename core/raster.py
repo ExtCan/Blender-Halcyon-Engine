@@ -628,7 +628,7 @@ class GBuffer:
     __slots__ = ('width', 'height', 'tri', 'bary', 'bary_lin', 'depth', 'zndc',
                  'overdraw', 'front', 'gpu_alpha', 'gpu_ids_texture',
                  'gpu_sky', 'gpu_sky_why', 'gpu_frame', 'gpu_frame_rgba',
-                 'sim_sky', 'zkey', 'cvg')
+                 'gpu_sky_up_ok', 'sim_sky', 'zkey', 'cvg')
 
     def __init__(self, width, height):
         self.width = int(width)
@@ -655,6 +655,9 @@ class GBuffer:
         self.gpu_sky_why = ''
         self.gpu_frame = None
         self.gpu_frame_rgba = None
+        # R259: the sky was the one CPU edit of the GPU's frame (the
+        # traced bounces aside): render._sky_frame_up may put it back up
+        self.gpu_sky_up_ok = False
         self.sim_sky = None
         # R251 (C007/C026/C075): the z-buffer's stored CODE under a depth
         # encoding -- exact integers in float32, +inf where empty. The

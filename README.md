@@ -1697,7 +1697,12 @@ as it always was: the refine runs the moment the view stops and replaces the
 moving one, which is a preview -- a silhouette pixel may differ, and depth of
 field, light shafts, glow, the star filter, lens flare and lamp flares are
 left out while the view moves, and since 1.96 so are ray-traced reflections
-and refractions (the frame at rest has them). The switch is Render ▸ Performance ▸
+and refractions (the frame at rest has them). Since 1.97 a sky the CPU draws
+(the Bryce Sky Lab, the painted sky, the starfield, the physical sky) no longer
+keeps a frame on drafts either: moving frames draw it from a map baked once
+per world over the whole sphere (2048 x 1024, about 3 s on four cores), so a
+sun's rim and Bryce's finest cloud detail are a little softer until the view
+stops. The switch is Render ▸ Performance ▸
 **Real-Time Navigation**, on by default, and the line under it says what the
 road is doing in this session: on and at how many milliseconds a frame, which
 feature keeps this frame on drafts (see *GPU support* for the list), or why it
@@ -2351,7 +2356,14 @@ of this has run on a hardware GPU yet.
   refractions no longer keep a frame on drafts: the frame at rest composites
   them on the CPU as before and goes back to the GPU whole (the FRAME_UP
   copy), and moving frames are drawn without them, which the panel's line
-  says (`moving frames leave out traced reflections`). **It has drawn on one driver**: Mesa's
+  says (`moving frames leave out traced reflections`). Since 1.97 a sky
+  evaluated on the CPU (Bryce, painted, starfield, physical) does not either:
+  a recorded refine puts the frame back up after its sky, and moving frames
+  draw the sky through the GPU's HDRI pass from a map the kit bakes once per
+  world (`moving frames draw the sky from a baked map`). Not baked, and named
+  in the panel: Bryce clouds with Link Clouds to View or Fixed Cloud Plane
+  off (they move with the camera), and an infinite ground plane.
+  **It has drawn on one driver**: Mesa's
   llvmpipe in Blender 5.3.1, a software OpenGL, where 78 of 122 configurations
   arm on Blender's startup scene over a ground plane (DEFAULT, PSX, PS2, XBOX,
   GAMECUBE, WII, DREAMCAST, SATURN, VOODOO, QUAKE_SW and C64 among them); the
@@ -3633,6 +3645,8 @@ halcyon/
                  and 1.96.0's two: the ray queries' threads, and moving
                  frames without the traced bounces:
     test_r258_bvh_threads.py  test_r258_realtime_bounces.py
+                 and 1.97.0's one: a CPU sky in moving frames:
+    test_r259_realtime_sky.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

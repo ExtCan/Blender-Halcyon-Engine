@@ -4,6 +4,81 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.97.0] — 2026-12-12
+
+### A sky the CPU draws no longer keeps the view on drafts (R259)
+
+- **What it was.** The dipper scene a user sent in kept the real-time road
+  off for its first reason: `the sky draws on the CPU (the Bryce Sky Lab is
+  evaluated on the CPU)`. The GPU's sky pass has no Bryce sky, painted sky,
+  starfield or physical sky, so the CPU composited the sky after the
+  shading, the frame left the GPU with it, and nothing after the shading
+  (the ink, the resolve, the post chain) could be replayed under a moving
+  camera.
+- **What changed.** Each of those four skies is a function of the view
+  direction alone (Bryce's clouds too, at their defaults: linked to the view,
+  on a fixed plane). In a viewport refine (never an F12), the frame now goes
+  back to the GPU after its sky (one upload and the exact `FRAME_UP` copy,
+  `render._sky_frame_up`), so it stays resident for everything after the
+  shading, and the real-time kit bakes the world once over the whole sphere:
+  a 2048 x 1024 equirectangular map (32 MB on the card), evaluated through the
+  very function the frame at rest uses (`render.world_color`), on threads, on
+  the viewport's worker thread, about 3 s on four cores and kept per world
+  (an edited world or another frame time bakes anew). Moving frames draw the
+  sky through the GPU's own HDRI pass from that map, after the copy of the
+  shading burst; the frame at rest is the CPU's picture, bit for bit, as
+  before. The panel's line says `moving frames draw the sky from a baked
+  map`.
+- **What a moving frame shows.** The map's texels are about 0.18 degrees, so
+  a sun's rim and the Bryce clouds' finest detail are a little softer while
+  the view moves (on the test scene, with the sun in view, 0.001 apart on
+  average and 99 % of the sky within 0.004; the cloud deck's sub-pixel
+  detail differs more, and no map size reproduces it).
+- **Not baked, and named in the panel**: Bryce clouds with Link Clouds to View
+  off (they slide with the camera) or Fixed Cloud Plane off (the deck is
+  measured from the camera's height), and an infinite ground plane (lit and
+  traced on the CPU). A frame the CPU edits otherwise after its shading (fog
+  composited on the CPU, an environment composite, Screen Door transparency)
+  does not go back up, and the panel names that edit, not the sky.
+- **With traced reflections too.** A frame with both arms with both named:
+  `moving frames leave out traced reflections; moving frames draw the sky
+  from a baked map`.
+- **On the driver.** The dipper scene exactly as sent (its Bryce sky, Ray
+  Tracing on) arms in Blender 5.3.1 on Mesa's llvmpipe with both lines in
+  the panel, where 1.96 refused it for the sky. A moving frame took 540 ms at
+  573 x 288 there (a software rasteriser, with the test suite running
+  beside it), so the road stood down as slow on that machine; a graphics
+  card is the target.
+- The test is `tests/test_r259_realtime_sky.py` (11 tests: the bake's
+  texel centres and values, its cache, its key; arming; the moving frame
+  equal to the standard road's frame under an HDRI world holding the same
+  map, bit for bit; its sky against the CPU's with the sun in view; the
+  frame at rest unchanged in the viewport and in an F12; the record; the
+  refusals; with reflections; a frame with CPU fog; the audits; and the two
+  review fixes below).
+
+### Also, from the review of 1.96.0
+
+- **The panel named the wrong reason.** A frame that stays on drafts was
+  blamed on `ray-traced reflections` before anything else, but since 1.96
+  the traced bounces are left out of moving frames and hold nothing by
+  themselves. A mirror under the fog was the case in point: a traced
+  material's fog lands after the readback and runs on the CPU, so the fog
+  held the frame, and the panel sent the user after the reflections. The
+  panel now names the CPU's other edits first (an environment composite,
+  fog on the CPU, Screen Door), then the bounces by what the frame has
+  (`ray-traced refractions` for glass alone, `reflections and
+  refractions` for both), with the reason the frame's copy back up was not
+  made.
+- **No wasted copy.** 1.96 skipped the copy back up for a frame that
+  `render()` takes off the GPU right after the shading (see-through layers
+  composited on the CPU, a render region). An edge smooth, an adaptive
+  second pass and a debug pass do the same, and now skip it too (0.5 to
+  2 ms a frame on the test device; the picture is the same, bit for bit).
+  The CPU sky's copy (above) follows the same rule.
+
+---
+
 ## [1.96.0] — 2026-12-12
 
 ### Three scenes from the field: what they showed, and what was fixed (R258)

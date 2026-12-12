@@ -113,6 +113,8 @@ def run_tests():
     from . import test_r258_bvh_threads
     # R258: moving frames leave out the traced reflections and refractions
     from . import test_r258_realtime_bounces
+    # R259 (1.97.0): moving frames draw a CPU sky from a baked map
+    from . import test_r259_realtime_sky
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -427,6 +429,11 @@ def run_tests():
     print('R258 REAL-TIME BOUNCES (MOVING FRAMES LEAVE OUT TRACED BOUNCES)')
     print('=' * 66)
     rc |= test_r258_realtime_bounces.main()
+    print()
+    print('=' * 66)
+    print('R259 REAL-TIME SKY (MOVING FRAMES DRAW A CPU SKY FROM A BAKED MAP)')
+    print('=' * 66)
+    rc |= test_r259_realtime_sky.main()
     return rc
 
 

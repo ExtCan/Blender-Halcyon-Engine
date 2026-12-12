@@ -49,6 +49,13 @@ GPU halves of the frame, its draws are held out of the record
 (device.record_hold), and the frame goes back up after it through one
 noted upload (gpu/shade._frame_back_up) that a motion frame replaces
 with the burst's own target. The panel names them like the glare.
+What may be drawn otherwise is shorter still: since 1.97.0 a sky the CPU
+evaluates (Bryce, painted, starfield, physical -- functions of the view
+direction alone) puts the refine's frame back up after it the same way
+(render._sky_frame_up, a 'frame_up' note naming 'sky'), and a motion
+frame draws it through the GPU's own HDRI pass from a map the kit bakes
+once per world over the whole sphere (bake_sky, SkyBake). The panel says
+'moving frames draw the sky from a baked map'.
 
 Nothing here has run on a real driver in the build that wrote it, so the
 road proves itself on the machine it runs on: the first kit of every
@@ -617,6 +624,9 @@ def status(settings=None):
         skipped = LAST.get('skipped') or ()
         if skipped:
             text += f"; moving frames leave out {', '.join(skipped)}"
+        approx = LAST.get('approx') or ()
+        if approx:
+            text += f"; moving frames draw {', '.join(approx)}"
         return text
     if st == 'refused':
         return f"this frame navigates on drafts ({LAST.get('why', '')})"
@@ -630,11 +640,12 @@ class _Step:
     """One recorded draw, as the replay submits it."""
 
     __slots__ = ('kind', 'name', 'shader', 'uniforms', 'binds', 'slot',
-                 'blend', 'clear', 'cam')
+                 'blend', 'clear', 'cam', 'baked')
 
     def __init__(self, kind, name, shader, uniforms, binds, slot, blend,
-                 clear):
+                 clear, baked=False):
         self.kind = kind              # 'draw' | 'sky'
+        self.baked = bool(baked)      # R259: a 'sky' from the kit's bake
         self.name = name
         self.shader = shader
         self.uniforms = uniforms
@@ -643,6 +654,213 @@ class _Step:
         self.blend = blend
         self.clear = clear
         self.cam = 'hal_eye' in uniforms
+
+
+# ---------------------------------------------------------- R259: the sky
+#
+# A sky the CPU evaluates (the Bryce Sky Lab, the painted sky, the
+# starfield, the physical sky) kept every frame under it on drafts: the
+# GPU has no pass for it, and a moving frame cannot wait for the CPU.
+# Each of the four is a function of the view direction alone (Bryce's
+# clouds too, while they are linked to the view and measured from the
+# camera -- its defaults), so the kit bakes the world once over the whole
+# sphere and moving frames draw it through the GPU's own HDRI pass. The
+# frame at rest still evaluates it per pixel on the CPU, as before; while
+# the view moves a texel of the map is about 0.18 degrees, so a sun
+# disc's edge and a star soften, and the panel says the sky is drawn from
+# a baked map.
+
+#: the map: 2048 x 1024 texels (RGBA float32, 32 MB on the card)
+SKY_BAKE_W = 2048
+SKY_BAKE_H = 1024
+#: maps kept between arms (a world edit makes a new one)
+SKY_BAKES_KEPT = 2
+_SKY_BAKES = {}
+
+#: the sky modes a bake can stand in for (core/sky.evaluate's direction-
+#: only modes the GPU sky pass refuses)
+BAKEABLE_SKIES = ('BRYCE', 'PAINTED', 'STARFIELD', 'PHYSICAL')
+
+
+def sky_bake_refusal(scene):
+    """Why this frame's CPU sky cannot be baked for moving frames, or
+    None."""
+    world = getattr(scene, 'world', None)
+    if world is None:
+        return 'there is no world'
+    mode = str(getattr(world, 'mode', 'NODES') or 'NODES').upper()
+    if mode not in BAKEABLE_SKIES:
+        return f"the sky mode '{mode}' has no baked stand-in"
+    if getattr(world, 'ground_plane', False):
+        return 'the infinite ground plane is lit and traced on the CPU'
+    if mode == 'BRYCE' and (getattr(world, 'clouds', False)
+                            or getattr(world, 'stratus', False)):
+        if not bool(getattr(world, 'link_clouds_to_view', True)):
+            return ('the Bryce clouds slide past the camera (Link Clouds '
+                    'to View is off)')
+        if not bool(getattr(world, 'fixed_cloud_plane', True)):
+            return ('the Bryce cloud deck is measured from the ground '
+                    '(Fixed Cloud Plane is off)')
+    return None
+
+
+def _plain(v):
+    """A value's fingerprint part: itself when plain, else None."""
+    if isinstance(v, (bool, int, float, str)) or v is None:
+        return v
+    if isinstance(v, (tuple, list)):
+        parts = [_plain(x) for x in v]
+        if all(p is not None or x is None for p, x in zip(parts, v)):
+            return tuple(parts)
+        return None
+    if isinstance(v, np.ndarray) and v.size <= 4096:
+        return ('array', v.dtype.str, v.shape, v.tobytes())
+    return None
+
+
+def _sky_print(world, time):
+    """What the baked map is a function of: every plain field of the world
+    (the four modes read nothing else -- not the node graph, not an
+    image), the frame's time (drifting clouds, comets), the map's size.
+    A field that is not plain makes the print unique to this arm."""
+    import dataclasses
+    try:
+        items = [(f.name, getattr(world, f.name, None))
+                 for f in dataclasses.fields(world)]
+    except TypeError:
+        items = sorted((k, v) for k, v in vars(world).items()
+                       if not str(k).startswith('_'))
+    parts = []
+    for k, v in items:
+        if k == 'graph':
+            continue
+        p = _plain(v)
+        parts.append((k, p if p is not None or v is None
+                      else ('object', id(v))))
+    return (tuple(parts), float(time), SKY_BAKE_W, SKY_BAKE_H)
+
+
+def _equirect_dirs(W, H, rows=None):
+    """The unit directions at the texel centres of a W x H equirect map,
+    row 0 at the bottom: exactly the inverse of core/texture's
+    env_equirect_uv, so the HDRI pass reads each texel at its own
+    direction."""
+    j = np.arange(H, dtype=np.float64) if rows is None else \
+        np.asarray(rows, np.float64)
+    i = np.arange(W, dtype=np.float64)
+    phi = ((i + 0.5) / W - 0.5) * (2.0 * np.pi)
+    theta = ((j + 0.5) / H - 0.5) * np.pi
+    ct = np.cos(theta)[:, None]
+    d = np.empty((j.size, W, 3), np.float64)
+    d[:, :, 0] = -np.cos(phi)[None, :] * ct
+    d[:, :, 1] = np.sin(phi)[None, :] * ct
+    d[:, :, 2] = np.sin(theta)[:, None]
+    return d.reshape(-1, 3).astype(np.float32)
+
+
+_BAKED_CLASS = []
+
+
+def _baked_class():
+    """core.texture.Texture with a `bake_key` (gpu/sky.plan caches the
+    map's upload under it instead of hashing the map every frame)."""
+    if not _BAKED_CLASS:
+        from ..core.texture import Texture
+
+        class BakedSkyTexture(Texture):
+            __slots__ = ('bake_key',)
+
+        _BAKED_CLASS.append(BakedSkyTexture)
+    return _BAKED_CLASS[0]
+
+
+class SkyBake:
+    """A world's sky over the whole sphere and what draws it: `world` is
+    a stand-in HDRI world (equirect, bilinear, untinted, strength 1,
+    unturned -- the bake holds the world's own turn and strength) and
+    `textures` holds the map under 'world_env', which core/sky's one
+    env lookup falls back to."""
+
+    def __init__(self, world, pixels, key):
+        import copy
+        tex = _baked_class()(pixels, name='__halcyon_sky_bake',
+                     colorspace='Linear', wrap='EXTEND', filt='BILINEAR')
+        tex.bake_key = (int(abs(hash(key)) & 0xFFFFFFFFFFFF),
+                        int(pixels.shape[1]), int(pixels.shape[0]))
+        proxy = copy.copy(world)
+        for k, v in (('mode', 'HDRI'), ('env_image', None),
+                     ('env_mapping', 'EQUIRECT'), ('env_filter', 'BILINEAR'),
+                     ('env_tint', (1.0, 1.0, 1.0)), ('strength', 1.0),
+                     ('rotation', 0.0), ('ground_plane', False)):
+            setattr(proxy, k, v)
+        self.world = proxy
+        self.textures = {'world_env': tex}
+        self.key = key
+        self.pixels = tex.pixels
+
+
+def bake_sky(scene, st, eye, textures=None):
+    """(SkyBake, '') or (None, why): the frame's CPU sky over the sphere,
+    through the very function the frame at rest evaluates it with
+    (core/render.world_color), in row bands on threads (the sky is NumPy
+    over large arrays; the bands are independent). Kept by the world's
+    print, so an arm under an unchanged world reuses the map."""
+    why = sky_bake_refusal(scene)
+    if why:
+        return None, why
+    from ..core import render as R
+    world = scene.world
+    time = float(getattr(scene, 'time', 0.0) or 0.0)
+    key = _sky_print(world, time)
+    hit = _SKY_BAKES.get(key)
+    if hit is not None:
+        return hit, ''
+    W, H = SKY_BAKE_W, SKY_BAKE_H
+    eye = None if eye is None else np.asarray(eye, np.float32).reshape(3)
+    band = max(1, 262144 // W)
+    starts = list(range(0, H, band))
+    rgba = np.empty((H, W, 4), np.float32)
+    rgba[:, :, 3] = 1.0
+
+    def one(j0):
+        j1 = min(j0 + band, H)
+        d = _equirect_dirs(W, H, rows=range(j0, j1))
+        col = R.world_color(scene, st, d, textures or {}, d.shape[0],
+                            eye=eye)
+        rgba[j0:j1, :, :3] = np.asarray(col, np.float32).reshape(
+            j1 - j0, W, 3)
+
+    try:
+        from ..core import bvh as _B
+        k = _B.query_threads()
+        if k > 1 and len(starts) > 1:
+            import concurrent.futures as _fut
+            with _fut.ThreadPoolExecutor(max_workers=min(k, len(starts))) \
+                    as pool:
+                list(pool.map(one, starts))
+        else:
+            for j0 in starts:
+                one(j0)
+    except Exception as exc:                                    # noqa: BLE001
+        return None, f'baking the sky failed: {type(exc).__name__}: {exc}'
+    if not np.isfinite(rgba).all():
+        return None, 'the sky holds a NaN or an infinity'
+    bake = SkyBake(world, rgba, key)
+    while len(_SKY_BAKES) >= SKY_BAKES_KEPT:
+        _SKY_BAKES.pop(next(iter(_SKY_BAKES)))
+    _SKY_BAKES[key] = bake
+    return bake, ''
+
+
+class _SkyScene:
+    """The frame's scene with the baked sky's stand-in world in front."""
+
+    def __init__(self, scene, world):
+        self.__dict__['_scene'] = scene
+        self.__dict__['world'] = world
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__['_scene'], name)
 
 
 class _Stub:
@@ -775,6 +993,8 @@ class Kit:
         self.pass_sig = ()
         self.sig = None               # the frame's structure, for verdicts
         self.skipped = ()
+        self.approx = ()              # R259: drawn otherwise while moving
+        self.sky_bake = None          # R259: the CPU sky's baked map
         self.vstatic = {}             # material id -> corner-light texture
         self.audits_left = AUDITS
         self.frames = 0
@@ -1019,9 +1239,19 @@ class Kit:
         draws = []
         for i, step in enumerate(self.steps):
             if step.kind == 'sky':
-                sky, plan = GSKY.prepare(scene, _Shape(W, H), st, vp,
-                                         job.eye, job.textures, 1,
-                                         ids_tex)
+                if step.baked:
+                    # R259: the CPU's sky through the HDRI pass, from the
+                    # map the kit baked (SkyBake)
+                    bake = self.sky_bake
+                    if bake is None:
+                        raise _Refuse('the baked sky is gone')
+                    sky, plan = GSKY.prepare(_SkyScene(scene, bake.world),
+                                             _Shape(W, H), st, vp, job.eye,
+                                             bake.textures, 1, ids_tex)
+                else:
+                    sky, plan = GSKY.prepare(scene, _Shape(W, H), st, vp,
+                                             job.eye, job.textures, 1,
+                                             ids_tex)
                 if sky is None:
                     raise _Refuse(f'the sky pass refused: {plan}')
                 shader, uni, bind = sky
@@ -1108,16 +1338,41 @@ class Kit:
 
 def _why_not_resident(sh, st):
     atl = sh.get('atlases') or {}
-    if sh.get('sky_why'):
-        return f"the sky draws on the CPU ({sh['sky_why']})"
+    sky = sh.get('sky_why')
+    if sky:
+        # R259: a CPU sky a bake stands in for puts the frame back up
+        # (render._sky_frame_up); say why this one did not
+        try:
+            why = sky_bake_refusal(sh['job'].scene)
+        except Exception:                                       # noqa: BLE001
+            why = None
+        if why:
+            return f'the sky draws on the CPU ({sky}): {why}'
+        if sh.get('sky_up_ok', True):
+            return f'the sky draws on the CPU ({sky})'
+        # else: another CPU edit kept the frame down -- named below
     if str(getattr(st, 'transparency', 'NONE')) == 'STIPPLE':
         return 'Screen Door transparency decodes on the CPU'
-    if atl.get('__reflect') is not None:
-        return 'ray-traced reflections'
+    # (review) the CPU's other edits before the traced bounces: since
+    # 1.96 the bounces are left out of moving frames, so a frame that
+    # stays down with them stays down for one of these -- a traced
+    # material's fog lands after the readback (fog_cpu), and naming the
+    # bounces sent the user after the one feature that no longer blocks
     if (atl.get('__env') or {}).get('primary'):
         return 'the environment composite runs on the CPU'
     if any((b or {}).get('fog_cpu') for _m, _n, _s, b in sh['passes']):
         return 'fog composited on the CPU'
+    rp = atl.get('__reflect')
+    if rp is not None:
+        # what the frame has, by name (a glass-only frame has no
+        # reflections), and why its copy back up was not made
+        kinds = [k for k, on in (('reflections', rp.get('reflective')),
+                                 ('refractions', rp.get('refractive')))
+                 if on] or ['reflections']
+        text = 'ray-traced ' + ' and '.join(kinds)
+        up = str(sh.get('reup_why') or '')
+        return f'{text} (the frame did not go back up: {up})' if up \
+            else text
     return 'the frame left the GPU after shading'
 
 
@@ -1269,6 +1524,13 @@ def _build(rec, frame_last, chain_last):
     why = _frame_refusal(sh, ra, st, frame_last, chain_last)
     if why:
         return None, why
+    motion_sky = str(sh.get('motion_sky') or '')
+    if motion_sky:
+        # R259: the CPU drew this frame's sky; moving frames draw it from
+        # a bake, when the sky is one a bake can stand in for
+        why = sky_bake_refusal(job.scene)
+        if why:
+            return None, f'the sky draws on the CPU ({motion_sky}): {why}'
     W, H = int(sh['width']), int(sh['height'])
     kit = Kit()
     kit.width, kit.height = W, H
@@ -1312,6 +1574,7 @@ def _build(rec, frame_last, chain_last):
             continue
         _d, shader, uni, binds, slot, blend, clear, region = ev
         name = rec.name_of(shader)
+        sky_up = False
         if region is not None:
             return None, f'{name} draws under a scissor'
         if slot in foreign:
@@ -1340,6 +1603,12 @@ def _build(rec, frame_last, chain_last):
                         return None, f'{name} reads a picture uploaded ' \
                                      'from the CPU'
                     sb[sname] = ('slot', last_read)
+                    if payload == 'sky':
+                        if not motion_sky:
+                            return None, ('the frame went back to the GPU '
+                                          'after a CPU sky the record '
+                                          'does not name')
+                        sky_up = True
                 elif kind is not None:
                     return None, _NOTE_REFUSALS.get(
                         kind, f"{name}'s {sname} ({kind}) is computed on "
@@ -1367,6 +1636,14 @@ def _build(rec, frame_last, chain_last):
                                blend, clear))
             sig.append((name, blend, clear,
                         tuple(sorted((k, v[0]) for k, v in sb.items()))))
+            if sky_up:
+                # R259: the copy brought the burst's picture -- the sky's
+                # pixels empty -- and the baked sky fills them (the sky
+                # pass discards every covered pixel)
+                steps.append(_Step('sky', 'HAL_SKY (baked)', None, {}, {},
+                                   slot, 'NONE', False, baked=True))
+                sig.append(('HAL_SKY (baked)', 'NONE', False,
+                            ('sky', 'baked')))
         drawn.add(slot)
         last_use[slot] = len(steps) - 1
     if not steps:
@@ -1378,9 +1655,15 @@ def _build(rec, frame_last, chain_last):
     # record and put the frame back up after them), then the chain's own
     kit.skipped = tuple(str(s) for s in (sh.get('motion_skips') or ())) \
         + tuple(str(s) for s, _w in (chain_last.get('readbacks') or ()))
+    baked = any(stp.baked for stp in steps)
+    if motion_sky and not baked:
+        return None, (f'the sky draws on the CPU ({motion_sky}) and the '
+                      'record never put the frame back on the GPU')
+    kit.approx = ('the sky from a baked map',) if baked else ()
     kit.sig = (tuple(sig), kit.raster['cull'],
                kit.raster['painters'] is not None, kit.raster['lin'],
-               kit.skipped, kit.raster['drops'], kit.raster['enc'])
+               kit.skipped, kit.raster['drops'], kit.raster['enc'],
+               kit.approx)
     refused = _session()['refused'].get(kit.sig)
     if refused:
         return None, refused
@@ -1390,6 +1673,10 @@ def _build(rec, frame_last, chain_last):
     heavy = _session()['heavy'].get(kit.sig)
     if heavy is not None and kit.ntris >= heavy[0]:
         return None, heavy[1]
+    if baked:
+        kit.sky_bake, why = bake_sky(job.scene, st, job.eye, job.textures)
+        if kit.sky_bake is None:
+            return None, f'the sky draws on the CPU ({motion_sky}): {why}'
 
     # ---- recorded slots onto as few targets as their lives allow
     first_use = {}
@@ -1425,7 +1712,7 @@ def _build(rec, frame_last, chain_last):
     if reads:
         n0, slot0, pix0 = reads[0]
         final_pix = reads[-1][2] if (
-            not kit.skipped and len(reads) > 1
+            not kit.skipped and not kit.approx and len(reads) > 1
             and reads[-1][0] == len(steps)
             and reads[-1][1] == kit.final) else None
         if n0 >= 1 and steps[n0 - 1].slot == slot0:
@@ -1839,6 +2126,10 @@ def arm(rec, frame_last, chain_last, out, prior=None):
     if kit.skipped:
         _say('real-time navigation: motion frames leave out '
              + ', '.join(kit.skipped) + ' (the frame at rest has them)')
+    if kit.approx:
+        _say('real-time navigation: motion frames draw '
+             + ', '.join(kit.approx) + ' (the frame at rest evaluates it '
+             'per pixel)')
     LAST.update(status='armed', why='', passes=len(kit.steps),
-                skipped=kit.skipped)
+                skipped=kit.skipped, approx=kit.approx)
     return kit, None

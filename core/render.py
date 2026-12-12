@@ -5812,10 +5812,21 @@ def render(scene, settings=None, progress=None, band=None):
     # the GPU layer passes (gpu/shade.shade_fragments_frame) read the
     # box off the job: each depth rank's scissor becomes bbox AND rect
     job.region = _region_box_px
-    # R258: the see-through layers composite on the CPU after the shading
-    # (the frame leaves the GPU then): gpu/shade need not put it back up
+    # R258: what takes the frame off the GPU right after the shading,
+    # known before it: the see-through layers composited on the CPU, and
+    # (review) a debug pass, the edge smooth, the adaptive second pass.
+    # gpu/shade does not put such a frame back up (the traced bounces'
+    # copy, the CPU sky's): the upload would be released at once
     job.layers_on_cpu = bool(transparent is not None and transparent.size
                              and frags is not None)
+    job.frame_leaves_gpu = bool(
+        job.layers_on_cpu or str(st.debug_pass) != 'BEAUTY'
+        or str(st.aa_mode) == 'EDGE'
+        or (str(st.aa_mode) == 'ADAPTIVE' and int(st.aa_samples) > 1
+            and band is None
+            and getattr(st, '_refine_mask', None) is None
+            and getattr(st, '_accum_jitter', None) is None
+            and not getattr(st, '_viewport', False)))
 
     flat_depth = None
     if st.depth_sort == 'PAINTERS':
@@ -6393,6 +6404,12 @@ def render(scene, settings=None, progress=None, band=None):
                     if _why_sky:
                         from ..gpu import sky as _GSKY
                         _GSKY._warn(_why_sky)
+                    if _why_sky and not _stip and _keep2 is None and \
+                            getattr(gbuf, 'gpu_sky_up_ok', False):
+                        # R259: the sky was the one CPU edit (the traced
+                        # bounces aside): the frame goes back up after it
+                        _sky_frame_up(img, scene, st, rw, rh, _why_sky,
+                                      _FR)
                 shaded_on_gpu = True
                 LAST_GPU_VERDICT['engaged'] = True
                 try:
@@ -10544,6 +10561,41 @@ def _background_image(scene, st, w, h, vp, eye, uncovered=None,
         img[yy, xx, :3] = _FOG.ground_fog_sky(img[yy, xx, :3], dirs, st,
                                               eye)
     return img
+
+
+def _sky_frame_up(img, scene, st, w, h, why, FR):
+    """R259: a recorded frame whose sky the CPU drew, back on the GPU.
+
+    The real-time viewport replays the GPU's half of a frame under a
+    moving camera, and a sky evaluated on the CPU (the Bryce Sky Lab, the
+    painted sky, the starfield, the physical sky) kept the whole frame on
+    drafts: the picture the post chain started from was the CPU's. With a
+    record open -- a viewport refine, never an F12 -- the composited frame
+    goes back up whole (gpu/shade.frame_up: one upload, one exact copy,
+    noted 'frame_up' / 'sky') and becomes the resident frame, so the ink,
+    the resolve and the post chain run on the GPU as they do under a sky
+    the GPU draws, and the record says what the moving frames draw instead
+    (gpu/realtime: the sky from a map baked once per world). The picture
+    is unchanged: the target holds `img` byte for byte. Nothing happens
+    when the copy cannot be made; the frame navigates on drafts, named."""
+    from ..gpu import device as _DEV
+    if not _DEV.recording() or _DEV.held():
+        return
+    from ..gpu import realtime as _RTM
+    if _RTM.sky_bake_refusal(scene):
+        # no bake can stand in for this sky: the frame navigates on
+        # drafts (the panel says why) and the copy is not worth making
+        return
+    from ..gpu import shade as _GSH
+    rgba = img if (img.dtype == np.float32 and img.flags.c_contiguous) \
+        else np.ascontiguousarray(img, np.float32)
+    tgt, _why = _GSH.frame_up(rgba, int(w), int(h), 'sky')
+    if tgt is None:
+        return
+    if FR.install(st, FR.Resident(tgt, int(w), int(h), 'shade'),
+                  'shade') is None:
+        return
+    _DEV.mark_update('shade', resident=True, motion_sky=str(why))
 
 
 def _bump_materials_of(job, tri):
