@@ -95,6 +95,8 @@ def run_tests():
     from . import test_r255_principled
     # R256: a blend of master shaders with an empty side, on the driver
     from . import test_r256_empty_side
+    # R256 (1.94.0): a Principled BSDF's maps on the driver
+    from . import test_r256_principled
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -364,6 +366,11 @@ def run_tests():
     print('R256 EMPTY SIDE (A BLEND OF MASTER SHADERS WITH AN EMPTY SIDE)')
     print('=' * 66)
     rc |= test_r256_empty_side.main()
+    print()
+    print('=' * 66)
+    print('R256 PRINCIPLED (A PRINCIPLED BSDF\'S MAPS ON THE DRIVER)')
+    print('=' * 66)
+    rc |= test_r256_principled.main()
     return rc
 
 

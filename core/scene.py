@@ -765,6 +765,28 @@ def clip_socket(mat):
     return 'node', nd, sock
 
 
+def principled_shaded_alpha(alpha):
+    """R256: the opacity the SHADING law tests for a Principled BSDF
+    whose Alpha socket read `alpha` -- float32, statement for statement.
+
+    nodeeval.n_principled weighs a TRANSPARENT lobe `1 - clip(alpha)`
+    and render.closure_to_surface makes the surface's opacity the
+    complement of that weight: `1 - (1 - a)`, which is NOT `a` in
+    float32 below one half (a third of all values land one step under
+    it, 0.2 and 0.4 among them). The stages that decide a CLIP
+    material's visibility BEFORE shading read the socket itself, so an
+    alpha equal to the Clip Threshold was promoted into the z-buffer
+    (a >= t) and then zeroed by the law (1 - (1 - a) < t): a surface
+    that hides what is behind it and is drawn with alpha 0. They ask
+    here instead, and the law's verdict is theirs by construction
+    (render._promote_clip, material_is_absent). A master shader's
+    Opacity reaches the law as it stands and needs no such step."""
+    one = np.float32(1.0)
+    a = np.clip(np.asarray(alpha, np.float32), 0.0, 1.0)
+    weight = np.clip(one - a, 0.0, None)
+    return np.clip(one - weight, 0.0, 1.0).astype(np.float32)
+
+
 #: Math operations whose output is exactly 0.0 or 1.0 by construction
 _BINARY_MATH = frozenset({'GREATER_THAN', 'LESS_THAN', 'COMPARE'})
 
@@ -864,6 +886,14 @@ def material_is_absent(mat):
             return False
         d = sk.get('default')
         try:
+            if d is not None and \
+                    nd.get('bl_idname') == 'ShaderNodeBsdfPrincipled':
+                # R256: the alpha the shading law will test, against the
+                # threshold as the law holds it (float32) -- the clip
+                # stage's own compare, so "there or absent" is one
+                # answer on every road
+                return bool(principled_shaded_alpha(float(d))
+                            < np.float32(thr))
             return d is not None and float(d) < thr
         except (TypeError, ValueError):
             return False
