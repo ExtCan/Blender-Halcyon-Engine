@@ -376,9 +376,10 @@ in Add mode). The CPU does something else: `closure_to_surface` sums each
 lobe KIND's colour by its weight and divides by that kind's own weight total
 (a master's colour joins the diffuse by its share). For one shader node the
 two are the same thing. For master shaders alone they are the same by
-construction. With one of Blender's own BSDF nodes among the leaves they
-agree only when the blend weighs its sides to a total of one and every such
-leaf is the slot's lobe at its full weight.
+construction. (With every side linked. An empty side is R256's:
+`docs-dev/r256/empty-side.md`.) With one of Blender's own BSDF nodes among
+the leaves they agree only when the blend weighs its sides to a total of one
+and every such leaf is the slot's lobe at its full weight.
 
 Engaged on Device: GPU and compared with the CPU device's frame, on HEAD
 (96 x 72, the demo Ball, 339 object pixels where a count is not given):
@@ -443,7 +444,8 @@ Principled leaf joins them where it is the diffuse lobe at full weight: Mix
 An empty side of Blender's own Mix or Add Shader never drew: the emitter
 tripped over the bare socket and the frame fell back with a Python error for
 a reason (`float() argument must be ... not 'NoneType'`). Over a Blender BSDF
-it has a name now; over master shaders alone it falls back as it did.
+it has a name now; over master shaders alone it falls back as it did. (Since
+R256 it shades on the driver there.)
 
 **Found and not changed.** A Max Composite with an EMPTY BASE draws another
 picture on Device: GPU with master shaders alone: two Mix layers of Halcyon
@@ -453,6 +455,11 @@ lone under-weight master to full strength, the chain scales it. That is the
 Composite emitter's own arithmetic for a missing Base, outside this round's
 rule (which acts only where a Blender BSDF is among the leaves), and it wants
 its own fix and its own tests.
+
+**It has them: R256**, `docs-dev/r256/empty-side.md` and
+`tests/test_r256_empty_side.py`. Where a blend of master shaders has an empty
+side the emitters write the CPU's own arithmetic over the lobes, and a weight
+that can reach zero from pixel to pixel is refused by name.
 
 ## Neutrality
 
@@ -551,7 +558,8 @@ this tree: the count and the result are in the CHANGELOG entry.
   the Specular BSDF already ride on drivers, which is the reason to expect
   no surprise and not a proof of none.
 - **A Max Composite with an empty Base** draws another picture on Device: GPU
-  with master shaders alone (5b, "Found and not changed").
+  with master shaders alone (5b, "Found and not changed"). Fixed in R256
+  (`docs-dev/r256/empty-side.md`).
 - **The CPU road does not reach real time at full size.** A 1920 x 1080
   refine is 2.6 to 4.4 s after this round, and what remains is per pixel in
   NumPy. On the CPU device the gain of this round is the fixed cost: a busy

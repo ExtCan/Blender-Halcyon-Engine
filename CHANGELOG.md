@@ -6,6 +6,132 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ## [1.93.0] — 2026-12-06
 
+### A blend of master shaders with an empty side draws the CPU's picture (R256)
+
+- **What was asked.** "In the Halcyon render engine add-on (this repository),
+  a **Max Composite** material (`HALCYON_MaxCompositeNode`) whose **Base**
+  socket is unlinked draws a different picture on **Device: GPU** than on
+  **Device: CPU** when its layers are master shaders (Halcyon Shader nodes).
+  The project's rule is that the GPU device draws the CPU device's picture or
+  refuses the material by name and shades it on the CPU; "a different picture
+  is the worst outcome there is". Make this case obey the rule." The round
+  below found it, measured two cases and left it under "Not right yet". It is
+  off that list.
+- **What was wrong.** For master shaders the CPU weighs each shader node's
+  colour by its SHARE of the weight the blend nodes above it leave it, and
+  scales by the total only where the total passes one
+  (`render.closure_to_surface`). The frame pass carries one colour chain for
+  a material and the blend emitters wrote the weighted SUM into it, which is
+  the same colour as long as every side of every blend is linked. An empty
+  side takes its share of the weight with it on the CPU; the emitters let it
+  drop out and handed the other sides on whole. Measured on the simulator
+  against the CPU device, over the demo scene's Ball at 96 x 72, a Max
+  Composite with an empty Base over Halcyon Shaders: two Mix layers at Amount
+  0.5, 0.36 apart on every pixel of it (the CPU: a third of the first and two
+  thirds of the second; the driver: half of each), and 0.70 at Amount 0.25;
+  one Add layer at 0.5, 1.14 to 1.20 by its colour (the CPU normalises one
+  lobe to full strength, the chain scaled it), and 1.70 at 0.25. At Amount 1
+  and above they agreed, as did one layer alone and any linked Base. It is
+  older than 1.93: 1.92.0 draws the same.
+- **The Max Composite draws the CPU's picture, on the driver.** Where a blend
+  of master shaders has an empty side, its emitter now writes what the CPU
+  computes, lobe by lobe: the weights the evaluators multiply down the tree,
+  their total, each colour by its share, the total's scale past one
+  (`gpu/emit._lobes_by_share`). Every Mix and Add combination of one or two
+  layers over an empty Base at Amounts 0.25, 0.5, 1 and 1.5 shades on the
+  driver within 0.000004 of the CPU device's frame.
+- **The same weight was lost under the six other blend nodes, and they take
+  the same fix.** A Max Shellac with an empty Base above Color Blend 1 (1.14
+  apart, on 1.92.0 too); a blend one of whose sides is a blend with an empty
+  side (0.19 to 1.14: a Max Blend, a Mix or Add Shader, a Max Shellac or a
+  Max Composite over a Max Blend, Double Sided, Top/Bottom or Composite with
+  one side linked); the Composite above lit at the vertices or the faces
+  (0.43, 0.40). And Blender's own Mix Shader and Add Shader with a bare
+  socket over master shaders never drew at all: their emitters tripped over
+  the socket and the frame fell back to the CPU with a Python error for a
+  reason. All of these shade on the driver now, the CPU's frame.
+- **A weight that can reach zero is refused by name.** By share the colour is
+  right at any weight. What one colour chain cannot carry is the rest of the
+  surface at weight zero: there the CPU's surface has no level, no highlight
+  and no opacity left, and the frame pass bakes those once for a material,
+  from sixteen probed fragments that can all miss the place. A Max Blend of
+  one Halcyon Shader and nothing, its Mix Amount a mask over 18 of the
+  Ball's 339 pixels, engaged and was 1.69 apart on those 18; so was a Max
+  Double Sided with one side linked once a few of the object's faces looked
+  away. `gpu/material.lobe_route_block` now reads the weight total from the
+  tree's structure (`_weight_reach`) and refuses, by name, a tree of master
+  shaders whose total can change from pixel to pixel and reach zero: one
+  shader node under a blend with an empty side and a LINKED factor, a Max
+  Double Sided with one side at Translucency 0 or 1, a Max Top/Bottom with
+  one side. The frame is the CPU's, bit for bit, and the console says "...
+  with an empty side leaves its shader nodes a weight that changes from
+  pixel to pixel and can reach zero".
+- **A blend no shader node reaches is refused by name.** A Max compound with
+  nothing linked to it drew black on the driver, 1.9 from the CPU's frame
+  (the CPU shades the material's own fallback surface; 1.92.0 draws the
+  same). It shades on the CPU now, and the console says "... with no shader
+  node on a side that carries weight". So does a Mix or Add Shader no shader
+  node reaches, which fell back with the Python error.
+- **What did not move.** Device: CPU draws what it drew; nothing under
+  `core/` is touched. A blend with every side linked, and every blend over
+  Blender's own BSDF nodes, emits the GLSL it emitted, byte for byte (41
+  graphs compared with the tree before this round).
+- **How it was checked.** `tests/test_r256_empty_side.py` (10 tests, 220
+  checks, registered in `tests/run_all.py`): the Composite's table, the other
+  blends, both refusals with the frame held to the CPU's bit for bit, the
+  rule on forty trees, and forty random blends. On the tree before this
+  round 82 of its checks fail. Beyond the module, 400 random blends of
+  Halcyon Shaders (all seven blend nodes, up to three deep, sockets left
+  empty, factors driven by images and masks, three shading rates): 299 shade
+  on the driver within 0.000004 of the CPU's frame, 101 are refused by name
+  with the CPU's frame bit for bit, none is anything else. Of the first 200
+  on the tree before this round, 28 engaged with another picture (0.21 to
+  2.28 apart) and 38 fell back with the Python error. The full suite fails
+  what it failed before and nothing else: the 32 checks that need
+  `halcyon-1.89.0.zip` beside the package. Like the round below, this one
+  had neither Blender nor a graphics card: the driver's side is the strict
+  GLSL front-end and its simulator. The write-up is
+  `docs-dev/r256/empty-side.md`.
+
+#### What changes when you update
+
+- **Pictures on Device: CPU: none.**
+- **Device: GPU, a blend of master shaders with an empty side: the picture
+  changes to the CPU device's**, the one it was meant to draw. A Max
+  Composite built without a Base is the common case: its layers under
+  Amount 1 are weighed differently, and an Add layer under 1 is at full
+  strength.
+- **A Mix Shader or an Add Shader with a bare socket over master shaders**
+  shades on the driver where the frame fell back to the CPU. Same picture.
+- **One shader node under a blend with an empty side and a linked factor, or
+  a Max Double Sided with one side at Translucency 0 or 1, shades on the
+  CPU** where it shaded on the driver. Those frames were right wherever the
+  weight never reached zero in the picture (an image that never reads 0, an
+  object none of whose faces look away), and take the CPU's shading time for
+  the frame now. Link the empty side, or unlink the factor, and the material
+  is back on the driver.
+- **The console** names both refusals.
+
+#### Not right yet
+
+- **One Blender BSDF node under a blend with an empty side whose factor is
+  linked can still draw another picture on Device: GPU.** Found this round
+  and not changed: a Max Blend of a Diffuse BSDF and nothing, by the mask on
+  18 pixels, engaged and was 1.18 apart on those 18, before this round as
+  after it. The rule of the round below lets one such node through as "the
+  single shader node, whatever weight it arrives at", which holds for a
+  weight that is a number. This round's rule is for master shaders.
+- **A Max Double Sided lit at the vertices can differ on a few silhouette
+  pixels** when its two sides differ in Diffuse Level, Specular Level or
+  Glossiness: 8 pixels of 6,912, up to 0.09 apart, with both sides linked,
+  before this round as after it. The two devices pick a vertex's face normal
+  from different sets of triangles (`render.shade_vertex_rate`). Not caused
+  here and not fixed here; a tree with a bare Mix or Add Shader socket above
+  such a node used to fall back with the Python error and reaches it now.
+- **A Mix Shader pinned at Fac 0 or 1 with its other socket bare, over one
+  Blender BSDF node,** still falls back with the Python error: the CPU's
+  picture, without a name.
+
 ### The rendered viewport navigates in real time (R255)
 
 - **What was asked.** "Run a few agents/robots (I can't remember what they're
@@ -150,8 +276,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   now shades on the CPU, with the blend and the node named
   (`gpu/material.lobe_route_block`, from the tree's structure: a factor that
   reads 0 at the sixteen probed fragments is still a blend elsewhere).
-- **What still shades on the card.** Any blend of master shaders alone, as
-  before. A Mix Shader, a Max Blend, Double Sided, Top/Bottom or a Composite
+- **What still shades on the card.** Any blend of master shaders alone with
+  every side linked, as before (an empty side: R256, above). A Mix Shader, a
+  Max Blend, Double Sided, Top/Bottom or a Composite
   Mix layer whose Blender BSDF leaves are all one kind of lobe at full
   weight: Diffuse, Specular and Principled at Metallic 0 with one another and
   with master shaders, or Glossy with Metallic. A Mix Shader whose Fac is
@@ -262,12 +389,6 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   material takes the whole frame with it: no real-time navigation for that
   scene until it is converted. The Principled emitter itself has run on the
   simulator only, like the rest of this round.
-- **A Max Composite with an empty Base draws another picture on Device: GPU,
-  master shaders included.** Found this round and not changed: two Mix layers
-  of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from the CPU's
-  frame, and one Add layer at Amount 0.5 is 1.2 from it (the CPU normalises
-  what the chain scales). With a Blender BSDF under it the blend is refused
-  by name; with master shaders alone it still engages.
 - **The CPU device does not reach real time at full size.** A 1920 x 1080
   refine takes 2.6 to 4.4 s after this round and what remains is per pixel in
   NumPy; the busy scene's drafts run at about 5 a second where they ran at
