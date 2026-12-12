@@ -109,6 +109,10 @@ def run_tests():
     from . import test_r257_loc0
     # R257: Blender's GL texture-unit cache, refreshed at the bind door
     from . import test_r257_bindcache
+    # R258 (1.96.0): the CPU's ray queries split their rays across threads
+    from . import test_r258_bvh_threads
+    # R258: moving frames leave out the traced reflections and refractions
+    from . import test_r258_realtime_bounces
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -413,6 +417,16 @@ def run_tests():
     print('R257 BIND CACHE (BLENDER\'S GL TEXTURE-UNIT CACHE, REFRESHED)')
     print('=' * 66)
     rc |= test_r257_bindcache.main()
+    print()
+    print('=' * 66)
+    print('R258 RAY THREADS (THE CPU\'S RAY QUERIES SPLIT ACROSS THREADS)')
+    print('=' * 66)
+    rc |= test_r258_bvh_threads.main()
+    print()
+    print('=' * 66)
+    print('R258 REAL-TIME BOUNCES (MOVING FRAMES LEAVE OUT TRACED BOUNCES)')
+    print('=' * 66)
+    rc |= test_r258_realtime_bounces.main()
     return rc
 
 

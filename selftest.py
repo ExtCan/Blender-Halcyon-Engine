@@ -310,6 +310,10 @@ def gpu_stages(out):
         # R257: the uniforms chain.interlace hands BLEND at any frame
         'INTERLACE': (dict(resolution=(float(w), float(h)), mode=2, field=0),
                       lambda: PO.interlace(img.copy(), st_il, 7)),
+        # R258: the frame's way back up after the traced bounces -- an
+        # exact copy (its EXACT grade is measured here, on the driver)
+        'FRAME_UP': (dict(resolution=(float(w), float(h))),
+                     lambda: rgba[:, :, :3].copy()),
     }
 
     # R251 (post-palette, wave 2): the two stages' own source frames

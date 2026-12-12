@@ -41,9 +41,14 @@ follows the moment the view rests is the engine's picture as it always
 was. Which is why this road never touches an F12 and why a frame it
 cannot reproduce is refused BY NAME (the console says which feature, the
 Performance panel shows it) and drawn by the standard road instead:
-see-through surfaces, traced reflections, an outline, a CPU-only post
-stage that shapes the look. What may be left out of a motion frame is a
-short named list of additive glare stages (SKIPPABLE).
+see-through surfaces, an outline, a CPU-only post stage that shapes the
+look. What may be left out of a motion frame is a short named list: the
+additive glare stages (SKIPPABLE) and, since 1.96.0, the traced
+reflections and refractions -- the ray sweep runs on the CPU between two
+GPU halves of the frame, its draws are held out of the record
+(device.record_hold), and the frame goes back up after it through one
+noted upload (gpu/shade._frame_back_up) that a motion frame replaces
+with the burst's own target. The panel names them like the glare.
 
 Nothing here has run on a real driver in the build that wrote it, so the
 road proves itself on the machine it runs on: the first kit of every
@@ -1369,8 +1374,10 @@ def _build(rec, frame_last, chain_last):
     kit.steps = steps
     kit.final = steps[-1].slot
     last_use[kit.final] = len(steps)             # the present pass reads it
-    kit.skipped = tuple(str(s) for s, _w in
-                        (chain_last.get('readbacks') or ()))
+    # R258: the traced bounces first (the shading left them out of the
+    # record and put the frame back up after them), then the chain's own
+    kit.skipped = tuple(str(s) for s in (sh.get('motion_skips') or ())) \
+        + tuple(str(s) for s, _w in (chain_last.get('readbacks') or ()))
     kit.sig = (tuple(sig), kit.raster['cull'],
                kit.raster['painters'] is not None, kit.raster['lin'],
                kit.skipped, kit.raster['drops'], kit.raster['enc'])

@@ -4,6 +4,152 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.96.0] — 2026-12-12
+
+### Three scenes from the field: what they showed, and what was fixed (R258)
+
+- **What was asked.** "I haven't noticed any major speed improvements. GPU
+  doesn't show of any either. Run tests with these." Three scenes came with it:
+  a pool (46,058 triangles), a dipper (186,314) and a bacteriophage
+  (340,600), all on Device: GPU, all with ray-traced Sun shadows and Ray
+  Tracing on.
+- **Why the real-time road never showed.** Real-Time Navigation draws a
+  moving frame on the GPU only when the frame at rest is one the hardware can
+  redraw, and none of the three was, so all three navigated on drafts, as
+  1.92 did. The panel's line said why, one reason at a time (Blender 5.3.1,
+  Mesa's llvmpipe, each scene's rendered viewport orbited by a script):
+  - the pool: `ray-traced reflections`, then, with that out of the way, a
+    bump height evaluated on the CPU (its Noise-textured Bump: the GLSL
+    cannot reproduce the CPU's sin-fract noise hash, so the renderer
+    evaluates the height on the CPU for each frame);
+  - the dipper: the Bryce Sky Lab, which is evaluated on the CPU, then
+    `ray-traced reflections`;
+  - the bacteriophage: a see-through material (`Material.001`, Opacity 0.5,
+    whose layers are sorted on the CPU), a transparent film, the Bryce sky
+    and the reflections.
+- **Why F12 on the CPU was no faster.** 90 % of a CPU frame of these scenes
+  is the BVH answering ray queries (the pool at half size: 17.5 of its 19.5 s
+  of shading; the bacteriophage at half size: 41 of 48 s), and that ran on
+  one core.
+
+#### What changed
+
+- **Moving frames leave out the traced reflections and refractions.** A
+  frame with ray-traced reflections or refractions arms the real-time road
+  now. At rest nothing changes: the sweeps trace the bounces and composite
+  them on the CPU, exactly as before. The finished frame then goes back to
+  the GPU whole (one upload and the new `FRAME_UP` stage, an exact texel
+  copy), so the frame the post chain starts from is on the GPU again, and
+  its record says what a moving frame draws without: the panel's line reads
+  `moving frames leave out traced reflections` (or refractions, or both).
+  The sweeps' own device work is not recorded (`device.record_hold`), since
+  a moving frame does not replay it. On the driver, the dipper with a
+  Gradient world and Ray Tracing on arms with the reflections left out, where
+  it was refused before (its moving frame takes 269 ms at 573 x 288 on
+  llvmpipe, a software rasteriser, and so the road stands down there as slow;
+  a graphics card is the target). A frame whose copy back cannot be made is
+  refused by name, as before.
+- **The CPU's ray queries split across threads.** `BVH.occluded` and
+  `BVH.intersect` cut a query of at least 32,768 rays into one interleaved
+  part per thread (one per core but one, at most 16). Each ray's answer is a
+  function of its own candidates only (any hit at all, or the order-free
+  (t, triangle id) minimum), so the answers are the same bit for bit (see
+  the review, below: that took a fix to the closest-hit prune). A Worker
+  Process pins its queries to one thread: the pool already gives every core
+  a process.
+- **The shading cuts its chunks for the split.** The first build split
+  nothing in a real F12 of the pool: it asks for 20 threads, the shading cut
+  its fragments into n / 80 chunks (about 25,000 fragments), and below about
+  16,000 rays a part the interpreter lock makes a split slower than one
+  thread (measured on the pool's tree, three threads: 4k-ray chunks 0.24x,
+  16k 0.94x, 32k 1.3-1.7x, 98k 2.1-2.5x). Fragments that carry their own
+  pixel now shade in chunks of up to 98,304 (`RAY_CHUNK`: a quarter of the
+  fragments, never under 32,768), the same on every machine; every sampled
+  term of such a fragment hashes its pixel rather than drawing the chunk's
+  random stream, so the chunk bounds move no pixel of a material that reads
+  only its own fragment. Fragments without a pixel (vertex and face corners)
+  keep the old chunks.
+
+#### Measured (Blender 5.3.1, background F12, Device: CPU, four cores)
+
+| scene | one thread | 1.96.0 | the picture |
+|---|---|---|---|
+| pool, 1024 x 768, Samples 4 | 56.9 s | 43.3 s | identical bytes |
+| dipper, 1024 x 768, Samples 4 | 84.3 s | 45.4 s | identical bytes |
+| bacteriophage at 50 % | 46.1 s | 43.5 s | identical bytes |
+
+("One thread" is 1.96.0 with its queries pinned to one thread, as 1.95.0 ran
+them; "identical bytes" compares those two pictures.)
+
+The bacteriophage gains least: its time is the see-through layer's bounces,
+whose queries are small. On a machine with more cores the split has more
+threads to use (up to 16).
+
+#### What did not change, and what to do about it
+
+- **On Device: GPU, F12 was not measured on a graphics card.** This machine
+  has none; on llvmpipe the GPU's share of these frames is minutes and says
+  nothing about a card. What a GPU frame of these scenes pays on the CPU
+  side, at a quarter of the size: the shader compile on a new session (12
+  shaders for the pool, cached after), the BVH build on a new session (0.7
+  s, 1.9 s and 4.4 s, cached on disk after), the export, and for the
+  bacteriophage one see-through layer routed to the CPU.
+- **The pool and the bacteriophage still navigate on drafts**, and the
+  dipper does too with its Bryce sky. The panel's line names the reason.
+  Without the CPU-only features (a Bump from a Noise texture, a Bryce or
+  other CPU sky, see-through materials, a transparent film), the same scenes
+  arm.
+- **Use Worker Processes** for CPU F12 on a many-core machine: processes
+  have no shared interpreter lock, so they scale where threads cannot.
+- The tests are `tests/test_r258_bvh_threads.py` (9 tests) and
+  `tests/test_r258_realtime_bounces.py` (9), registered in
+  `tests/run_all.py`.
+
+#### The review
+
+Three adversarial reviewers read the round before it shipped. What they
+found, and what was done:
+
+- **The closest-hit answer moved with the schedule.** `intersect` pruned a
+  box whose entry lay past the best hit found so far, and a box holding a
+  tie or a near-tie (a decal on a floor) can compute its entry a hair past
+  that best and be pruned, or not, depending on when the best got there. A
+  wave's cap (`WAVE_CHUNK`, two million pairs) cuts where the other rays of
+  the wave put it, so the answer depended on which rays shared the wave:
+  244 of 262,144 rays over a floor and its coplanar decal answered the other
+  triangle split three ways than whole, and with the cap forced small, 234
+  to 276 of 35,769 rays moved even on one thread (an old defect: one thread
+  had always given the same wrong-or-right answer for the same query, but
+  the query's size moved it). The prune now keeps a box within `PRUNE_REL`
+  (2^-12 of the distance) of the best, more than the rounding of a slab
+  entry or a t, so no box holding the (t, id) minimum is ever pruned and
+  the answer is that minimum whatever the schedule. Measured: 0 rays apart
+  at every cap, whole or split two and three ways; the split stays 2.5x
+  faster.
+- **The split held more memory than the cap allows.** Each part capped its
+  own waves, and the parts run at once: three parts held 650 MB where the
+  whole query held 495 MB. The parts now share the cap.
+- **The chunk rule read the core count.** Some shading reads its batch (a
+  Coded Shader's derivatives, the displacement bump, the edge opacity
+  gate), so where a chunk ends shows in those pixels, and a rule that read
+  the machine drew them differently on four cores and eight. The chunk is
+  now a constant (`RAY_CHUNK`), the same on every machine.
+- **The copy's upload was dropped while the copy was still queued.** On
+  Vulkan, Blender records draws and runs them later; an upload freed before
+  the queue runs is the crash the device layer's graveyard exists for. It
+  is parked there now, released after a readback proves the copy ran.
+- **Smaller ones.** The copy shader's first compile ran outside the error
+  handling (a timeout there cost the frame instead of the copy); a frame
+  that leaves the GPU right after the shading (see-through layers composited
+  on the CPU, a render region) paid the upload for nothing and now skips it;
+  Run Self Test drew the copy stage without its uniforms and now measures it
+  against the identity; a `(1, 3)` direction for every ray, which `occluded`
+  has always taken, raised at 32,768 rays and now answers; one row of the
+  real-time test asked for a supersample by a name that is not an
+  anti-aliasing mode and ran without one.
+
+---
+
 ## [1.95.0] — 2026-12-12
 
 ### The real-time road on a real driver (R257)

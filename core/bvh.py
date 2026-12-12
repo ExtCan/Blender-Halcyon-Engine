@@ -24,6 +24,8 @@ unaffected: it routes every near-tie back here by design -- route, never
 guess -- and outside its noise window a strict minimum is unique.)
 """
 
+import os
+
 import numpy as np
 
 LEAF_SIZE = 8
@@ -53,6 +55,82 @@ CACHE_MIN_TRIS = 20_000
 #: prune bounds for the on-disk cache directory
 CACHE_MAX_FILES = 8
 CACHE_MAX_BYTES = 768 * 1024 * 1024
+
+#: R258: a query with at least this many rays to answer splits them across
+#: threads. Every ray's answer is a function of its own candidates only --
+#: any hit at all, or the order-free (t, triangle id) minimum -- so which
+#: rays share a wave moves no bit (the suite pins it), and a wave is the
+#: big-array NumPy that releases the interpreter lock: the shape of work
+#: threads genuinely scale on this renderer, as the shadow-map bake's own
+#: pool relies on. The user's scenes, measured on four cores: a sun's
+#: shadow rays and the reflection rays 2.5 to 3 times faster.
+SPLIT_FROM = 32768
+
+#: R258 (review): the closest-hit prune keeps a box whose entry lies
+#: within this margin past the ray's best hit so far. The slab entry and
+#: Moller's t each carry a few ulps of rounding, so a box whose triangle
+#: TIES the best (a decal on a floor) or beats it by less than that
+#: rounding could compute its entry a hair past the best and be pruned
+#: -- and whether it was depended on WHEN the best got there: on where a
+#: wave's WAVE_CHUNK cut fell, so on which rays shared the wave. A
+#: 262,144-ray query over a floor under a coplanar decal answered 244
+#: rays with the other triangle split 3 ways than whole (the review's
+#: probe). With the margin no box that holds the (t, id) minimum is ever
+#: pruned, so the answer is that minimum whatever the schedule: the
+#: split, the cap and the chunking move no bit. The margin only admits a
+#: few more boxes to the test; the gate and the reduction decide.
+PRUNE_REL = np.float32(2.0 ** -12)
+PRUNE_ABS = np.float32(2.0 ** -20)
+
+#: threads a split query uses. None: one per core but one, at least two
+#: (the bake's rule); a worker process sets 1, because Worker Processes
+#: already gives every core a process of its own
+QUERY_THREADS = None
+
+
+def query_threads():
+    """How many threads a large query splits across (1: it does not)."""
+    n = QUERY_THREADS
+    if n is None:
+        try:
+            cores = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            cores = os.cpu_count() or 1
+        n = max(cores - 1, 2) if cores > 1 else 1
+    return max(1, min(int(n), 16))
+
+
+def _ray_parts(active):
+    """`active` (the ray ids to answer) cut into one part per thread, or
+    None when the query is too small to split or splitting is off.
+
+    The parts interleave (every k-th ray) rather than cut the frame into
+    bands: a band of open sky finishes at the root while a band of dense
+    geometry walks to the leaves, and interleaving gives every thread its
+    share of both."""
+    n = int(active.size)
+    if n < SPLIT_FROM:
+        return None
+    k = min(query_threads(), max(n // (SPLIT_FROM // 2), 1))
+    if k < 2:
+        return None
+    return [active[i::k] for i in range(k)]
+
+
+def _part_cap(parts):
+    """The (node, ray) pairs each part's wave may hold: the parts run at
+    once, so they share WAVE_CHUNK -- the split's peak memory stays the
+    serial query's (the review measured 495 MB serial against 650 MB
+    three ways with a cap each). The cap moves no answer: `occluded` is
+    any-hit against a fixed tmax, `intersect` prunes with PRUNE_REL."""
+    return max(WAVE_CHUNK // max(len(parts), 1), 1)
+
+
+def _map_parts(fn, parts):
+    """`fn` over `parts` on a pool of threads, the results in order."""
+    import concurrent.futures as _fut
+    with _fut.ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        return list(pool.map(fn, parts))
 
 
 class BVH:
@@ -402,7 +480,35 @@ class BVH:
         tmax = np.asarray(tmax, np.float32)
         if tmax.ndim == 0:
             tmax = np.full(n, float(tmax), np.float32)
+        # the direction's tables once, here: the parts share them
+        dt = self._dir_tables(d[0]) if uniform else None
+        # (a (1, 3) direction broadcasts on the whole road: the uniform
+        # lane reads d[0] alone. A part gathers d[idx], so it splits only
+        # a per-ray table)
+        parts = _ray_parts(active) if d.ndim == 2 and d.shape[0] == n \
+            else None
+        if parts is None:
+            self._occluded_waves(org, d, tmax, active, uniform, dt, cast,
+                                 hit)
+            return hit
+        cap = _part_cap(parts)
 
+        def part(idx):
+            h = np.zeros(idx.size, bool)
+            self._occluded_waves(org[idx], d[idx], tmax[idx],
+                                 np.arange(idx.size), uniform, dt, cast, h,
+                                 cap)
+            return h
+
+        for idx, h in zip(parts, _map_parts(part, parts)):
+            hit[idx] = h
+        return hit
+
+    def _occluded_waves(self, org, d, tmax, active, uniform, dt, cast, hit,
+                        cap=None):
+        """`occluded`'s waves over the rays `active`, into `hit`. `uniform`
+        and the direction's tables `dt` are the whole query's: a part
+        of a sun's shadow rays takes the same lane the whole would."""
         ox = np.ascontiguousarray(org[:, 0])
         oy = np.ascontiguousarray(org[:, 1])
         oz = np.ascontiguousarray(org[:, 2])
@@ -411,7 +517,6 @@ class BVH:
             iv3 = np.where(np.abs(d0) < 1e-12, 1e12,
                            1.0 / np.where(np.abs(d0) < 1e-12, 1.0, d0))
             ivx, ivy, ivz = iv3[0], iv3[1], iv3[2]
-            dt = self._dir_tables(d0)
         else:
             inv = np.where(np.abs(d) < 1e-12, 1e12,
                            1.0 / np.where(np.abs(d) < 1e-12, 1.0, d))
@@ -420,10 +525,11 @@ class BVH:
             ivz = np.ascontiguousarray(inv[:, 2])
             dt = None
 
+        cap = WAVE_CHUNK if cap is None else int(cap)
         pn = np.zeros(active.size, np.int32)          # frontier: node ids
         pr = active.astype(np.int64)                  # frontier: ray ids
         while pn.size:
-            m = min(pn.size, WAVE_CHUNK)
+            m = min(pn.size, cap)
             nsel, rsel = pn[:m], pr[:m]
             rest_n, rest_r = pn[m:], pr[m:]
             live = ~hit[rsel]
@@ -456,7 +562,6 @@ class BVH:
             inn, inr = nsel[~lf], rsel[~lf]
             pn = np.concatenate([rest_n, self.left[inn], self.right[inn]])
             pr = np.concatenate([rest_r, inr, inr])
-        return hit
 
     def _slab_cols(self, ox, oy, oz, ivx, ivy, ivz, tlimit, nodes):
         """The slab test, unrolled per axis over contiguous columns.
@@ -543,7 +648,10 @@ class BVH:
         return t, u, v, ok
 
     def intersect(self, org, dirs, tmax, mask=None):
-        """Closest-hit query. Returns (tri_id (N,) int32 or -1, t, u, v)."""
+        """Closest-hit query. Returns (tri_id (N,) int32 or -1, t, u, v).
+
+        R258: a large query splits its rays across threads, as `occluded`
+        does: the reduction below is order-free per ray."""
         n = len(org)
         best_t = np.asarray(tmax, np.float32)
         if best_t.ndim == 0:
@@ -558,15 +666,46 @@ class BVH:
         active = np.arange(n) if mask is None else np.nonzero(mask)[0]
         if active.size == 0:
             return best_id, best_t, best_u, best_v
-        d = dirs
+        parts = _ray_parts(active) if np.ndim(dirs) == 2 \
+            and len(dirs) == n else None
+        if parts is None:
+            self._intersect_waves(org, dirs, active, best_t, best_id,
+                                  best_u, best_v)
+            return best_id, best_t, best_u, best_v
+        cap = _part_cap(parts)
+
+        def part(idx):
+            got = (best_t[idx], np.full(idx.size, -1, np.int32),
+                   np.zeros(idx.size, np.float32),
+                   np.zeros(idx.size, np.float32))
+            self._intersect_waves(org[idx], dirs[idx], np.arange(idx.size),
+                                  *got, cap=cap)
+            return got
+
+        for idx, got in zip(parts, _map_parts(part, parts)):
+            best_t[idx], best_id[idx], best_u[idx], best_v[idx] = got
+        return best_id, best_t, best_u, best_v
+
+    def _intersect_waves(self, org, d, active, best_t, best_id, best_u,
+                         best_v, cap=None):
+        """`intersect`'s waves over the rays `active`, into the best-hit
+        arrays (`best_t` arrives holding each ray's tmax)."""
         inv = np.where(np.abs(d) < 1e-12, 1e12, 1.0 / np.where(np.abs(d) < 1e-12, 1.0, d))
+        cap = WAVE_CHUNK if cap is None else int(cap)
         pn = np.zeros(active.size, np.int32)
         pr = active.astype(np.int64)
         while pn.size:
-            m = min(pn.size, WAVE_CHUNK)
+            m = min(pn.size, cap)
             nsel, rsel = pn[:m], pr[:m]
             rest_n, rest_r = pn[m:], pr[m:]
-            keep = self._slab_pairs(org, inv, best_t, nsel, rsel)
+            # the prune: past the best so far by more than the rounding
+            # of a slab entry or a t (PRUNE_REL), so the answer is the
+            # (t, id) minimum whatever the schedule
+            tl = best_t[rsel]
+            tl = tl + (np.abs(tl) * PRUNE_REL + PRUNE_ABS)
+            keep = self._slab_cols(org[rsel, 0], org[rsel, 1], org[rsel, 2],
+                                   inv[rsel, 0], inv[rsel, 1], inv[rsel, 2],
+                                   tl, nsel)
             nsel, rsel = nsel[keep], rsel[keep]
             if nsel.size == 0:
                 pn, pr = rest_n, rest_r
@@ -607,7 +746,6 @@ class BVH:
             inn, inr = nsel[~lf], rsel[~lf]
             pn = np.concatenate([rest_n, self.left[inn], self.right[inn]])
             pr = np.concatenate([rest_r, inr, inr])
-        return best_id, best_t, best_u, best_v
 
     def _moller_flat(self, org, dirs, tri_it):
         """Moller-Trumbore over flat (ray, triangle) ITEMS: all inputs (M,3)

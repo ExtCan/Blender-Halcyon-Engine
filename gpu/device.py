@@ -1673,6 +1673,7 @@ class Recording:
         self.meta = {}
         self.uploads = 0
         self.names = {}               # id(shader) -> (shader, compile name)
+        self.hold = 0                 # R258: open record_hold blocks
         self._slot = {}               # id(target) -> (target, slot)
         self._tex = {}                # id(texture) -> (texture, symbol)
         self._saved = None
@@ -1831,12 +1832,54 @@ def recording():
     return _RECORD[0] is not None
 
 
+class record_hold:                                              # noqa: N801
+    """R258: a block of the frame the open record does not see -- the
+    reflection sweep, which a motion frame leaves out. The module's own
+    functions stand in for the record's wrappers for the block's length,
+    so nothing inside it is an event, a slot or a note; a texture or a
+    target made inside it is one the record never saw, and a later draw
+    that binds it still refuses by name ('came from outside the device
+    layer', 'a target the frame did not make'). Nothing when no record
+    is open; a record closed inside the block stays closed."""
+
+    def __enter__(self):
+        rec = _RECORD[0]
+        self.rec = rec
+        self.wrappers = None
+        if rec is None or rec._saved is None:
+            return self
+        g = globals()
+        self.wrappers = {n: g[n] for n in RECORD_NAMES}
+        for n, fn in rec._saved.items():
+            g[n] = fn
+        # the depth rides the record itself: a record closed inside the
+        # block takes its count with it, and the next one starts at 0
+        rec.hold += 1
+        return self
+
+    def __exit__(self, *exc):
+        if self.wrappers is None:
+            return False
+        self.rec.hold -= 1
+        if _RECORD[0] is self.rec and self.rec._saved is not None:
+            g = globals()
+            for n, fn in self.wrappers.items():
+                g[n] = fn
+        return False
+
+
+def held():
+    """True inside a record_hold block of an open record."""
+    rec = _RECORD[0]
+    return rec is not None and rec.hold > 0
+
+
 def note(tex, kind, payload=None):
     """Tell the open record what a texture IS ('ids', 'vlight', ...): the
     caller knows, the device boundary cannot. Nothing when no record is
-    open -- one dictionary read."""
+    open -- one dictionary read -- nor inside a record_hold."""
     rec = _RECORD[0]
-    if rec is not None and tex is not None:
+    if rec is not None and tex is not None and not rec.hold:
         rec.notes[id(tex)] = (tex, str(kind), payload)
 
 

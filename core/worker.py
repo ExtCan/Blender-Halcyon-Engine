@@ -102,6 +102,13 @@ def main():
         stdout = sys.stdout.buffer
     # anything printed by the renderer must not land in the protocol stream
     sys.stdout = sys.stderr
+    # R258: one ray query, one thread -- the pool already gives every core
+    # a process, and a query's threads on top would only take turns
+    try:
+        from . import bvh as _bvh
+        _bvh.QUERY_THREADS = 1
+    except Exception as exc:                                    # noqa: BLE001
+        _log('pinning the ray queries to one thread RAISED %r' % (exc,))
     _log('loop start, stdin=%r' % (stdin,))
     while True:
         try:

@@ -1696,7 +1696,8 @@ pixel; the rest is the card's time. The frame at rest is the engine's picture,
 as it always was: the refine runs the moment the view stops and replaces the
 moving one, which is a preview -- a silhouette pixel may differ, and depth of
 field, light shafts, glow, the star filter, lens flare and lamp flares are
-left out while the view moves. The switch is Render ▸ Performance ▸
+left out while the view moves, and since 1.96 so are ray-traced reflections
+and refractions (the frame at rest has them). The switch is Render ▸ Performance ▸
 **Real-Time Navigation**, on by default, and the line under it says what the
 road is doing in this session: on and at how many milliseconds a frame, which
 feature keeps this frame on drafts (see *GPU support* for the list), or why it
@@ -2335,8 +2336,7 @@ of this has run on a hardware GPU yet.
   picture is not read back; one pixel is, which is how the driver says the
   frame has executed. **Frames the hardware does not redraw keep the draft
   road, by name:** see-through surfaces, Screen Door transparency and a
-  transparent film; ray-traced reflections and the CPU's environment and fog
-  composites; a render region, Camera Frame Only, supersampling; jittered
+  transparent film; the CPU's environment and fog composites; a render region, Camera Frame Only, supersampling; jittered
   samples, N64 coverage and the backdrop depth clear; a cel field, an ink
   outline, a wireframe; CPU-side texture filtering, LOD, REYES and bump
   heights; any CPU post stage that shapes the look (the error-diffusion
@@ -2347,7 +2347,11 @@ of this has run on a hardware GPU yet.
   functions), and so do the depth encodings (the pass compares each one's code,
   as the CPU's fill does). Six additive glare stages are left out of moving
   frames instead, and said once: depth of field, light shafts, glow, the star
-  filter, lens flare, lamp flares. **It has drawn on one driver**: Mesa's
+  filter, lens flare, lamp flares. Since 1.96 ray-traced reflections and
+  refractions no longer keep a frame on drafts: the frame at rest composites
+  them on the CPU as before and goes back to the GPU whole (the FRAME_UP
+  copy), and moving frames are drawn without them, which the panel's line
+  says (`moving frames leave out traced reflections`). **It has drawn on one driver**: Mesa's
   llvmpipe in Blender 5.3.1, a software OpenGL, where 78 of 122 configurations
   arm on Blender's startup scene over a ground plane (DEFAULT, PSX, PS2, XBOX,
   GAMECUBE, WII, DREAMCAST, SATURN, VOODOO, QUAKE_SW and C64 among them); the
@@ -3456,6 +3460,22 @@ builds the adaptive palette once, and turning serpentine off lets the error
 diffusion run a diagonal at a time — bit-identical and two to three times
 faster.
 
+**The ray queries split across threads (1.96).** A ray-traced shadow or
+reflection on the CPU asks the BVH about every pixel's ray at once, and on
+the scenes users sent in that was most of a CPU frame (the pool scene at half
+size: 17.5 of its 19.5 s of shading). A query of at least 32,768 rays now cuts them into one
+interleaved part per thread (one per core but one, at most 16), and the
+shading cuts its chunks big enough for that to pay (below about 16,000 rays a
+part the interpreter lock makes a split slower than one thread); the chunk is
+a constant (`RAY_CHUNK`), the same on every machine. Every ray's answer is a
+function of its own candidates (any hit at all, or the lowest (t, triangle
+id)), and the closest-hit prune keeps any box within `PRUNE_REL` of the best
+hit, more than a slab test's rounding, so no schedule (the split, a wave's
+cap, the chunking) moves an answer, and the picture is the same bit for bit.
+The parts share the waves' memory cap. On four cores: the pool scene's F12
+56.9 s -> 43.3 s, the dipper's 84.3 s -> 45.4 s. A Worker Process keeps its
+queries on one thread, since the pool already gives every core a process.
+
 ---
 
 ## Layout
@@ -3610,6 +3630,9 @@ halcyon/
     test_r257_realtime.py  test_r257_framebuffer.py
     test_r257_interlace.py  test_r257_resident.py  test_r257_loc0.py
     test_r257_bindcache.py
+                 and 1.96.0's two: the ray queries' threads, and moving
+                 frames without the traced bounces:
+    test_r258_bvh_threads.py  test_r258_realtime_bounces.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

@@ -5812,6 +5812,10 @@ def render(scene, settings=None, progress=None, band=None):
     # the GPU layer passes (gpu/shade.shade_fragments_frame) read the
     # box off the job: each depth rank's scissor becomes bbox AND rect
     job.region = _region_box_px
+    # R258: the see-through layers composite on the CPU after the shading
+    # (the frame leaves the GPU then): gpu/shade need not put it back up
+    job.layers_on_cpu = bool(transparent is not None and transparent.size
+                             and frags is not None)
 
     flat_depth = None
     if st.depth_sort == 'PAINTERS':
@@ -8290,6 +8294,53 @@ def resolve_threads(settings):
     return max(1, min(int(n), 64))
 
 
+#: R258: the chunk a ray-traced material's fragments are cut to when the
+#: Threads setting would cut them smaller (`_ray_chunk`). A CONSTANT, not
+#: the machine's core count: the review found that some shading reads its
+#: batch -- a Coded Shader's dFdx / fwidth, the displacement bump's
+#: neighbour validity, the edge opacity gate -- so where a chunk ends can
+#: move those pixels, and a rule that read the core count drew them
+#: differently on a 4-core and an 8-core machine. Three splits' worth
+#: (the measured rule on four cores, whose numbers below stand)
+RAY_CHUNK = 98304
+
+
+def _ray_chunk(job, n):
+    """R258: the chunk this frame's ray queries split well at, or 0.
+
+    The BVH splits one query's rays across threads (core/bvh.py
+    `_ray_parts`), and a part pays only when it is big: below ~16k rays
+    a part the interpreter lock makes the split SLOWER than one thread.
+    Measured on the field's pool.blend tree (46k triangles, a sun's
+    shadow rays and mirror bounces, 3 threads): 4k-ray chunks 0.24x,
+    16k 0.94x, 32k 1.3-1.7x, 98k 2.1-2.5x, 262k 2.4-2.7x. The chunks
+    `_shade_chunked` cut are sized for a chunk-per-thread design that
+    runs in sequence here: on a 20-thread machine (the field's pool
+    scene asks for 20) n / 80 fragments, ~25k, and not one query split
+    -- its F12 took 56.9 s with the split and 58.3 s without.
+
+    Only for fragments that carry their own pixel (the caller checks
+    px / py): every sampled term then hashes the pixel instead of
+    drawing the chunk's random stream (soft shadows, AO, radiosity,
+    blurred reflections, and traced hits through `sample_xy`), so the
+    chunk bounds move no pixel of a material that reads only its own
+    fragment -- test_render pins whole frames equal at threads 1 and 8.
+    A material that reads its batch (a Coded Shader's derivatives, the
+    displacement bump, the edge opacity gate) shows where a chunk ends,
+    as it always has; the bound is a function of the fragment count and
+    the settings alone (RAY_CHUNK), the same on every machine. A quarter
+    of the fragments, but never under SPLIT_FROM (a smaller chunk does
+    not split), so a material of up to 4 x SPLIT_FROM fragments shades
+    in fewer, larger chunks than its Threads setting alone would cut --
+    a viewport refine ticks (and can be abandoned) a little less often
+    inside it.
+    """
+    if getattr(job, 'bvh', None) is None:
+        return 0
+    from . import bvh as _B
+    return int(min(RAY_CHUNK, max(-(-int(n) // 4), _B.SPLIT_FROM)))
+
+
 def _shade_chunked(job, tri_idx, bary, px, py, front, blin, st, progress=None):
     """Shade in bounded chunks, across threads when there are cores to use.
 
@@ -8320,6 +8371,9 @@ def _shade_chunked(job, tri_idx, bary, px, py, front, blin, st, progress=None):
     workers = resolve_threads(st)
     chunk = int(np.ceil(n / max(workers * 4, 1)))
     chunk = int(min(max(chunk, MIN_CHUNK), MAX_CHUNK))
+    if px is not None and py is not None:
+        # R258: big enough for the ray queries inside to split well
+        chunk = int(min(max(chunk, _ray_chunk(job, n)), MAX_CHUNK))
     # Subdividing below this floor to give every worker a chunk was tried and
     # measured *worse* on a 20-core machine -- 1.00x became 0.87x -- because
     # the shading path is not actually thread-limited by chunk count. See the

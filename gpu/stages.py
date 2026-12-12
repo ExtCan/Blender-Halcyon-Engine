@@ -605,6 +605,27 @@ STAGES.update(STAGES_INTERLACE); INTERFACE.update(INTERFACE_INTERLACE); VALIDATI
 from .stages_fb import STAGES_FB, INTERFACE_FB, VALIDATION_FB  # noqa: E402
 STAGES.update(STAGES_FB); INTERFACE.update(INTERFACE_FB); VALIDATION.update(VALIDATION_FB)
 
+# R258: the frame's way back onto the GPU after the traced bounces
+# (gpu/shade._frame_back_up): the CPU's composite, uploaded once and copied
+# texel for texel into the target the frame then stays resident in for the
+# ink, the resolve and the post chain. texelFetch at the pixel's own
+# address, no filter and no arithmetic: the target IS the uploaded array,
+# byte for byte (the resident law, gpu/frame.py). Never a post stage.
+FRAME_UP = """
+uniform sampler2D source;
+uniform vec2 resolution;
+in vec2 vUV;
+out vec4 Color;
+void main()
+{
+    ivec2 px = ivec2(clamp(vUV * resolution, vec2(0.0), resolution - vec2(1.0)));
+    Color = texelFetch(source, px, 0);
+}
+"""
+STAGES['FRAME_UP'] = FRAME_UP
+INTERFACE['FRAME_UP'] = {'samplers': ['source'], 'vec2': ['resolution']}
+VALIDATION['FRAME_UP'] = ('EXACT', 0.0)
+
 #: stages the engine is allowed to run. Widening this needs evidence, not hope.
 ENABLED = tuple(k for k, (grade, _tol) in VALIDATION.items()
                 if grade in ('EXACT', 'CLOSE'))
