@@ -186,6 +186,31 @@ class Frame:
         self._source_tex = None
 
 
+def put_back(frame, src_target, made):
+    """R257: what a stage that failed with the frame's target off it owes
+    the chain. NTSC, the matte glow, MPEG-1, the Voodoo filter, the tape
+    and the palette cells take the target off the frame before they make
+    their scratch targets (their draws must not free it) and return None
+    when anything after that fails -- a scratch target the driver will
+    not allocate, a texture it will not view. core/post._gpu then runs
+    the CPU stage on the frame: read back by name when a target is on it,
+    else the array `frame.rgb` -- which is the picture as it was BEFORE
+    every GPU stage that has drawn since, so the CPU stage drew over a
+    stale picture. The round's audit made one allocation fail inside each
+    stage on the fake device: 6,910 of VIDEO_CD's 6,912 pixels apart from
+    the CPU device's, up to 0.44, VHS 6,911 up to 0.50, VOODOO all 6,912
+    up to 0.29, PAL_TV 6,910 up to 0.36 (tests/test_r257_resident E1). The
+    target goes back on, unless the stage got as far as putting its own
+    there, and the scratch targets it made are freed."""
+    if src_target is not None and frame.target is None:
+        frame.target = src_target
+    for t in made:
+        try:
+            t.free()
+        except Exception:                                       # noqa: BLE001
+            pass
+
+
 def try_stage(name, frame, settings, uniforms, extra_binds=None):
     """Run one stage on the GPU over `frame` (a Frame). Returns the Frame,
     or None to mean "use the CPU one"."""
@@ -262,6 +287,7 @@ def ntsc(frame, st, frame_no=0, **_k):
     if blur_sh is None or final_sh is None:
         _warn(f'NTSC on the CPU: {err or err2}')
         return None
+    src_target, made = None, []
     try:
         h, w = frame.height, frame.width
         bleed = float(st.composite_bleed)
@@ -278,7 +304,9 @@ def ntsc(frame, st, frame_no=0, **_k):
         src_target = frame.target
         frame.target = None            # the blurs must not free it
         a = device.Target(w, h)
+        made.append(a)
         b = device.Target(w, h)
+        made.append(b)
         cur_tex = src_tex
         draws = []
         targets = [a, b]
@@ -291,6 +319,7 @@ def ntsc(frame, st, frame_no=0, **_k):
                           {'source': cur_tex}, tgt, 'NONE', False, None))
             cur_tex = device.target_texture(tgt)
         out_t = device.Target(w, h)
+        made.append(out_t)
         draws.append((final_sh, {'ringing': float(st.composite_ringing)},
                       {'source': src_tex, 'blurred': cur_tex}, out_t,
                       'NONE', False, None))
@@ -302,8 +331,28 @@ def ntsc(frame, st, frame_no=0, **_k):
         frame.stages.append('NTSC')
         return frame
     except Exception as exc:                                    # noqa: BLE001
+        put_back(frame, src_target, made)
         _warn(f'NTSC fell back to the CPU: {type(exc).__name__}: {exc}')
         return None
+
+
+def interlace(frame, st, frame_no=0, **_k):
+    """R257: core/post.interlace on the resident frame -- FIELDS gives the
+    other field's rows the previous row's pixels (the line below; row 0
+    keeps its own), BLEND darkens the odd rows. The field is the CPU's
+    own `frame % 2`, taken here in Python (GLSL's `%` is undefined for a
+    negative frame number); a fractional frame number matches no row's
+    parity on the CPU, and -1 matches none in the stage. A mode other
+    than FIELDS darkens, as the CPU's `else` does."""
+    mode = str(st.interlace)
+    if mode == 'NONE':
+        return None
+    field = frame_no % 2 if mode == 'FIELDS' else 0
+    h, w = frame.height, frame.width
+    return try_stage('INTERLACE', frame, st, {
+        'mode': 1 if mode == 'FIELDS' else 2,
+        'field': int(field) if field in (0, 1) else -1,
+        'resolution': (float(w), float(h))})
 
 
 def crt(frame, st, **_k):
@@ -426,6 +475,13 @@ def quant_refusal(st):
         return f"colour depth '{depth}' runs on the CPU"
     if kind in DI.ORDERED:
         return None                        # R251 P1: the ORDERED stage
+    if kind == 'NOISE':
+        # R257: at a bit depth the CPU's NOISE is DI.ordered_bits with no
+        # threshold map (DI.threshold_map has none for it) -- the level
+        # snap itself, bit for bit, which the QUANT stage below draws.
+        # The palette road's NOISE (DI.noise_dither) is real noise and is
+        # refused above, by palette_refusal
+        return None
     if kind != 'NONE':
         return f'the {kind} dither runs on the CPU'
     return None

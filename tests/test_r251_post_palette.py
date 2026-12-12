@@ -592,7 +592,9 @@ def test_p1_ordered_bits():
     # #32 / #39 moved VOODOO's and PS2's dither into TRANS-1's CPU
     # framebuffer stage (`dither 'NONE'`, `fb_dither`), so their post
     # depth is the plain QUANT snap and the render's frame comes down at
-    # 'framebuffer format' (uploaded once at DISPLAY).
+    # 'framebuffer format' (uploaded once at DISPLAY). R257: that pack is
+    # the FB_PACK stage over the resident frame, so VOODOO's frame is
+    # inherited (no upload) and PS2's comes down later, at 'edge smooth'.
     ordered_resident = dict(resident=True, stages=['DISPLAY', 'ORDERED'],
                             readbacks=0, uploads=0)
     for key, how, want in (
@@ -610,27 +612,43 @@ def test_p1_ordered_bits():
             ('DREAMCAST', 'BAYER2 on the ORDERED stage, the render\'s fogged '
                           'frame inherited (fog on the GPU, no readback, no '
                           'upload)', ordered_resident),
-            ('VOODOO', 'the dither in TRANS-1\'s CPU framebuffer stage, so '
-                       'the frame comes down at \'framebuffer format\' and '
-                       'uploads once; the \'16\' snap is the QUANT stage, '
-                       'then SIG-1\'s VIDEO_FILTER; no readback',
-             dict(resident=False,
+            ('VOODOO', 'the dither in TRANS-1\'s framebuffer stage, R257\'s '
+                       'FB_PACK over the resident frame, so the render\'s '
+                       'frame is inherited (no upload); the \'16\' snap is '
+                       'the QUANT stage, then SIG-1\'s VIDEO_FILTER; no '
+                       'readback',
+             dict(resident=True,
                   stages=['DISPLAY', 'QUANT', 'VIDEO_FILTER'],
-                  readbacks=0, uploads=1)),
-            ('PS2', 'the DIMX dither in TRANS-1\'s CPU framebuffer stage, so '
-                    'the frame comes down at \'framebuffer format\' and '
+                  readbacks=0, uploads=0)),
+            ('PS2', 'the DIMX dither in TRANS-1\'s framebuffer stage, R257\'s '
+                    'FB_PACK, so the frame comes down at \'edge smooth\' and '
                     'uploads once; QUANT draws, then the FIELDS interlace '
-                    'reads back by name',
-             dict(resident=False, stages=['DISPLAY', 'QUANT'],
-                  readback_names=['interlace'], uploads=1))):
+                    'is R257\'s INTERLACE stage (it read back by name '
+                    'before); no readback',
+             dict(resident=False, stages=['DISPLAY', 'QUANT', 'INTERLACE'],
+                  readbacks=0, uploads=1))):
         fake_row(f'the {key} preset at 96x72 ({how})', preset_settings(key),
                  0.0, want)
 
     # (6) the refusals
-    check("NOISE at 16 bits: quant_refusal names the 'NOISE dither' (a PCG "
-          'stream, CPU by name)',
+    # R257: this check pinned NOISE at 16 bits as "a PCG stream, CPU by
+    # name". The CPU's NOISE at a bit depth is DI.ordered_bits with NO
+    # threshold map (DI.threshold_map has none for NOISE): the level snap
+    # itself, bit for bit -- so the QUANT stage draws it, and only the
+    # palette road's NOISE (DI.noise_dither, a seeded stream) stays on
+    # the CPU by name
+    check('NOISE at 16 bits is the QUANT stage (quant_refusal None; the '
+          "CPU's NOISE at a bit depth is the level snap itself)",
+          chain.quant_refusal(settings(color_depth='16', dither='NOISE'))
+          is None
+          and not CP.ordered_road(settings(color_depth='16', dither='NOISE')))
+    check("NOISE on the palette road: quant_refusal names the 'NOISE "
+          "dither' (DI.noise_dither's seeded stream, CPU by name)",
           'NOISE dither' in str(chain.quant_refusal(
-              settings(color_depth='16', dither='NOISE'))))
+              settings(color_depth='8', dither='NOISE'))))
+    fake_row('NOISE at 16 bits (the QUANT stage: the level snap the CPU '
+             'draws)', settings(color_depth='16', dither='NOISE'), 0.0,
+             dict(resident=True, stages_has=['QUANT'], readbacks=0))
     check("FLOYD at 16 bits: quant_refusal names the 'FLOYD dither'",
           'FLOYD dither' in str(chain.quant_refusal(
               settings(color_depth='16', dither='FLOYD'))))

@@ -48,6 +48,14 @@ FEATURES = {
     'video_color_check': (BOTH, "the composite-envelope legaliser; "
                           "flag-black root-free, the scale modes within "
                           "1e-5 (one sqrt, one division)"),
+    # R257: the post chain's interlace (gpu/stages_interlace.py)
+    'interlace': (BOTH, "the FIELDS row repeat (the previous row by "
+                  "texelFetch, row 0 its own) and the BLEND darkening (one "
+                  "float32 multiply by the CPU's own float32(0.55)) as one "
+                  "stage; measured bitwise (0.0) the CPU in the simulator, "
+                  "through the fake device and on Mesa's llvmpipe under "
+                  "Blender 5.3.1 (OpenGL); the self test reads the "
+                  "driver's number"),
     'crt': (BOTH, "phosphor mask, scanlines and vignette"),
     # R251 post-signal (SIG-1)
     'signal_era': (BOTH, "the era's scan-out stages (the GameCube copy "
@@ -252,7 +260,15 @@ FEATURES = {
                        "/ Z Invert are the CPU composite on both roads "
                        "(measured 0.0 by construction); an Env hole "
                        "material shades the frame on the CPU by name "
-                       "(measured: the fake-device frame bitwise the CPU's)"),
+                       "(measured: the fake-device frame bitwise the CPU's). "
+                       "R257: an opaque frame's pack (nothing see-through) "
+                       "is the FB_PACK stage over the resident frame, so "
+                       "the frame stays on the GPU through it; measured "
+                       "bitwise (0.0) the CPU's pack in the simulator for "
+                       "all four formats, dither on and off, and on "
+                       "llvmpipe (30 of 30 frames); a frame holding a NaN "
+                       "packs on the CPU by name (the CPU converts a NaN "
+                       "to an integer the platform's way)"),
     'vector_beam': (NOT_YET,
                     "the vector monitor beam (Atari DVG / AVG) and Elite's "
                     "wire rule are per-stroke scatters into an integer "

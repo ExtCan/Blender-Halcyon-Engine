@@ -6346,6 +6346,21 @@ def render(scene, settings=None, progress=None, band=None):
                     else:
                         img[:, :, 3] = np.where(_cov_all, np.float32(1.0),
                                                 _bg_a)
+                    if _keep2 is not None:
+                        # R257: a region frame shades and draws its sky
+                        # inside the box only -- the target is cleared to
+                        # zeros and every pass is scissored, and the CPU
+                        # road writes nothing outside it either -- so the
+                        # alpha plane is zero there too. It was the
+                        # frame's law over the whole frame: the round's
+                        # audit measured 4209 pixels apart in alpha
+                        # between the resident target and img (a quarter
+                        # region on the fake device), and the GPU road's
+                        # img apart from the CPU road's in the same
+                        # pixels, until the exit's cut zeroed them both
+                        # (tests/test_r257_resident D1)
+                        img[:, :, 3] = np.where(_keep2, img[:, :, 3],
+                                                np.float32(0.0))
                     if _res is not None:
                         if img is _rgba and not _stip:
                             # the target on the GPU equals img byte for
@@ -6636,10 +6651,23 @@ def render(scene, settings=None, progress=None, band=None):
     if str(getattr(st, 'framebuffer', 'NONE')) != 'NONE' and not (
             transparent is not None and transparent.size and frags is not None):
         # R251: a 16-bit buffer truncates the opaque frame too -- with
-        # nothing see-through the composite never ran, so pack it here
-        _FR.edited(st, 'framebuffer format')
-        with ST.track('transparency'):
-            img = framebuffer_pack_frame(img, st, rows=t_scissor)
+        # nothing see-through the composite never ran, so pack it here.
+        # R257: a whole frame still resident is packed where it lies (the
+        # FB_PACK stage, bitwise this pack; its readback is the packed
+        # frame and its target stays resident for the resolve and the
+        # post chain). A band or a region packs its rows on the CPU as
+        # before, and a refusal says why when it releases the frame
+        got_fb = None
+        why_fb = 'a band or a region packs its own rows'
+        if t_scissor is None and _FR.current(st) is not None:
+            with ST.track('framebuffer format (GPU)'):
+                got_fb, why_fb = _FR.framebuffer_pack(st, rw, rh, img=img)
+        if got_fb is not None:
+            img = got_fb
+        else:
+            _FR.edited(st, 'framebuffer format', why_fb)
+            with ST.track('transparency'):
+                img = framebuffer_pack_frame(img, st, rows=t_scissor)
 
     if _beams_active(scene, st):
         _FR.edited(st, 'volumetric lights')
@@ -6813,18 +6841,39 @@ def render(scene, settings=None, progress=None, band=None):
                 out = got_r
             else:
                 _FR.edited(st, 'resolve', str(why_r))
+        if out is None and ss <= 1 \
+                and getattr(st, 'aa_clamp_samples', False):
+            # R251 C094: the single pass clips too. R257: a frame still
+            # resident is clipped where it lies, by the RESOLVE stage's
+            # clamp variant at one sample (bitwise raster.clamp_samples;
+            # its readback is the clipped frame and its target stays
+            # resident for the post chain). Otherwise on the CPU, and the
+            # resident frame, which would feed the post chain unclipped,
+            # is released by name
+            got_c, why_c = None, 'no frame is resident'
+            if _FR.current(st) is not None:
+                with ST.track('sample clamp (GPU)'):
+                    got_c, why_c = _FR.resolve(st, W, H, 1)
+            if got_c is not None:
+                out = got_c
+            else:
+                _FR.edited(st, 'sample clamp at 1 sample', str(why_c))
         if out is None:
-            if ss <= 1 and getattr(st, 'aa_clamp_samples', False):
-                # R251 C094: the single pass clips too, on the CPU --
-                # the resident frame would feed the post chain unclipped
-                _FR.edited(st, 'sample clamp at 1 sample')
             out = _resolve(img, W, H, ss, st)
     if rect is not None:
         # R253: the region's contract at the frame's exit -- zeros (RGBA
         # 0,0,0,0) outside the rect, the full-frame shape kept so the
         # post chain's patterns stay anchored to the frame's origin; the
-        # context ring shaded above is cut here (the GPU target that held
-        # it was released by name after the readback)
+        # context ring shaded above is cut here.
+        # R257: the target that held the shaded ring was released by name
+        # after the readback, but a GPU door after that release installs
+        # a frame of its own (the ink draws over the uploaded ring and
+        # keeps its output; the resolve carries it on), and that frame
+        # still holds the ring the cut below zeroes -- the round's review
+        # measured 2448 pixels apart on the fake device, and the post
+        # chain inherited it. Released again by name before the cut (a
+        # no-op when nothing is resident)
+        _FR.edited(st, 'render region', 'the context ring is cut on the CPU')
         out = _apply_region(out, rect)
     if not getattr(st, '_keep_gpu_frame', False):
         # a caller that wants the frame kept on the GPU for its post
@@ -10252,6 +10301,13 @@ def _plane_over_geometry(img, scene, st, job, gbuf, eye, textures):
     under = P[:, 2] < gh
     if not under.any():
         return img
+    # R257: the plane repaints pixels on the CPU, so a frame still on the
+    # GPU no longer equals `img` -- released by name (the GPU framebuffer
+    # pack and the post chain would otherwise carry on from the frame
+    # without the plane; the round's verifier found it at 331 pixels of
+    # a Mode 7 floor over a sunk cube)
+    from ..gpu import frame as _FR
+    _FR.edited(st, 'ground plane over geometry')
     py, px, P = py[under], px[under], P[under]
     delta = P - ey[None, :]
     dist_geo = np.linalg.norm(delta, axis=1)

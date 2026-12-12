@@ -97,6 +97,18 @@ def run_tests():
     from . import test_r256_empty_side
     # R256 (1.94.0): a Principled BSDF's maps on the driver
     from . import test_r256_principled
+    # R257 (1.95.0): the real-time road on a real driver, and what it arms
+    from . import test_r257_realtime
+    # R257: the framebuffer formats' pack of an opaque frame on the GPU
+    from . import test_r257_framebuffer
+    # R257: the post chain's interlace on the GPU
+    from . import test_r257_interlace
+    # R257: the frame left on the GPU at render()'s exit is the CPU's
+    from . import test_r257_resident
+    # R257: uniform location 0 -- the driver's sampler binds, guarded
+    from . import test_r257_loc0
+    # R257: Blender's GL texture-unit cache, refreshed at the bind door
+    from . import test_r257_bindcache
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -371,6 +383,36 @@ def run_tests():
     print('R256 PRINCIPLED (A PRINCIPLED BSDF\'S MAPS ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r256_principled.main()
+    print()
+    print('=' * 66)
+    print('R257 REAL-TIME (THE REAL-TIME ROAD ON A REAL DRIVER)')
+    print('=' * 66)
+    rc |= test_r257_realtime.main()
+    print()
+    print('=' * 66)
+    print('R257 FRAMEBUFFER (A 16-BIT BUFFER PACKS ON THE GPU)')
+    print('=' * 66)
+    rc |= test_r257_framebuffer.main()
+    print()
+    print('=' * 66)
+    print('R257 INTERLACE (THE INTERLACE IS A GPU STAGE)')
+    print('=' * 66)
+    rc |= test_r257_interlace.main()
+    print()
+    print('=' * 66)
+    print('R257 RESIDENT (THE FRAME LEFT ON THE GPU IS THE CPU\'S)')
+    print('=' * 66)
+    rc |= test_r257_resident.main()
+    print()
+    print('=' * 66)
+    print('R257 LOCATION 0 (THE DRIVER\'S SAMPLER BINDS, GUARDED)')
+    print('=' * 66)
+    rc |= test_r257_loc0.main()
+    print()
+    print('=' * 66)
+    print('R257 BIND CACHE (BLENDER\'S GL TEXTURE-UNIT CACHE, REFRESHED)')
+    print('=' * 66)
+    rc |= test_r257_bindcache.main()
     return rc
 
 

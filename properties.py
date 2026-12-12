@@ -2743,9 +2743,8 @@ DESCRIPTIONS = {
                 "in place, and the picture reads back once at the end. Each "
                 "stage is measured against the CPU stage on real hardware; "
                 "a CPU-only stage that is on (a dither or palette, halftone, "
-                "interlace, lens, JPEG, the optical stages, the film beyond "
-                "grain) reads the frame back by name and says so on the "
-                "console",
+                "lens, JPEG, the optical stages, the film beyond grain) "
+                "reads the frame back by name and says so on the console",
     'gpu_hold_context': "Reserved. Blender hands a render engine the GPU "
                         "context only when the engine is registered, so "
                         "this cannot change a running session: every GPU "

@@ -525,10 +525,14 @@ def test_d1_frames_the_hardware_cannot_redraw_say_why():
     _refusal('a see-through material', 'see-through surfaces', prep=glass)
     _refusal('a transparent film', 'a transparent film',
              film_transparent=True)
-    _refusal('Near Clip: Reject', 'Near Clip: Reject',
-             near_clip_mode='REJECT')
-    _refusal('a console depth encoding', 'depth encoding',
-             depth_encoding='N64_FLOAT18')
+    # (Near Clip: Reject was named here until R257 drew it: see
+    # test_r257_realtime's (A))
+    _refusal('N64 coverage anti-aliasing', 'N64 coverage anti-aliasing',
+             n64_coverage_aa=True)
+    # (a console depth encoding was named here until R257 drew it: see
+    # test_r257_realtime's (D))
+    _refusal('jittered sample positions', 'jittered sample positions',
+             aa_sample_pattern='JITTER')
     _refusal('a render region', 'a render region',
              border=(0.25, 0.25, 0.75, 0.75))
     # a stage that runs on the CPU and shapes the look: an error
@@ -1801,7 +1805,7 @@ def test_l2_the_fragment_depth_is_the_z_buffers_own_rounding():
 uniform vec3 hal_b;
 uniform float hal_tid;
 uniform float hal_zq;
-out vec4 Color;
+''' + ''.join(f'uniform float {nm};\n' for nm in RTM.ZENC_FLOATS) + '''out vec4 Color;
 '''
     _n, _v, frag, _s = RTM.mesh_program(False, False)
     src = frag_head + frag.replace('void main()\n{', '''void main()
@@ -1819,6 +1823,8 @@ out vec4 Color;
                'hal_b': np.stack([bx, by, 1.0 - bx - by], 1),
                'hal_tid': np.arange(n, dtype=np.float32) + 0.2,
                'hal_zq': RTM.zq_steps(bits)}
+        # LINEAR: the encodings (R257) are test_r257_realtime's (D)
+        uni.update({nm: 0.0 for nm in RTM.ZENC_FLOATS})
         try:
             got = _run(src, uni, n)
         except Exception:                                       # noqa: BLE001
@@ -1864,9 +1870,11 @@ def test_l3_the_four_programs_pass_the_drivers_interface_rules():
                           for k in ('floats', 'vec2', 'vec3', 'vec4'))
                 check(f'{name}: its push constants fit the 128 bytes every '
                       'backend guarantees', pcs <= 128, f'{pcs} bytes')
+        # (R257 added the z-buffer pair that drops triangles per frame:
+        # test_r257_realtime's a4 holds all six)
         check('the fake knows the four by name',
-              sorted(RTM.MESH_PROGRAMS) == ['HAL_RT_IDS', 'HAL_RT_IDS_P',
-                                            'HAL_RT_LIN', 'HAL_RT_LIN_P']
+              {'HAL_RT_IDS', 'HAL_RT_IDS_P', 'HAL_RT_LIN',
+               'HAL_RT_LIN_P'} <= set(RTM.MESH_PROGRAMS)
               and len(dev.mesh['compiles']) == 4)
         name, vert, frag, spec = RTM.mesh_program(False, False)
         bad = dict(spec, vec4=[v for v in spec['vec4'] if v != 'hal_view'])
@@ -2167,11 +2175,21 @@ def test_l5_the_doors_real_bodies_ask_blender_only_for_what_it_takes():
                       and info.depth == 'ANY' and 'gl_FragDepth' in frag)
                 want_pc = ([('FLOAT', n) for n in spec['floats']]
                            + [('VEC4', n) for n in spec['vec4']])
+                # R257: a pass with a sampler declares the location-0
+                # guard (device.LOC0_GUARD) AHEAD of its own push
+                # constants, and both stages read it first thing
+                guard = [('INT', device.LOC0_GUARD)] \
+                    if spec['samplers'] else []
                 check(f'{name}: every push constant and sampler declared '
-                      'once',
-                      sorted(info.constants) == sorted(want_pc)
+                      'once, the location-0 guard first when it samples',
+                      info.constants[:len(guard)] == guard
+                      and sorted(info.constants[len(guard):])
+                      == sorted(want_pc)
                       and [n for _s, n in info.samplers]
-                      == list(spec['samplers']), str(info.constants))
+                      == list(spec['samplers'])
+                      and all((device.LOC0_GUARD in src) == bool(guard)
+                              for src in (info.vsrc, info.fsrc)),
+                      str(info.constants))
                 check(f'{name}: the compiled shader is kept under its key',
                       device._STATE['shaders'].get(key) is shader)
 
@@ -2436,15 +2454,15 @@ def test_n3_an_empty_view_proves_no_orientation():
     moment geometry came into view."""
     st = _settings()
     sc = _scene(st)
-    away = (40.0, 60.0, 30.0)
+    away = (64.0, 96.0, 48.0)
     with fakedevice.installed() as dev:
         dev.mesh_quirk = lambda pix: pix[::-1]
         # the camera far off, the scene a speck
         ref, rec, facts = _frame(sc, st, away, record=True)
         ids = [p for _t, k, p in rec.notes.values() if k == 'ids'][0]
-        cover = float(np.mean(np.asarray(ids)[:, :, 3] >= 0.0))
+        geo = int(np.count_nonzero(np.asarray(ids)[:, :, 3] >= 0.0))
         check('the scene covers less than the proof needs',
-              cover < RTM.COVER_MIN, f'{cover * 100.0:.1f}%')
+              geo < RTM.COVER_MIN_PX, f'{geo} pixels')
         out = device.Target(W, H)
         kit, why = RTM.arm(rec, facts[0], facts[1], out)
         sess = RTM._session()

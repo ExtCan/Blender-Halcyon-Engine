@@ -466,6 +466,7 @@ def cells(frame, st, frame_no=0, seed=0, **_k):
         bg = int(bg)
     src_target = None
     moved = False
+    made = []
     try:
         mach, set_idx = PE.cells_sets(mode, bg)
         sets_tex = device.upload_cached(
@@ -487,7 +488,9 @@ def cells(frame, st, frame_no=0, seed=0, **_k):
         frame.target = None
         moved = True
         cell_t = device.Target(cells_x, cells_y)
+        made.append(cell_t)
         out_t = device.Target(w, h)
+        made.append(out_t)
         fit_u = dict(dith, resolution=(float(cells_x), float(cells_y)),
                      frame_size=(float(w), float(h)),
                      cell_w=int(cw), cell_h=int(ch),
@@ -513,8 +516,9 @@ def cells(frame, st, frame_no=0, seed=0, **_k):
         frame.stages.append('CELLS')
         return frame
     except Exception as exc:                                    # noqa: BLE001
-        if moved and frame.target is None:
-            frame.target = src_target       # the picture is still there
+        # the picture is still there; R257: and the scratch targets made
+        # before the failure are freed (gpu/chain.put_back)
+        CH.put_back(frame, src_target if moved else None, made)
         CH._warn(f'CELLS fell back to the CPU: {type(exc).__name__}: {exc}')
         return None
 

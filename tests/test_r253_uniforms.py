@@ -123,9 +123,12 @@ def raw_set(shader, kind, name, value):
 @contextmanager
 def clean_device():
     """The device's stripped memory empty for the block, restored after;
-    `_main` in place (the suite is the main thread, as the marshal says)."""
+    `_main` in place (the suite is the main thread, as the marshal says);
+    the bind door's 1 x 1 texture none inside, put back after."""
     saved = dict(DV._STRIPPED)
     old_main, old_door = DV._main, DV.set_uniform
+    absent = object()
+    saved_hold = DV._STATE.pop('unbind_tex', absent)
     DV._STRIPPED.clear()
     DV._main = lambda what, fn: fn()
     try:
@@ -134,6 +137,9 @@ def clean_device():
         DV._main, DV.set_uniform = old_main, old_door
         DV._STRIPPED.clear()
         DV._STRIPPED.update(saved)
+        DV._STATE.pop('unbind_tex', None)
+        if saved_hold is not absent:
+            DV._STATE['unbind_tex'] = saved_hold
 
 
 class _Tex:
@@ -152,7 +158,10 @@ class _Tex:
 def fake_gl(dev=None, dispatched=None):
     """The gpu / gpu_extras.batch stand-ins the REAL device functions
     import, plus the compute half (GPUTexture, compute.dispatch); what
-    the real functions leave in the device module is put back."""
+    the real functions leave in the device module is put back, the bind
+    door's 1 x 1 texture included (none inside: `Buffer` here cannot
+    stage it, so the binds are the plain ones and `made` holds only the
+    frame's own textures)."""
     dev = dev if dev is not None else fakedevice.Device()
     mods = fakedevice._gl_modules(dev)
     made = []
@@ -171,6 +180,7 @@ def fake_gl(dev=None, dispatched=None):
     saved_mods = {k: sys.modules.get(k, absent) for k in mods}
     saved_batches = dict(DV._STATE.get('batches', {}))
     saved_epoch = DV._STATE.get('flush_epoch', absent)
+    saved_hold = DV._STATE.pop('unbind_tex', absent)
     saved_grave = list(DV._GRAVEYARD)
     saved_burst, saved_disp = dict(DV.LAST_BURST), dict(DV.LAST_DISPATCH)
     sys.modules.update(mods)
@@ -188,6 +198,9 @@ def fake_gl(dev=None, dispatched=None):
             DV._STATE.pop('flush_epoch', None)
         else:
             DV._STATE['flush_epoch'] = saved_epoch
+        DV._STATE.pop('unbind_tex', None)
+        if saved_hold is not absent:
+            DV._STATE['unbind_tex'] = saved_hold
         DV._GRAVEYARD[:] = saved_grave
         DV.LAST_BURST.clear()
         DV.LAST_BURST.update(saved_burst)
@@ -748,17 +761,29 @@ def test_nothing_else_sets_a_uniform():
     call = re.compile(r'\.uniform_(?:float|int|bool|sampler|block|'
                       r'vector_float|vector_int)\s*\(')
     hits = []
+    dsrc = open(os.path.join(gdir, 'device.py'), encoding='utf-8').read()
+    # R257: the door's sampler half -- set_uniform hands every sampler to
+    # device.bind_sampler, which binds the device's hold first and the
+    # texture last (test_r257_bindcache); its lines are the door's own.
+    # The pin was
+    #     check('no file under gpu/ calls a GPUShader uniform_* method '
+    #           'directly', not hits, str(hits))
+    a = dsrc.index('def bind_sampler(')
+    b = dsrc.index('\ndef ', a + 1)
+    door_lines = set(range(dsrc.count('\n', 0, a) + 1,
+                           dsrc.count('\n', 0, b) + 2))
     for fn in sorted(os.listdir(gdir)):
         if not fn.endswith('.py'):
             continue
         for i, line in enumerate(open(os.path.join(gdir, fn),
                                       encoding='utf-8'), 1):
+            if fn == 'device.py' and i in door_lines:
+                continue
             code = line.split('#', 1)[0]
             if call.search(code):
                 hits.append(f'gpu/{fn}:{i}')
-    check('no file under gpu/ calls a GPUShader uniform_* method directly',
-          not hits, str(hits))
-    dsrc = open(os.path.join(gdir, 'device.py'), encoding='utf-8').read()
+    check('no file under gpu/ calls a GPUShader uniform_* method outside '
+          'the door (set_uniform, bind_sampler)', not hits, str(hits))
     door = dsrc.split('def set_uniform', 1)[1].split('\ndef ', 1)[0]
     check('device.set_uniform reaches the four setters by name '
           '(uniform_sampler, uniform_bool, uniform_int, uniform_float)',
@@ -766,6 +791,9 @@ def test_nothing_else_sets_a_uniform():
               'uniform_bool', 'uniform_float', 'uniform_int',
               'uniform_sampler']
           and 'getattr(shader, _UNIFORM_SETTERS[kind])(name, value)' in door)
+    check('... and hands every sampler to bind_sampler (R257)',
+          "if kind == 'sampler':\n            bind_sampler(shader, name, "
+          "value)" in door)
     for fn_name in ('_draw_in_bound', '_dispatch_compute_impl'):
         body = dsrc.split(f'def {fn_name}', 1)[1].split('\ndef ', 1)[0]
         check(f'{fn_name} sets its samplers and uniforms through the door',

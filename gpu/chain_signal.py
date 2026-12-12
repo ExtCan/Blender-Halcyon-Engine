@@ -208,12 +208,15 @@ def video_filter(frame, st, frame_no=0, seed=0, **_k):
     if line_sh is None:
         _chain._warn(f'VIDEO_FILTER on the CPU: {err}')
         return None
+    src_target, made = None, []
     try:
         src_tex = frame.source()
         src_target = frame.target
         frame.target = None            # the passes must not free it
         a = device.Target(w, h)
+        made.append(a)
         b = device.Target(w, h)
+        made.append(b)
         targets = [a, b]
         cur_tex = src_tex
         draws = []
@@ -236,6 +239,7 @@ def video_filter(frame, st, frame_no=0, seed=0, **_k):
         frame.stages.append('VIDEO_FILTER')
         return frame
     except Exception as exc:                                    # noqa: BLE001
+        _chain.put_back(frame, src_target, made)       # R257
         _chain._warn(f'VIDEO_FILTER fell back to the CPU: '
                      f'{type(exc).__name__}: {exc}')
         return None

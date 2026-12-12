@@ -361,8 +361,7 @@ def test_c094_limit_dynamic_range():
                   'lands bitwise on render._resolve',
                   _same(out, R._resolve(big, Wo, Ho, 2, st)))
     # the whole GPU road: the variant draws at ss 2, the frame within the
-    # shading twin's rounding (6e-6, alpha bitwise); at ss 1 the frame
-    # reads back by name before the CPU clamp
+    # shading twin's rounding (6e-6, alpha bitwise); at ss 1 too (R257)
     cpu, gpu, live, LF, dev = _gpu_road(aa_mode='SUPERSAMPLE', aa_samples=4,
                                         aa_clamp_samples=True,
                                         global_ambient=(1.0, 1.0, 1.0),
@@ -385,12 +384,20 @@ def test_c094_limit_dynamic_range():
                                         global_ambient=(1.0, 1.0, 1.0),
                                         global_ambient_level=3.0)
     d = float(np.abs(gpu[..., :3] - cpu[..., :3]).max())
-    check("at ss 1 the GPU road releases the frame by name ('sample clamp at "
-          "1 sample') and clips on the CPU: the frame within 6e-6, no RGB "
+    # R257: this check pinned the CPU road at ss 1 ("releases the frame by
+    # name ('sample clamp at 1 sample') and clips on the CPU"). The clamp
+    # at one sample is drawn on the resident frame now -- RESOLVE_C at one
+    # tap of weight 1.0, min(rgb, 1) -- so the frame stays on the GPU for
+    # the post chain and the real-time road; the picture is the same
+    check('at ss 1 the GPU road clips on the resident frame (RESOLVE_C at '
+          'one sample, nothing released): the frame within 6e-6, no RGB '
           'above 1.0, nothing left live',
-          'sample clamp at 1 sample' in str(LF.get('left_gpu', ''))
+          LF.get('resolve', {}).get('variant') == 'RESOLVE_C'
+          and LF.get('resolve', {}).get('ss') == 1
+          and not LF.get('left_gpu')
           and d <= 6e-6 and float(gpu[..., :3].max()) <= 1.0 and live == [],
-          f"left_gpu {LF.get('left_gpu')!r} max {d} peak {float(gpu[..., :3].max())}")
+          f"resolve {LF.get('resolve')} left_gpu {LF.get('left_gpu')!r} "
+          f"max {d} peak {float(gpu[..., :3].max())}")
 
     # (e) the matrix rows and the preset
     from .featurematrix import ROWS

@@ -71,6 +71,9 @@ def reset():
     for tex in _STATE.get('textures', {}).values():
         bury(tex)
     _STATE.get('textures', {}).clear()
+    # R257: the bind door's own texture (bind_sampler) belongs to the old
+    # driver world too; the next bind makes the new world's
+    bury(_STATE.pop('unbind_tex', None))
     for pool in _STATE.get('target_pool', {}).values():
         for off in pool:
             bury(off)
@@ -160,6 +163,72 @@ def compile_stage(name, fragment, vertex=None):
     out = _main(f'compiling {name}', _miss)
     _count_compile(t0)
     return out
+
+
+# ----------------------------------------------- uniform location 0, guarded
+#
+# R257 (the round's driver sweep, Blender 5.3.1 on Mesa llvmpipe, measured):
+# GPUShader.uniform_sampler binds the texture to the sampler's own unit and
+# then writes that unit, with glUniform1i, into uniform LOCATION 0 of the
+# linked program -- uniform_from_name answers 0 for every sampler of a
+# CreateInfo shader, active or compiled away. Location 0 is the first
+# active uniform: a push constant when the pass has one (Blender declares
+# them ahead of the samplers), else the first sampler the linker kept. So
+# every bind re-pointed that first sampler at the unit of the sampler bound
+# after it, and a pass that set nothing after its samplers drew with the
+# LAST bound texture in the first sampler's place; an int push constant in
+# location 0 held a sampler's unit until it was set again (a float one
+# refuses the int write and is left alone). The probes, read back: six
+# samplers each fed a texture holding its own index -- the first read the
+# last; with two of them compiled away, the first KEPT one read the last;
+# an int set before the binds read back the last unit. Of Halcyon's passes
+# the ink's -- the seeds, the mask, the relaxation, the end field -- set
+# samplers and nothing else: on the driver the seeds read the face normals
+# as triangle ids and the relaxation (whose first kept sampler is the dials
+# texture) read its own field as the dials, so every tapered, noisy or
+# drifting line inked the WHOLE frame black -- COMIC_PRINT came back 97%
+# black and the viewport's black-frame guard re-shaded it on the CPU on
+# every frame -- and the mask road drew its lines at the wrong pixels. The
+# fake device binds by name and never saw it, nor did the GLSL front-end.
+#
+# Every CreateInfo pass with a sampler now declares LOC0_GUARD first, an
+# int push constant its main() reads once (so the linker keeps it): the
+# guard is location 0, the binds write their units into it, and every
+# sampler and every real push constant keeps its own value. Its value is
+# never set and never equals the sentinel. Measured on the driver: the six
+# samplers each read their own texture with any two compiled away, an int
+# set before the binds read back its own value, and the ink's relaxation
+# matched its NumPy twin at every pixel.
+#
+# Which uniform a linker numbers 0 is the driver's choice. Mesa numbers
+# them in declaration order (measured). The guard is also FIRST BY NAME --
+# 'A0' sorts ahead of every letter and of the underscore, in either case,
+# and every other name Halcyon declares starts with a lower-case letter --
+# and it is the first statement of main(), so a linker that numbers by
+# name or by first use puts it at 0 as well. Unmeasured beyond Mesa;
+# tests/test_r257_loc0.py runs every pass through a model of each order.
+
+#: the guard's name (see above)
+LOC0_GUARD = 'A0_hal_loc0'
+_LOC0_READ = (f'    if ({LOC0_GUARD} == 1048576) return;   '
+              '// R257: device.LOC0_GUARD\n')
+
+
+def guard_location0(source):
+    """`source` with the guard's read as the first statement of main(), or
+    None when it has no main() (the caller then builds without the guard).
+    The guard's declaration is the CreateInfo's (push_constant), never the
+    source's. main() is found in the text with its comments blanked (the
+    offsets kept), so a main() quoted in a comment is never the one
+    patched."""
+    import re
+    blank = re.sub(r'//[^\n]*|/\*.*?\*/',
+                   lambda m: re.sub(r'[^\n]', ' ', m.group(0)),
+                   source, flags=re.S)
+    m = re.search(r'\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{', blank)
+    if m is None:
+        return None
+    return source[:m.end()] + '\n' + _LOC0_READ + source[m.end():]
 
 
 def compile_dynamic(name, fragment, spec):
@@ -295,13 +364,20 @@ def _compile_dynamic_miss(key, name, fragment, spec):
             info.fragment_out(0, 'VEC4', 'Color')
             for i, samp in enumerate(spec.get('samplers', ())):
                 info.sampler(i, 'FLOAT_2D', samp)
+            # R257: the location-0 guard, the first push constant
+            frag = strip_declarations(fragment)
+            guarded = guard_location0(frag) if spec.get('samplers') \
+                else None
+            if guarded is not None:
+                info.push_constant('INT', LOC0_GUARD)
+                frag = guarded
             kinds = {'floats': 'FLOAT', 'ints': 'INT', 'vec2': 'VEC2',
                      'vec3': 'VEC3'}
             for key_name, kind in kinds.items():
                 for pc in spec.get(key_name, ()):
                     info.push_constant(kind, pc)
             info.vertex_source(VERTEX_CORE)
-            info.fragment_source(strip_declarations(fragment))
+            info.fragment_source(frag)
             shader = gpu.shader.create_from_info(info)
             _STATE['shaders'][key] = shader
             return shader, None
@@ -388,13 +464,20 @@ def _build(name, fragment, vertex=None):
             info.fragment_out(0, 'VEC4', 'Color')
             for i, samp in enumerate(spec.get('samplers', ())):
                 info.sampler(i, 'FLOAT_2D', samp)
+            # R257: the location-0 guard, the first push constant
+            frag = body(name)
+            guarded = guard_location0(frag) if spec.get('samplers') \
+                else None
+            if guarded is not None:
+                info.push_constant('INT', LOC0_GUARD)
+                frag = guarded
             kinds = {'floats': 'FLOAT', 'ints': 'INT', 'vec2': 'VEC2',
                      'vec3': 'VEC3'}
             for key_name, kind in kinds.items():
                 for pc in spec.get(key_name, ()):
                     info.push_constant(kind, pc)
             info.vertex_source(VERTEX_CORE)
-            info.fragment_source(body(name))
+            info.fragment_source(frag)
             return gpu.shader.create_from_info(info), None
         except Exception as exc:                                # noqa: BLE001
             # R253: a single hand-over (see _compile_dynamic_miss)
@@ -815,7 +898,10 @@ def set_uniform(shader, kind, name, value):
     if entry is not None and name in entry[1]:
         return False
     try:
-        getattr(shader, _UNIFORM_SETTERS[kind])(name, value)
+        if kind == 'sampler':
+            bind_sampler(shader, name, value)
+        else:
+            getattr(shader, _UNIFORM_SETTERS[kind])(name, value)
     except ValueError as exc:
         if not uniform_was_stripped(exc):
             raise
@@ -824,6 +910,84 @@ def set_uniform(shader, kind, name, value):
         entry[1].add(name)
         return False
     return True
+
+
+# ----------------------------------------- the texture-unit cache, refreshed
+#
+# R257 (the round's driver sweeps, Blender 5.3.1 on Mesa llvmpipe): a
+# preset's whole frame now and then rasterised to NOTHING -- zero covered
+# pixels, the shading never ran, and the real-time road refused the frame
+# with no reason ('the frame did not shade on the GPU') -- or to part of
+# itself (4094 of 7761 pixels). Different presets in different sweeps,
+# never in a short one. The cause is Blender's GL state cache, measured:
+#
+#   * GLStateManager::texture_bind skips a bind whose texture name (and
+#     sampler state -- every Halcyon texture keeps the default one) equals
+#     what its cache holds for that unit ("Eliminate redundant binds");
+#   * ~GLTexture clears the cache only when the thread that drops the last
+#     reference has a GL context, and then only that context's cache --
+#     and a plain upload() that a render's worker thread holds dies on
+#     that worker, which has none. Its name goes to the orphan list and
+#     stays in the main context's cache;
+#   * the next context activation deletes the orphans, the driver recycles
+#     the names, and a new upload that draws a recycled name is bound to
+#     the unit that cached it... as a redundant bind. The unit keeps the
+#     old texture, or none. The compute rasteriser's tiles and bins
+#     samplers read an earlier frame's lists, or zeros (no triangle
+#     anywhere); any pass's sampler past unit 0 can read the same way.
+#     (Unit 0 mostly escaped: every texture creation re-dirties it.)
+#
+# The probe (three samplers on units 0..2, textures dropped on a worker
+# thread, a second window forcing activations): 3 of 6 rounds read an
+# earlier round's texture on unit 2; dropped on the main thread, 0 of 6.
+#
+# So every sampler bind goes through bind_sampler: the device's own 1x1
+# texture is bound to the unit first, which makes the real bind a CHANGE
+# the cache cannot skip. It lives all session, and while it lives no
+# other texture can carry its name -- so the real bind is a change even
+# when the 1x1 itself drew a recycled name (made after worker drops) and
+# its own bind was skipped (test_r257_bindcache, B). The probe's third
+# road, drops on the worker with a texture of its own bound first (this
+# door's technique): 0 of 6. One more uniform_sampler call per sampler
+# per draw; the GLSL sees only the real texture (nothing draws between
+# the two).
+
+def _unbind_texture():
+    """The device's own 1x1 texture (see above), made on first use where
+    the context lives; None where none can be made (a stand-in `gpu`
+    module, a GPU-less background session), and the bind is then the
+    plain one."""
+    tex = _STATE.get('unbind_tex')
+    if tex is not None:
+        return tex
+    # the module the caller's bind runs under (every door imports it
+    # before it binds); read, never imported here -- outside Blender
+    # there is none, and a failed import is not cached
+    gpu = sys.modules.get('gpu')
+    if gpu is None:
+        return None
+    try:
+        buf = gpu.types.Buffer('FLOAT', 4, [0.0, 0.0, 0.0, 0.0])
+        tex = gpu.types.GPUTexture((1, 1), format='RGBA32F', data=buf)
+    except Exception:                                           # noqa: BLE001
+        return None
+    bury(buf)      # the staging memory outlives the transfer (upload's rule)
+    _STATE['unbind_tex'] = tex
+    return tex
+
+
+def bind_sampler(shader, name, tex):
+    """shader.uniform_sampler(name, tex), past Blender's GL bind cache.
+
+    The device's own texture is bound to the sampler's unit first, so the
+    second call always changes the unit and is always applied -- however
+    stale the cache's entry for that unit (see the note above). Main
+    thread, inside a crossing (set_uniform's callers), or a draw callback
+    (engine.py's blit)."""
+    hold = _unbind_texture()
+    if hold is not None and hold is not tex:
+        shader.uniform_sampler(name, hold)
+    shader.uniform_sampler(name, tex)
 
 
 def stripped_stats():
@@ -1143,9 +1307,15 @@ def _compile_compute_miss(key, name, source, samplers, floats, images,
                        qualifiers={'WRITE'})
         for i, sname in enumerate(samplers):
             info.sampler(i, 'FLOAT_2D', sname)
+        # R257: the location-0 guard, the first push constant
+        comp = strip_declarations(source)
+        guarded = guard_location0(comp) if samplers else None
+        if guarded is not None:
+            info.push_constant('INT', LOC0_GUARD)
+            comp = guarded
         for pc in floats:
             info.push_constant('FLOAT', pc)
-        info.compute_source(strip_declarations(source))
+        info.compute_source(comp)
         shader = gpu.shader.create_from_info(info)
         _STATE['shaders'][key] = shader
         return shader, None
@@ -1308,6 +1478,13 @@ def _compile_mesh_miss(key, name, vertex, fragment, spec):
         info.fragment_out(0, 'VEC4', 'Color')
         for i, samp in enumerate(spec.get('samplers', ())):
             info.sampler(i, 'FLOAT_2D', samp)
+        # R257: the location-0 guard, the first push constant, read in
+        # both stages (the linker numbers the vertex stage's uniforms too)
+        vguard = guard_location0(vertex) if spec.get('samplers') else None
+        fguard = guard_location0(fragment) if vguard is not None else None
+        if vguard is not None and fguard is not None:
+            info.push_constant('INT', LOC0_GUARD)
+            vertex, fragment = vguard, fguard
         for key_name, kind in (('floats', 'FLOAT'), ('vec2', 'VEC2'),
                                ('vec3', 'VEC3'), ('vec4', 'VEC4')):
             for pc in spec.get(key_name, ()):

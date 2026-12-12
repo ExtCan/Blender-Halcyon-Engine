@@ -4,6 +4,249 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.95.0] — 2026-12-12
+
+### The real-time road on a real driver (R257)
+
+- **What was asked.** "Create an offshoot branch of the real time branch and
+  try to finish the work." The real-time branch is 1.93's: the rendered
+  viewport navigates in real time, toward the request it answered ("I want
+  this running at full speed, full power, max res"). Its own list of what
+  was left began with "No driver has drawn the real-time road" and went on
+  to the PlayStation presets' near clip, ordering-table limit and
+  framebuffer format and the CPU work a moving frame pays; its refusals
+  named the depth encodings and the post stages that run on the CPU.
+- **What was done.** The branch took the two rounds that had grown from it
+  (1.93's empty-side blends and 1.94's Principled maps), and then, for the
+  first time, the real-time road ran on a driver: Blender 5.3.1 with Halcyon
+  installed, its rendered viewport orbited by a script, preset after preset,
+  on Mesa's llvmpipe (OpenGL 4.5 core, a software rasteriser: the machine
+  had no graphics card). The first run found that Blender's startup scene
+  never armed. That is fixed, and so are the things the 121 presets ran
+  into, in the order the driver met them: what a frame proves about the
+  hardware, Near Clip: Reject and the ordering table's size limit, the depth
+  encodings, a palette-cell stage that held the driver for a second, NOISE
+  at a bit depth, the framebuffer formats, the interlace and LightWave's
+  sample clamp. On the driver, over Blender's startup scene and a ground
+  plane, 78 of the 122 configurations (the 121 presets and Blender's
+  defaults) now arm and stay armed through the audit, from 59 (60 armed) on
+  the tree this round started from, and the other 44 navigate on drafts,
+  each with its reason. The write-up, with every driver table, is
+  `docs-dev/r257/realtime.md`; the tests are `tests/test_r257_realtime.py`
+  (17 tests), `tests/test_r257_framebuffer.py` (14),
+  `tests/test_r257_interlace.py` (6), `tests/test_r257_resident.py` (5),
+  `tests/test_r257_loc0.py` (6) and `tests/test_r257_bindcache.py` (5),
+  registered in `tests/run_all.py`.
+- **How to read this.** "On the driver" means llvmpipe in a real Blender: a
+  real OpenGL implementation, real GLSL compilation, real depth tests and
+  fill rules, the add-on's own viewport code end to end. It is not a
+  graphics card. What NVIDIA, AMD, Intel and Apple drivers do with the same
+  calls is still unmeasured, and the trial, the audits and the slow valve
+  are still what stands between such a driver and a wrong picture.
+
+#### What the driver showed, and what was fixed (Device: GPU, the moving view)
+
+- **Blender's startup scene never armed.** The trial waited for a frame
+  where 5 % of the pixels show geometry before it would learn the driver's
+  orientation, and the default cube is 1 % of a rendered viewport: the panel
+  said `only 1% of the frame shows geometry` at every rest. Every share the
+  trial and the audits take is now taken over the whole frame AND over the
+  pixels that show a triangle (5 % of those), and 64 such pixels are enough
+  to prove an orientation. The same change closes a hole: a small object on
+  a wide sky could have passed with every one of its pixels wrong. On the
+  driver the startup scene arms at the first rest; its moving frames take 7
+  to 11 ms at 286 x 196.
+- **Half-way cases round to even.** A vertex exactly half-way between two
+  snap-grid points, and a depth exactly half-way between two z-buffer steps,
+  rounded half up in the real-time road's own vertex and fragment programs
+  (`floor(x + 0.5)`) and half to even in `core/raster` and the GPU device's
+  raster, which draw the frame at rest: a moving frame one pixel from it on
+  such corners. Both are `roundEven` now. Found by reading the code, not by
+  the driver: the startup scene puts no corner exactly half-way.
+- **Near Clip: Reject and the ordering table's polygon size limit draw.**
+  The triangles they drop are decided per frame by the camera raster's own
+  functions and handed to the vertex stage, which sends a dropped triangle
+  out of the clip volume whole. PSX and PSX_HIRES arm on the driver.
+- **The depth encodings draw.** N64_FLOAT18, the GameCube's compressed
+  depth, W_FIXED and VOODOO_W16: the hardware's depth test compares the
+  encoding's code, the kernel road's own arithmetic, as the CPU's fill
+  does, ties included. XBOX and RENDERWARE_XBOX arm on the driver, and so do
+  the GameCube, Wii and Voodoo looks with their framebuffer formats.
+- **A palette-cell frame held the driver for a second.** C64's moving
+  frame took 690 to 1,021 ms of driver time on llvmpipe: the cell fit
+  fetched every pixel once per candidate colour set. It fetches each pixel
+  once now (the same integers in the same sums): 113 to 184 ms for C64, 22
+  to 30 ms for MSX1, which had been refused on C64's verdict.
+- **NOISE at a bit depth stays on the GPU.** On the CPU it is the plain
+  level snap, bit for bit (no threshold map exists for it), so the GPU's
+  level snap draws it; the palette road's NOISE is a seeded stream and stays
+  on the CPU by name. BLENDER_241 and BLENDER_INTERNAL arm.
+- **The framebuffer formats pack on the GPU.** A 16-bit buffer truncates
+  the opaque frame too, and that pack ran on the CPU, so the frame came
+  down in the middle of every GPU chain that had a format: the GameCube's
+  and the Wii's, the Voodoo's, the PS2's. The FB_PACK stage packs it on
+  the GPU, step for step the CPU's (its rounding, its dither matrices, its
+  integer shifts). It is bitwise the CPU's pack in the simulator and on
+  llvmpipe in all 30 cases measured: five formats counting NONE, both
+  dither settings, three sizes. Run Self Test measures it on your driver.
+  A frame holding a NaN packs on the CPU, by name, because the CPU turns
+  a NaN into a platform's integer and the stage into 0. GAMECUBE, WII,
+  RENDERWARE_GC, VOODOO and VOODOO2 arm, and so do PS2 and RENDERWARE_PS2
+  with the interlace (their edge smoothing runs only at F12).
+- **The interlace is a GPU stage.** FIELDS and BLEND, bitwise the CPU's, in
+  the simulator and on llvmpipe, and Run Self Test measures both modes on
+  your driver. It draws while the frame is on the GPU; a frame an earlier
+  stage already brought down interlaces on the array as before, so no
+  preset crosses the bus more than it did and six cross less. PAL_TV,
+  SGI_BROADCAST and SVIDEO arm, and, with the framebuffer pack, so do PS2
+  and RENDERWARE_PS2.
+- **LightWave's sample clamp at one sample stays on the GPU.** The clip of
+  the single pass is the resolve's clamp variant at one tap (`min(rgb, 1)`):
+  the CPU's numbers, with one bit pattern apart (a -0.0 comes back +0.0,
+  the resolve's sum starting at zero). LIGHTWAVE_56 arms.
+
+#### Fixed on Device: GPU (found by the round's review and its driver sweeps)
+
+- **Geometry sunk below a Mode 7 floor showed through it in the final
+  picture.** The analytic ground plane is drawn over anything sunk below
+  a sky model's floor, on the CPU, and that pass never let go of the
+  GPU's copy of the frame: the post chain went on from the copy, without
+  the plane (331 pixels of a test scene, 0.88 off). It lets go now, by
+  name (`ground plane over geometry`), and the picture is the CPU
+  device's. With a framebuffer format, this round's GPU pack would have
+  carried the stale copy into the render itself, which is how the review
+  found it.
+- **A render region with the outline on showed the shaded ring outside
+  the rect, and a stale picture inside it.** The region shades a ring of
+  context around its rect, which the end of the render cuts away on the
+  CPU. The GPU ink drew over the frame after its copy had been let go, and
+  kept its own copy, ring included, which the post chain went on from:
+  inside the rect off by up to 0.2 with a glow, outside up to 0.92 (the
+  viewport's border mode shows the colour there), and up to 1.0 with no
+  post stage at all. The end of the render now lets the GPU's copy go
+  before the cut, by name (`render region (the context ring is cut on the
+  CPU)`). Tests: `tests/test_r257_resident.py`. An audit of every place
+  that draws over the GPU's copy, 2,279 configurations on the suite's
+  fake device, found no other picture this happens to.
+- **A GPU post stage that could not get a working target drew over an old
+  picture.** NTSC, the matte glow, MPEG-1, the Voodoo filter and the tape
+  set the frame aside while they make their working targets. When the driver
+  refused one (short of memory, say), the stage fell back to the CPU on the
+  picture as it was before the GPU stages that had already drawn, and the
+  GPU's copy stayed allocated. With one allocation made to fail on the
+  suite's fake device, VIDEO_CD's, VHS's, VOODOO's and PAL_TV's post
+  pictures were wrong almost everywhere, by up to 0.5. The stage puts the
+  frame back now, as the palette cells always did, and every such stage, the
+  cells included, frees the working targets it made. Tests:
+  `tests/test_r257_resident.py`.
+- **On OpenGL, the GPU drew the lines of 9 of the 15 inked presets wrong, at
+  F12 too.** On llvmpipe six rendered 100 % black (COMIC_PRINT, CEL_OVA_80S,
+  CEL_ANIME_MOVIE_80S, CEL_DIGITAL_00S, CEL_ANIME_MODERN, CEL_FLAT_10S),
+  CEL_TV_70S had nearly every pixel wrong, and NDS and CEL_VHS_80S drew
+  their lines at the wrong pixels. In the viewport the black-frame guard
+  caught four of them and re-shaded them on the CPU at every refine. The
+  other six of the 15 draw their lines on the CPU. Blender's
+  `uniform_sampler` on its OpenGL backend writes the texture unit it binds
+  into uniform location 0 of the shader, and location 0 is the shader's
+  first active uniform. The ink's passes bind several textures and set
+  nothing after them, so their first texture was read from the last one's
+  unit: the relaxation read its own field as its dials and drew lines
+  everywhere. Every Halcyon shader that samples a texture now declares a
+  guard uniform first, which takes those writes. On llvmpipe all 15 inked
+  presets' GPU frames are the CPU's (at most 4.7e-6 apart), and Run Self
+  Test's GPU stages table reads as it did. The guard is declared first,
+  sorts first by name and is read first in `main()`, so a driver that
+  numbers uniforms by declaration, by name or by first use gives it
+  location 0. Only Mesa's numbering was measured, and
+  `tests/test_r257_loc0.py` runs every pass through models of declaration
+  and name order.
+- **On OpenGL, the GPU's rasteriser now and then read an earlier frame's
+  triangle lists, or none.** The frame came out with part of its geometry
+  missing, or all of it. In the viewport, a frame with nothing covered was
+  refused with no reason given (`the frame did not shade on the GPU`). Four
+  of the last five full driver sweeps before the fix show it, at
+  RENDERWARE_GC, RENDERWARE_PS2, RENDERWARE_XBOX and VGA_13H, and so do two
+  earlier ones, both on 1.94.0. An F12 render drops these textures the same
+  way, so its raster can read stale lists too; none was seen. Blender's
+  OpenGL backend skips a bind when its cache says the unit already holds a
+  texture of that GL name and sampler state. A texture that dies on a thread
+  with no GL context, as the uploads a render's worker thread drops do,
+  stays in that cache after its name is freed, so a later upload that draws
+  the freed name is not bound when it lands on the unit that cached it.
+  Every sampler bind now binds the device's own 1 x 1 texture first, so the
+  real bind always changes the unit. Run on llvmpipe from a worker thread,
+  Halcyon's rasteriser was wrong in 23 of 40 rounds without this and in 0 of
+  190 with it; Run Self Test's GPU stages table and the inked presets read
+  as they did. Tests: `tests/test_r257_bindcache.py`.
+
+#### What changes when you update
+
+- **Pictures on Device: CPU: none**, at F12 or in the viewport.
+- **Pictures on Device: GPU, at F12 and at rest: none but the fixes above**,
+  which make them the CPU device's (on OpenGL, nine inked presets', and any
+  frame whose raster read an old frame's lists). Four stages that ran on the
+  CPU in the middle of a GPU frame -- the framebuffer pack of an opaque
+  frame, the interlace, the clamp at one sample, NOISE at a bit depth --
+  draw on the GPU, and draw the CPU's picture bit for bit (the clamp hands
+  a -0.0 back as +0.0, the same number). The frame stays on the GPU through
+  them, so none of them brings it down any more, except the pack in a band
+  or a render region or of a frame holding a NaN, which runs on the CPU by
+  name. A frame another stage brings down, such as the PS2's edge smoothing
+  at F12 or the composite on VHS, still comes down there.
+- **A moving view on Device: GPU** is drawn by the hardware for many more
+  presets (78 of 122 configurations on the driver, from 59).
+- **The console and the Performance panel** name the same reasons as
+  before, and the releases this round names (`ground plane over
+  geometry`, `render region (the context ring is cut on the CPU)`, a frame
+  holding a NaN packed on the CPU); the reasons this round removed are
+  gone.
+
+#### Not right yet
+
+- **No graphics card has drawn the real-time road.** llvmpipe is a real
+  OpenGL implementation on the CPU. What a card can still say: its fill rule
+  against the CPU's on shared edges (on Blender's startup scene llvmpipe's
+  agrees on all but at most one pixel in about 31,000, and on all but 1 to
+  12 in about 499,000 at full size; on a heavy scene of 42,494 triangles the
+  triangle ids were 28 to 35 pixels apart in about 46,000, which was not
+  looked into), whether every backend honours a written depth and
+  `no_perspective` (Vulkan and Metal were not run), what forty full-screen
+  passes cost at 1920 x 1080, and whether the zero-delay timer runs before
+  the redraw it feeds.
+- **44 configurations still navigate on drafts, by name.** By reason: the
+  error-diffusion dithers (12, by design), the painted line of the cel and
+  comic looks (10), NTSC's dot crawl and the GPU ink's depth seeds (3 each),
+  JPEG, Screen Door and wireframes (2 each), and ten reasons of one preset
+  each, GTA_PS2's CRTC feedback and N64's coverage anti-aliasing among them.
+- **GTA_PS2** keeps its CRTC output for the next frame's blend (the
+  motion-blur trails), which a replayed frame does not carry.
+- **On the suite's fake device, 15 of 2,279 configurations draw a GPU
+  picture a few pixels from the CPU's**, as they did before this round:
+  Summed Area filtering (1 pixel), the RF modulator (4 to 13 pixels by
+  1/64), VIDEO_CD (50 pixels, up to 0.053), affine mapping with subdivision
+  at Supersample 4 (1 pixel), and three shading models and the N64 3-point
+  mip blend under a 16-bit framebuffer (1 to 41 pixels, one level, where the
+  shading's float rounding lands a value on the other side of it).
+- **The palette-cell looks are over the 25 ms budget on llvmpipe** (C64 117
+  to 188 ms a moving frame) and inside the 200 ms valve.
+- **Vertex-rate, face-rate and Painter's looks arm on light scenes only**:
+  the corner light that follows the camera and the polygon order are still
+  computed on the CPU for every moving frame.
+- **Seen once and not reproduced:** in one long driver session, the GPU
+  compute rasteriser (the GPU Rasteriser, on by default with Device: GPU)
+  did not return from one dispatch for over five minutes, after eleven
+  cel-shaded presets had run in the same session. Its inputs were sane (a
+  tile holds at most the scene's 14 triangles); the same preset in a fresh
+  session, and in every later run, returned at once. The texture-cache
+  flaw above is one candidate, since a tile-range sampler left holding
+  another pass's texture reads its numbers as each tile's start and count,
+  but that is not proven. If Blender stops responding with the GPU
+  Rasteriser on, the console line before it is the report I need.
+- **Blender's texture-unit cache outside Halcyon's own binds.** A texture
+  that dies on a worker thread still leaves its name in Blender's cache,
+  and a bind Blender makes for itself could meet a recycled one. None was
+  seen.
+
 ## [1.94.0] — 2026-12-06
 
 ### A Principled BSDF's maps shade on the card (R256)

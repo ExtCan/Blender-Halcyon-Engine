@@ -665,8 +665,10 @@ def test_c018_gpu_twin():
     st = _st(transparency='NONE', framebuffer='PS2_CT16')
     gpu, cpu, routing, live, out, lf = twin(lambda s: demo_scene(s, with_texture=False), st)
     d = float(np.abs(gpu - cpu).max())
-    check("NONE + PS2_CT16: the frame left the GPU by name ('framebuffer format')",
-          lf.get('left_gpu') == 'framebuffer format', str(lf.get('left_gpu')))
+    check("NONE + PS2_CT16: the frame stays on the GPU through the pack (R257: "
+          "the FB_PACK stage; 'framebuffer' kept, nothing left the GPU)",
+          'framebuffer' in (lf.get('kept') or []) and not lf.get('left_gpu'),
+          f"kept {lf.get('kept')}, left {lf.get('left_gpu')!r}")
     check('...and the fake-device frame is bitwise the CPU frame', d == 0.0,
           f'max {d:.3g}')
     check('...nothing left live', live == [])

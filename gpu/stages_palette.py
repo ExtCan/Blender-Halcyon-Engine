@@ -397,6 +397,13 @@ void main()
 # A partial cell at the top or right edge is the pixels it has. Strict <
 # counting up = np.argmin's lowest index. Measured through the CELLS
 # pair; never drawn on its own.
+#
+# R257: the cell's pixels are fetched, perturbed and rounded ONCE, and
+# each set's colours fetched once per set -- 1.93.0 did both inside the
+# loop over the sets, for every pixel (a C64 multicolour cell: 560 sets
+# x 32 pixels x 6 fetches; a frame of them held a software driver for a
+# second). The same integers in the same sums: a reordering, not a
+# change of the arithmetic.
 CELLS_FIT = """
 uniform sampler2D source;
 uniform sampler2D sets;
@@ -420,46 +427,54 @@ void main()
     int y0 = cp.y * cell_h;
     int W = int(frame_size.x);
     int H = int(frame_size.y);
+    ivec3 px[64];
+    int npx = 0;
+    for (int j = 0; j < 8; j++) {
+        if (j >= cell_h) { break; }
+        for (int i = 0; i < 8; i++) {
+            if (i >= cell_w) { break; }
+            int x = x0 + i;
+            int y = y0 + j;
+            if (x < W && y < H) {
+                vec4 t = texelFetch(source, ivec2(x, y), 0);
+                vec3 c = t.rgb;
+                if (dither_on == 1) {
+                    float d = texelFetch(tile, ivec2(x & tile_mask, y & tile_mask), 0).r;
+                    d = d - 0.5;
+                    d = d * strength;
+                    d = d * spacing;
+                    c = c + vec3(d);
+                }
+                c = clamp(c, vec3(0.0), vec3(1.0));
+                c = c * 255.0;
+                c = roundEven(c);
+                px[npx] = ivec3(int(c.r), int(c.g), int(c.b));
+                npx = npx + 1;
+            }
+        }
+    }
     int best = 0;
     int best_cost = 2147483647;
+    ivec3 e[4];
     for (int k = 0; k < 560; k++) {
         if (k >= n_sets) { break; }
+        for (int s = 0; s < 4; s++) {
+            if (s >= n_colors) { break; }
+            vec4 f = texelFetch(sets, ivec2(k, s), 0);
+            e[s] = ivec3(int(f.r), int(f.g), int(f.b));
+        }
         int cost = 0;
-        for (int j = 0; j < 8; j++) {
-            if (j >= cell_h) { break; }
-            for (int i = 0; i < 8; i++) {
-                if (i >= cell_w) { break; }
-                int x = x0 + i;
-                int y = y0 + j;
-                if (x < W && y < H) {
-                    vec4 t = texelFetch(source, ivec2(x, y), 0);
-                    vec3 c = t.rgb;
-                    if (dither_on == 1) {
-                        float d = texelFetch(tile, ivec2(x & tile_mask, y & tile_mask), 0).r;
-                        d = d - 0.5;
-                        d = d * strength;
-                        d = d * spacing;
-                        c = c + vec3(d);
-                    }
-                    c = clamp(c, vec3(0.0), vec3(1.0));
-                    c = c * 255.0;
-                    c = roundEven(c);
-                    int r = int(c.r);
-                    int g = int(c.g);
-                    int b = int(c.b);
-                    int dmin = 2147483647;
-                    for (int s = 0; s < 4; s++) {
-                        if (s >= n_colors) { break; }
-                        vec4 e = texelFetch(sets, ivec2(k, s), 0);
-                        int dr = r - int(e.r);
-                        int dg = g - int(e.g);
-                        int db = b - int(e.b);
-                        int dd = dr * dr + dg * dg + db * db;
-                        if (dd < dmin) { dmin = dd; }
-                    }
-                    cost = cost + dmin;
-                }
+        for (int q = 0; q < 64; q++) {
+            if (q >= npx) { break; }
+            ivec3 c8 = px[q];
+            int dmin = 2147483647;
+            for (int s = 0; s < 4; s++) {
+                if (s >= n_colors) { break; }
+                ivec3 dv = c8 - e[s];
+                int dd = dv.r * dv.r + dv.g * dv.g + dv.b * dv.b;
+                if (dd < dmin) { dmin = dd; }
             }
+            cost = cost + dmin;
         }
         if (cost < best_cost) { best_cost = cost; best = k; }
     }

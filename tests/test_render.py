@@ -38165,11 +38165,21 @@ def test_gpu_post_resident():
              {'color_depth': '4', 'dither': 'NOISE'}, 'NOISE'),
             ('an adaptive palette with Lock Palette off',
              {'color_depth': '8', 'palette_lock': False}, 'Lock Palette'),
-            ('a Blue Noise dither', {'dither': 'NOISE'}, 'NOISE dither'),
             ('Floyd-Steinberg', {'dither': 'FLOYD'}, 'FLOYD dither')):
         why = chain.quant_refusal(settings(**kw))
         check(f'quant_refusal names {label} as a CPU road',
               why is not None and word in why, str(why))
+    # R257: the list above held
+    #     ('a Blue Noise dither', {'dither': 'NOISE'}, 'NOISE dither'),
+    # a refusal at the default 24 bits. The CPU's NOISE at a bit depth is
+    # DI.ordered_bits with no threshold map (DI.threshold_map has none for
+    # NOISE): the level snap itself, bit for bit, so the QUANT stage draws
+    # it. The palette road's NOISE (DI.noise_dither, a seeded stream)
+    # still refuses by name: the 4-bit row above
+    check('quant_refusal: a Blue Noise dither at a bit depth is the GPU '
+          "stage (None; the CPU's NOISE there is the level snap itself)",
+          chain.quant_refusal(settings(dither='NOISE')) is None,
+          str(chain.quant_refusal(settings(dither='NOISE'))))
     check('quant_refusal: every plain bit depth without a dither is the GPU '
           'stage (None)', all(chain.quant_refusal(settings(color_depth=d))
                               is None for d in ('32', '24', '16', '15',

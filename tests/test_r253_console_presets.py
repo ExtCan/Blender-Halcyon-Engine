@@ -366,8 +366,10 @@ def test_console_presets_on_the_gpu():
     # the stages the shading simulator does not run, with their roads
     NEUTRAL = (
         ('depth_sort', 'ZBUFFER', "the GPU rasteriser's painter's sort"),
-        ('framebuffer', 'NONE', "the composite's framebuffer format (CPU on "
-                                "both roads, named by gpu/frame.edited)"),
+        ('framebuffer', 'NONE', "the framebuffer format (the composite's "
+                                "pack on the CPU on both roads, named by "
+                                "gpu/frame.edited; an opaque frame's the "
+                                "FB_PACK stage since R257)"),
         ('depth_encoding', 'LINEAR', "the GPU raster kernel's depth encoding"),
         ('pixel_center', 'HALF', "the GPU raster kernel's pixel centre"),
         ('aa_mode', 'NONE', "the edge / supersample pass after shading"),

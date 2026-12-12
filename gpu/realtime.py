@@ -89,10 +89,19 @@ SLOW_FRAMES = 3
 # The orientations the geometry pass may need on a driver: (front_cw,
 # yflip). The first that reproduces the CPU's G-buffer is the session's.
 FLIPS = ((False, 1.0), (True, 1.0), (True, -1.0), (False, -1.0))
-# A frame proves an orientation only when it shows something: below this
-# share of covered pixels every candidate "agrees" (IDS_SHARE of an empty
-# sky), so the question waits for a frame that can answer it.
-COVER_MIN = 0.05
+# A frame proves an orientation, or a frame structure, only where it
+# shows geometry. 1.93.0 asked for 5 % of the frame before the first
+# orientation was known and nothing after it, and measured every share
+# against the whole frame -- so Blender's own startup scene (the cube, 1 %
+# of a rendered viewport) never armed on a real driver, and a small
+# object on a wide sky could have passed with every one of its pixels
+# wrong. Every share is now taken twice: over the whole frame
+# (IDS_SHARE, TRIAL_SHARE, as before) and over the pixels where a
+# G-buffer shows a triangle (COVER_SHARE). Below COVER_MIN_PX such pixels
+# the frame cannot tell one orientation from another, nor a pass replayed
+# right from one replayed wrong: nobody's verdict, the next refine asks.
+COVER_MIN_PX = 64
+COVER_SHARE = 0.05
 # Frame structures whose hardware G-buffer agreed under NO orientation,
 # while none has ever agreed: past this many the driver is the suspect,
 # not the frames, and the road is off for the session.
@@ -146,9 +155,10 @@ void main()
     vec4 c = vec4(dot(hal_m0, p), dot(hal_m1, p), dot(hal_m2, p),
                   dot(hal_m3, p));
     if ((hal_view.z > 0.0 || hal_view.w != 0.0) && c.w > 0.00001) {
-        vec2 s = (c.xy / c.w * 0.5 + 0.5) * hal_view.xy;
+        float iw = 1.0 / c.w;
+        vec2 s = (c.xy * iw * 0.5 + 0.5) * hal_view.xy;
         if (hal_view.z > 0.0) {
-            s = floor(s / hal_view.z + 0.5) * hal_view.z;
+            s = roundEven(s / hal_view.z) * hal_view.z;
         }
         s = s + vec2(hal_view.w);
         c.xy = (s / hal_view.xy * 2.0 - 1.0) * c.w;
@@ -176,17 +186,81 @@ _TAIL_P = """    int ti = int(hal_tc.x + 0.5);
     gl_Position = key < 0.0 ? vec4(2.0, 2.0, 2.0, 1.0)
                             : vec4(c.xy, min(c.z, c.w), c.w);"""
 
+# Near Clip: Reject (C027) and the ordering table's polygon size limit
+# (C004) drop WHOLE triangles by where this camera puts them. Which ones
+# is decided per frame on the CPU by core/raster's own functions
+# (frame_drops: the decision is a handful of compares per triangle, and
+# the size limit measures the polygon the guard clip LEFT, which no
+# vertex stage sees) and read here per triangle: a dropped one leaves
+# the clip volume whole, as the ordering table's far bucket does. A
+# painter's frame folds the same verdict into its order texture
+_TAIL_D = """    int ti = int(hal_tc.x + 0.5);
+    int side = int(hal_kside + 0.5);
+    float keep = texelFetch(hal_keep, ivec2(ti % side, ti / side), 0).r;
+    hal_zw = c.zw;
+    gl_Position = keep < 0.5 ? vec4(2.0, 2.0, 2.0, 1.0)
+                             : vec4(c.xy, min(c.z, c.w), c.w);"""
+
+# A depth encoding (C007 / C026 / C075: N64_FLOAT18, the GameCube's
+# compressed z, W_FIXED, VOODOO_W16) makes the z-buffer compare the
+# encoding's CODE, as core/raster's fill does: the code is the kernel
+# road's own hal_zkey (gpu/craster, cut from its text by _zkey_source --
+# one copy of the arithmetic for both GPU roads) of this fragment's NDC
+# z and 1/w, and the depth written is that integer times a power of two
+# (hal_zkscale) -- exact in float32, every code below 0.5 as the clear's
+# 1.0 needs, and distinct codes stay distinct in a 24-bit unorm buffer
+# wherever the codes fit 23 bits (zk_scale). Equal codes are a tie, and
+# the depth test's LESS keeps the first-drawn, lowest triangle: the
+# fill's named tie rule. LINEAR is the quantised NDC depth, unchanged
 _FRAG_Z = """
+ZKEY
 void main()
 {
-    float d = hal_zw.x / hal_zw.y * 0.5 + 0.5;
-    if (hal_zq > 0.0) {
-        d = floor(d * hal_zq + 0.5) / hal_zq;
+    float d;
+    if (hal_zenc > 0.5) {
+        float v;
+        float stepc;
+        float key = hal_zkey(hal_zw.x / hal_zw.y, 1.0 / hal_zw.y, v, stepc);
+        d = key * hal_zkscale;
+    } else {
+        d = hal_zw.x / hal_zw.y * 0.5 + 0.5;
+        if (hal_zq > 0.0) {
+            d = roundEven(d * hal_zq) / hal_zq;
+        }
+        d = d * 0.5;
     }
-    gl_FragDepth = clamp(d * 0.5, 0.0, 1.0);
+    gl_FragDepth = clamp(d, 0.0, 1.0);
     Color = BARY;
 }
 """
+
+#: the encoding uniforms a z-buffer pass declares (hal_zkey reads the
+#: first four by these names)
+ZENC_FLOATS = ('hal_zenc', 'hal_wnear', 'hal_wrange', 'hal_wsteps',
+               'hal_zkscale')
+
+
+def _zkey_source():
+    """gpu/craster's encoding functions (hal_zkey_n64, _gc, _w, _voodoo
+    and the hal_zkey dispatch), cut from the kernel's own text."""
+    from . import craster
+    src = craster._KERNEL_TEMPLATE
+    return src[src.index('// C007: the RDP'):src.index('vec4 hal_rc_fetch')]
+
+
+def zk_scale(enc, depth_bits):
+    """The power of two a code is written at: 2^-24 when every code of
+    `enc` fits 23 bits (N64_FLOAT18's 18, VOODOO_W16's 16, W_FIXED below
+    24 bits) -- then a 24-bit unorm depth buffer keeps each code apart
+    -- else 2^-25, which keeps 24-bit codes below the clear (a float
+    buffer keeps them apart; a 24-bit unorm one pairs neighbours, a
+    one-code tie the trial's ids measure)."""
+    enc = str(enc)
+    if enc in ('N64_FLOAT18', 'VOODOO_W16'):
+        return 2.0 ** -24
+    if enc == 'W_FIXED' and min(int(depth_bits), 24) <= 23:
+        return 2.0 ** -24
+    return 2.0 ** -25
 
 _FRAG_P = """
 void main()
@@ -201,11 +275,17 @@ _BARY = 'vec4(hal_b.x, hal_b.y, 1.0 - hal_b.x - hal_b.y, ' \
 _BARY_LIN = 'vec4(hal_b, floor(hal_tid + 0.5))'
 
 
-def mesh_program(lin=False, painters=False):
+def mesh_program(lin=False, painters=False, drops=False):
     """(name, vertex, fragment, spec) of one ids pass: `lin` writes the
     screen-linear barycentrics (affine texture mode's second texture),
-    `painters` takes the depth from the polygon-order texture."""
-    name = 'HAL_RT_' + ('LIN' if lin else 'IDS') + ('_P' if painters else '')
+    `painters` takes the depth from the polygon-order texture, `drops`
+    reads which triangles this frame drops whole (Near Clip: Reject,
+    the ordering table's size limit) from a texture of verdicts -- a
+    painter's pass reads them from its order texture, so `drops` is a
+    z-buffer pass's variant only."""
+    drops = bool(drops) and not painters
+    name = 'HAL_RT_' + ('LIN' if lin else 'IDS') + ('_P' if painters else '') \
+        + ('_D' if drops else '')
     iface = [('no_perspective' if lin else 'smooth', 'VEC3', 'hal_b'),
              ('flat', 'FLOAT', 'hal_tid')]
     spec = {'vertex_in': [('VEC3', 'pos'), ('VEC2', 'hal_tc')],
@@ -218,17 +298,106 @@ def mesh_program(lin=False, painters=False):
     else:
         iface.append(('smooth', 'VEC2', 'hal_zw'))
         spec['floats'].append('hal_zq')
+        spec['floats'].extend(ZENC_FLOATS)
+    if drops:
+        spec['samplers'].append('hal_keep')
+        spec['floats'].append('hal_kside')
     spec['interface'] = iface
-    vert = _VERT.replace('TAIL', _TAIL_P if painters else _TAIL_Z)
-    frag = (_FRAG_P if painters else _FRAG_Z).replace(
-        'BARY', _BARY_LIN if lin else _BARY)
+    vert = _VERT.replace('TAIL', _TAIL_P if painters else (
+        _TAIL_D if drops else _TAIL_Z))
+    if painters:
+        frag = _FRAG_P
+    else:
+        frag = _FRAG_Z.replace('ZKEY', _zkey_source())
+    frag = frag.replace('BARY', _BARY_LIN if lin else _BARY)
     return name, vert, frag, spec
 
 
-#: the four programs by name (the suite's fake device recognises its
-#: twins by these names)
-MESH_PROGRAMS = {mesh_program(l, p)[0]: (l, p)
-                 for l in (False, True) for p in (False, True)}
+#: the six programs by name (the suite's fake device recognises its
+#: twins by these names): ids or screen-linear, z-buffer or painter's,
+#: and the z-buffer's two with per-frame drops
+MESH_PROGRAMS = {mesh_program(l, p, d)[0]: (l, p, d)
+                 for l in (False, True) for p in (False, True)
+                 for d in ((False,) if p else (False, True))}
+
+
+def frame_drops(verts, tris, vp, width, height, snap=0.0, shift=0.0,
+                near_eps=1e-5, reject=False, size_limit=None):
+    """(T,) bool over `tris`: the triangles core/raster.build_screen_tris
+    drops WHOLE under this camera -- C027's rejection (`reject_mask`,
+    the function itself) and C004's size limit (the bounding box of what
+    each triangle EMITS, after the near and guard clips, snapped and
+    shifted) -- bit for bit the camera raster's own decisions.
+
+    A triangle the clippers leave alone emits its own three corners, and
+    their screen positions are core/raster's per-vertex projection
+    (`_clip_to_screen`: the same float32 statements, element for
+    element); the few that a clipper cuts are measured by
+    build_screen_tris itself, on those triangles alone. A triangle that
+    emits nothing (behind the eye, or past one guard plane whole) is not
+    marked: the hardware draws nothing of it either."""
+    from ..core import raster
+    tris = np.asarray(tris, np.int32)
+    n = int(tris.shape[0])
+    drop = np.zeros(n, bool)
+    if n == 0 or (not reject and size_limit is None):
+        return drop
+    clip = raster.clip_positions(np.asarray(verts, np.float32), vp)
+    if reject:
+        drop |= raster.reject_mask(clip, tris, near_eps=near_eps)
+    if size_limit is None:
+        return drop
+    live = np.nonzero(~drop)[0]
+    if not live.size:
+        return drop
+    lt = tris[live]
+    cp = clip[lt]                                       # (L,3,4)
+    x, y, z, w = cp[:, :, 0], cp[:, :, 1], cp[:, :, 2], cp[:, :, 3]
+    G = raster.GUARD_BAND
+    cut = ((z + w) < near_eps) | (G * w - x < 0) | (G * w + x < 0) \
+        | (G * w - y < 0) | (G * w + y < 0)
+    hard = cut.any(axis=1)
+    wmax, hmax = np.float32(size_limit[0]), np.float32(size_limit[1])
+    big = np.zeros(live.size, bool)
+    easy = np.nonzero(~hard)[0]
+    if easy.size:
+        screen, _iw, _z = raster._clip_to_screen(
+            clip, width, height, snap=snap, pixel_shift=shift,
+            near_eps=near_eps)
+        sx = screen[:, 0][lt[easy]]
+        sy = screen[:, 1][lt[easy]]
+        big[easy] = ((sx.max(1) - sx.min(1) > wmax)
+                     | (sy.max(1) - sy.min(1) > hmax))
+    tough = np.nonzero(hard)[0]
+    if tough.size:
+        sx, sy, _iw, _z, _bw, S = raster.build_screen_tris(
+            clip, lt[tough], width, height, snap=snap, near_eps=near_eps,
+            pixel_shift=shift)
+        if S.shape[0]:
+            m = int(tough.size)
+            xmin = np.full(m, np.inf, np.float32)
+            xmax = np.full(m, -np.inf, np.float32)
+            ymin = np.full(m, np.inf, np.float32)
+            ymax = np.full(m, -np.inf, np.float32)
+            np.minimum.at(xmin, S, sx.min(1))
+            np.maximum.at(xmax, S, sx.max(1))
+            np.minimum.at(ymin, S, sy.min(1))
+            np.maximum.at(ymax, S, sy.max(1))
+            emitted = np.isfinite(xmin)
+            big[tough] = emitted & ((xmax - xmin > wmax)
+                                    | (ymax - ymin > hmax))
+    drop[live[big]] = True
+    return drop
+
+
+def _square(values, fill):
+    """A per-triangle float array as the square texture the vertex stage
+    fetches by triangle id: (array (side, side), side)."""
+    n = int(values.shape[0])
+    side = max(int(np.ceil(np.sqrt(max(n, 1)))), 1)
+    out = np.full(side * side, fill, np.float32)
+    out[:n] = values
+    return out.reshape(side, side), side
 
 # the last pass: the finished picture into the target the viewport
 # blits, alpha sealed to one (the blit blends premultiplied) and the
@@ -268,6 +437,28 @@ def zq_steps(depth_bits):
     return float((1 << max(2, bits)) - 1)
 
 
+def _wparams_of(uniforms):
+    """The camera a pass's W uniforms stand for, as core/raster's WParams:
+    hal_wnear as the near plane, and a far plane whose float32 distance
+    from it IS hal_wrange (the fill recomputes far - near in float32; the
+    codes read nothing else of the camera -- A and B only decode)."""
+    from ..core import raster
+    near = np.float32(uniforms.get('hal_wnear', 0.0))
+    rng = np.float32(uniforms.get('hal_wrange', 1.0))
+    far = np.float32(near + rng)
+    for _ in range(256):
+        d = np.float32(far - near)
+        if d == rng:
+            break
+        far = np.nextafter(far, np.float32(np.inf) if d < rng
+                           else np.float32(-np.inf))
+    span = float(far) - float(near)
+    A = (float(far) + float(near)) / span if span else 0.0
+    B = -2.0 * float(far) * float(near) / span if span else 0.0
+    return raster.WParams(near=near, far=np.float32(far), A=np.float32(A),
+                          B=np.float32(B), is_ortho=False)
+
+
 def simulate_mesh_pass(name, content, uniforms, textures, width, height,
                        state=None):
     """An ids pass WITHOUT a driver: (H, W, 4) float32, what the target
@@ -282,7 +473,7 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
     comparison then measures, to the bit where the arithmetic allows.
     """
     from ..core import raster
-    lin, painters = MESH_PROGRAMS[name]
+    lin, painters, drops = MESH_PROGRAMS[name]
     state = dict(state or {})
     pos = np.asarray(content['pos'], np.float32)
     tc = np.asarray(content['hal_tc'], np.float32)
@@ -305,6 +496,10 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
         gb.alloc_linear()
     flat = None
     bits = 32
+    subset = None
+    if drops:
+        keep = np.asarray(textures['hal_keep'], np.float32).reshape(-1)
+        subset = np.nonzero(keep[ids] >= 0.5)[0].astype(np.int32)
     if painters:
         order = np.asarray(textures['hal_order'], np.float32).reshape(-1)
         key = order[ids]
@@ -313,11 +508,17 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
     else:
         steps = float(uniforms['hal_zq'])
         bits = 32 if steps <= 0.0 else int(round(np.log2(steps + 1.0)))
-    if n:
+    opts = raster.RasterOpts(pixel_shift=shift)
+    zenc = 0 if painters else int(round(float(uniforms.get('hal_zenc',
+                                                           0.0))))
+    if zenc:
+        opts = raster.RasterOpts(pixel_shift=shift,
+                                 enc=raster.DEPTH_ENCODINGS[zenc],
+                                 wparams=_wparams_of(uniforms))
+    if n and (subset is None or subset.size):
         raster.rasterize(pos, tris, vp, int(width), int(height), cull=cull,
                          snap=snap, depth_bits=bits, gbuf=gb,
-                         flat_depth=flat,
-                         opts=raster.RasterOpts(pixel_shift=shift))
+                         flat_depth=flat, subset=subset, opts=opts)
     out = np.zeros((int(height), int(width), 4), np.float32)
     out[:] = np.asarray(state.get('clear', (0.0, 0.0, 0.0, -1.0)),
                         np.float32)
@@ -486,6 +687,67 @@ def _ids_share(hw, cpu):
     return share, gap
 
 
+def _geometry(ids):
+    """Where a packed ids picture shows a triangle (a bool mask), or None
+    for something that is not one."""
+    if ids is None:
+        return None
+    ids = np.asarray(ids)
+    if ids.ndim != 3 or ids.shape[2] < 4:
+        return None
+    return ids[:, :, 3] >= 0.0
+
+
+def _ids_cover_share(hw, cpu):
+    """The share of the pixels where EITHER picture shows a triangle whose
+    triangle differs. The whole-frame share of `_ids_share` is this one
+    times the covered fraction: a wrong orientation of a small object is
+    near 1 here and near 0 there."""
+    hw = np.asarray(hw, np.float32)
+    cpu = np.asarray(cpu, np.float32)
+    if hw.shape != cpu.shape:
+        return 1.0
+    cover = (hw[:, :, 3] >= 0.0) | (cpu[:, :, 3] >= 0.0)
+    n = int(np.count_nonzero(cover))
+    if n == 0:
+        return 0.0
+    same = np.round(hw[:, :, 3]) == np.round(cpu[:, :, 3])
+    return float(np.count_nonzero(cover & ~same)) / float(n)
+
+
+def _cover_share(a, b, geo, tol=TRIAL_TOL):
+    """`_differ_share` over the pixels `geo` marks (the CPU's G-buffer of
+    the same frame) alone; 0 where there is no such mask or it does not
+    fit the pictures."""
+    if geo is None:
+        return 0.0
+    a = np.asarray(a, np.float32)
+    b = np.asarray(b, np.float32)
+    if a.shape != b.shape or a.shape[:2] != geo.shape:
+        return 0.0
+    n = int(np.count_nonzero(geo))
+    if n == 0:
+        return 0.0
+    c = min(a.shape[2], b.shape[2])
+    with np.errstate(invalid='ignore'):
+        d = np.abs(a[:, :, :c] - b[:, :, :c]).max(axis=2)
+    return float(np.count_nonzero(geo & ~(d <= tol))) / float(n)
+
+
+def _picture_verdict(what, a, b, geo):
+    """None when the picture `a` is the picture `b` within the trial's
+    two shares, else the reason, in the words the console prints."""
+    share = _differ_share(a, b)
+    if share > TRIAL_SHARE:
+        return (f'{what} differs from the refine on {share * 100.0:.1f}% '
+                f'of pixels')
+    cshare = _cover_share(a, b, geo)
+    if cshare > COVER_SHARE:
+        return (f'{what} differs from the refine on {cshare * 100.0:.1f}% '
+                f'of the pixels that show geometry')
+    return None
+
+
 class Kit:
     """A frame's draw list, ready to run under another camera."""
 
@@ -576,7 +838,35 @@ class Kit:
             return False, (f'{type(exc).__name__}: {exc}\n'
                            + traceback.format_exc())
 
-    def _raster(self, job, view, timer):
+    def _zenc(self, scene, proj):
+        """The depth encoding's uniforms under this camera: hal_zenc and
+        the W encodings' near, range and steps (core/raster's
+        encoding_uniforms on the camera's own z = A + B / w, near and
+        far derived from the projection exactly as core/render derives
+        them), and the code's scale (zk_scale). An orthographic camera
+        under a W encoding takes LINEAR, by core/render's own rule."""
+        from ..core import raster
+        ra = self.raster
+        enc = ra['enc']
+        out = {'hal_zenc': 0.0, 'hal_wnear': 0.0, 'hal_wrange': 1.0,
+               'hal_wsteps': 1.0, 'hal_zkscale': zk_scale(enc,
+                                                           ra['depth_bits'])}
+        ortho = str(getattr(scene.camera, 'type', 'PERSP')) == 'ORTHO'
+        if enc == 'LINEAR' or (enc in raster.W_ENCODINGS and ortho):
+            return out
+        A = float(-proj[2, 2])
+        B = float(proj[2, 3])
+        near = -B / (1.0 + A) if (1.0 + A) != 0.0 else 0.0
+        far = B / (1.0 - A) if (1.0 - A) != 0.0 else 0.0
+        opts = raster.RasterOpts(enc=enc, wparams=raster.WParams(
+            near=np.float32(near), far=np.float32(far), A=np.float32(A),
+            B=np.float32(B), is_ortho=ortho))
+        u = raster.encoding_uniforms(opts, ra['depth_bits'])
+        for k in ('hal_zenc', 'hal_wnear', 'hal_wrange', 'hal_wsteps'):
+            out[k] = float(u[k])
+        return out
+
+    def _raster(self, job, view, timer, proj=None):
         """The G-buffer, by the hardware. Returns (ids texture, lin
         texture or None)."""
         import time
@@ -591,12 +881,18 @@ class Kit:
                             float(ra['snap']), float(ra['shift'])),
                'hal_yflip': float(yflip)}
         samplers = {}
+        drop = self._drops(job) if ra['drops'] else None
         if ra['painters'] is not None:
-            order, side = self._order(job, view)
+            order, side = self._order(job, view, drop)
             samplers['hal_order'] = device.upload(order)
             uni['hal_oside'] = float(side)
         else:
             uni['hal_zq'] = zq_steps(ra['depth_bits'])
+            uni.update(self._zenc(job.scene, proj))
+            if drop is not None:
+                keep, side = _square((~drop).astype(np.float32), 0.0)
+                samplers['hal_keep'] = device.upload(keep)
+                uni['hal_kside'] = float(side)
         state = {'cull': ra['cull'], 'front_cw': bool(front_cw),
                  'clear': (0.0, 0.0, 0.0, -1.0)}
         t0 = time.perf_counter()
@@ -614,12 +910,36 @@ class Kit:
         timer[0] += time.perf_counter() - t0
         return device.target_texture(self.ids), lin_tex
 
-    def _order(self, job, view):
+    def _drops(self, job):
+        """(T,) bool over the mesh's triangles: the ones the camera
+        raster drops whole under this camera (frame_drops), for the
+        triangles the frame rasterises."""
+        ra = self.raster
+        mesh = job.scene.mesh
+        tris = np.asarray(mesh.tris, np.int32)
+        out = np.zeros(tris.shape[0], bool)
+        sel = ra['subset']
+        if sel is not None:
+            sel = np.asarray(sel, np.int64)
+            tris = tris[sel]
+        got = frame_drops(mesh.verts, tris, job.vp, self.width, self.height,
+                          snap=ra['snap'], shift=ra['shift'],
+                          near_eps=ra['near_eps'], reject=ra['reject'],
+                          size_limit=ra['size_limit'])
+        if sel is None:
+            out[:] = got
+        else:
+            out[sel] = got
+        return out
+
+    def _order(self, job, view, drop=None):
         """Painter's algorithm's polygon order under this camera, as the
         texture the vertex stage reads: per triangle a depth in (0, 1)
         that keeps core/render.polygon_depths' order AND its ties (equal
         keys stay equal, so the lowest id wins them as in the fill), or
-        -1 for a polygon the ordering table does not draw."""
+        -1 for a polygon the ordering table does not draw -- or that
+        this frame drops whole (`drop`, the triangles frame_drops
+        marks)."""
         from ..core import render as R
         key, ot = self.raster['painters']
         mesh = job.scene.mesh
@@ -634,6 +954,8 @@ class Kit:
             out[np.nonzero(fin)[0]] = (
                 (inv.astype(np.float64) + 1.0) / (float(uniq.size) + 2.0)
             ).astype(np.float32)
+        if drop is not None and drop.any():
+            out[np.nonzero(drop)[0]] = -1.0
         return out.reshape(side, side), side
 
     def _draw(self, camera, out, read_after, read_ids):
@@ -683,7 +1005,7 @@ class Kit:
                 fresh[name] = device.upload(entry[1]())
             return fresh[name]
 
-        ids_tex, lin_tex = self._raster(job, view, timer)
+        ids_tex, lin_tex = self._raster(job, view, timer, _proj)
         if read_ids:
             t0 = time.perf_counter()
             info['ids'] = device.read_target(self.ids)
@@ -820,18 +1142,16 @@ def _frame_refusal(sh, ra, st, frame_last, chain_last):
                 'sorted on the CPU')
     opts = ra.get('opts')
     if opts is not None:
-        if bool(getattr(opts, 'reject', False)):
-            return 'Near Clip: Reject (whole-triangle rejection)'
-        if getattr(opts, 'size_limit', None) is not None:
-            return "the ordering table's polygon size limit"
+        # Near Clip: Reject and the ordering table's size limit draw: the
+        # triangles they drop are decided per frame (frame_drops)
         if getattr(opts, 'jitter', None) is not None:
             return 'jittered sample positions'
         if bool(getattr(opts, 'cvg', False)):
             return 'N64 coverage anti-aliasing'
         if getattr(opts, 'clear', None) is not None:
             return 'the backdrop depth clear'
-        if str(getattr(opts, 'enc', 'LINEAR')) != 'LINEAR':
-            return f"the {getattr(opts, 'enc')} depth encoding"
+        # the depth encodings draw: the pass compares each one's code
+        # (_FRAG_Z, Kit._zenc)
     if int(ra.get('subdiv_px', 0)):
         return 'affine subdivision'
     if bool(getattr(st, 'film_transparent', False)):
@@ -950,11 +1270,19 @@ def _build(rec, frame_last, chain_last):
     kit.job, kit.settings = job, st
     kit.ntris = int(np.asarray(job.scene.mesh.tris).shape[0])
     opts = ra.get('opts')
+    reject = bool(getattr(opts, 'reject', False))
+    limit = getattr(opts, 'size_limit', None)
     kit.raster = {'cull': str(ra['cull']), 'snap': float(ra['snap']),
                   'shift': float(getattr(opts, 'pixel_shift', 0.0) or 0.0),
                   'depth_bits': int(ra['depth_bits']),
                   'painters': ra.get('painters'),
-                  'subset': ra.get('subset'), 'lin': bool(ra.get('lin'))}
+                  'subset': ra.get('subset'), 'lin': bool(ra.get('lin')),
+                  'near_eps': float(ra.get('near_eps', 1e-5) or 1e-5),
+                  'reject': reject,
+                  'size_limit': None if limit is None else (
+                      float(limit[0]), float(limit[1])),
+                  'drops': reject or limit is not None,
+                  'enc': str(getattr(opts, 'enc', 'LINEAR') or 'LINEAR')}
     atl = {n: e for n, e in (sh.get('atlases') or {}).items()
            if not str(n).startswith('__')}
     kit.atlas_keys = {n: _akey(e) for n, e in atl.items()}
@@ -1045,7 +1373,7 @@ def _build(rec, frame_last, chain_last):
                         (chain_last.get('readbacks') or ()))
     kit.sig = (tuple(sig), kit.raster['cull'],
                kit.raster['painters'] is not None, kit.raster['lin'],
-               kit.skipped)
+               kit.skipped, kit.raster['drops'], kit.raster['enc'])
     refused = _session()['refused'].get(kit.sig)
     if refused:
         return None, refused
@@ -1126,7 +1454,8 @@ def _build(rec, frame_last, chain_last):
     for tag, lin in (('ids', False), ('lin', True)):
         if lin and not kit.raster['lin']:
             continue
-        pname, vert, frag, spec = mesh_program(lin, painters)
+        pname, vert, frag, spec = mesh_program(lin, painters,
+                                               kit.raster['drops'])
         shader, err = device.compile_mesh(pname, vert, frag, spec)
         if shader is None:
             _session()['dead'] = (f'the driver refused the geometry pass '
@@ -1268,20 +1597,22 @@ def _calibrate(kit, out):
                exception before the driver was asked anything) -- this
                structure's verdict
     'view'     too little of the scene is in view to tell one
-               orientation from another -- nobody's verdict: the next
-               refine asks again
+               orientation from another, or a pass replayed right from
+               one replayed wrong -- nobody's verdict: the next refine
+               asks again
     """
     sess = _session()
     cpu = kit.cpu_ids
     if cpu is None:
         return 'frame', 'the refine kept no G-buffer to try against'
     known = sess['flip']
-    if known is None:
-        cover = float(np.mean(np.asarray(cpu)[:, :, 3] >= 0.0))
-        if cover < COVER_MIN:
-            return 'view', (f'only {cover * 100.0:.0f}% of the frame shows '
-                            f'geometry, too little to try the hardware '
-                            f'against; a frame with more in view arms')
+    # asked whether or not an orientation is known: a structure this
+    # call is about to trust is trusted on what its pixels show
+    geo = int(np.count_nonzero(np.asarray(cpu)[:, :, 3] >= 0.0))
+    if geo < COVER_MIN_PX:
+        return 'view', (f'only {geo} pixels of the frame show geometry, '
+                        f'too little to try the hardware against; a frame '
+                        f'with more in view arms')
     # the known orientation first; the others after it, because a frame
     # that could not tell them apart may have chosen it (no culling
     # cannot tell front_cw)
@@ -1300,9 +1631,11 @@ def _calibrate(kit, out):
                 return 'frame', (f'the frame could not be prepared for '
                                  f'the hardware ({line})')
             share, gap = _ids_share(info['ids'], cpu)
-            if best is None or share < best[0]:
-                best = (share, gap, cand)
-            if share <= IDS_SHARE and gap <= 0.02:
+            cshare = _ids_cover_share(info['ids'], cpu)
+            if best is None or (cshare, share) < (best[3], best[0]):
+                best = (share, gap, cand, cshare)
+            if share <= IDS_SHARE and cshare <= COVER_SHARE \
+                    and gap <= 0.02:
                 if known is not None and cand != known:
                     # a frame that CAN tell corrected the session's
                     # guess: what was trusted under it asks again
@@ -1313,8 +1646,9 @@ def _calibrate(kit, out):
     finally:
         sess['flip'] = keep
     return 'differs', (f'the hardware G-buffer differs from the CPU\'s on '
-                       f'{best[0] * 100.0:.1f}% of pixels (barycentric gap '
-                       f'{best[1]:.3f})')
+                       f'{best[0] * 100.0:.1f}% of pixels, '
+                       f'{best[3] * 100.0:.1f}% of those that show '
+                       f'geometry (barycentric gap {best[1]:.3f})')
 
 
 def trial(kit, out):
@@ -1352,20 +1686,17 @@ def trial(kit, out):
     heavy = False
     if kit.check is not None:
         at, mid, final = kit.check
+        geo = _geometry(kit.cpu_ids)
         ok, info = kit.draw(None, out, read_after=at)
         if not ok:
             why = f'the replay failed ({str(info).splitlines()[0]})'
         else:
-            share = _differ_share(info['mid'], mid)
-            if share > TRIAL_SHARE:
-                why = (f'the replayed shading differs from the refine on '
-                       f'{share * 100.0:.1f}% of pixels')
-            elif final is not None:
-                share = _differ_share(info['final'][:, :, :3],
-                                      np.asarray(final)[:, :, :3])
-                if share > TRIAL_SHARE:
-                    why = (f'the replayed post chain differs from the '
-                           f'refine on {share * 100.0:.1f}% of pixels')
+            why = _picture_verdict('the replayed shading', info['mid'],
+                                   mid, geo)
+            if why is None and final is not None:
+                why = _picture_verdict(
+                    'the replayed post chain', info['final'][:, :, :3],
+                    np.asarray(final)[:, :, :3], geo)
             if why is None and kit.prep_ms > STEP_BUDGET_MS:
                 # a first frame pays what no later one does (imports, a
                 # cold table): one over the budget is measured again, as
@@ -1415,14 +1746,16 @@ def audit(kit, rec, out):
     if not reads or first is None or first[0] < 0 \
             or first[0] >= len(kit.steps):
         return None
+    geo = None
+    for _tex, kind, payload in rec.notes.values():
+        if kind == 'ids' and payload is not None:
+            geo = _geometry(payload)
     ok, info = kit.draw(None, out, read_after=first[0])
     if not ok:
         why = f'the replay failed ({str(info).splitlines()[0]})'
     else:
-        share = _differ_share(info['mid'], first[1])
-        why = None if share <= TRIAL_SHARE else (
-            f'after a move the replayed frame differs from the refine on '
-            f'{share * 100.0:.1f}% of pixels')
+        why = _picture_verdict('after a move the replayed frame',
+                               info['mid'], first[1], geo)
     if why:
         _session()['refused'][kit.sig] = why
         _session()['trusted'].discard(kit.sig)

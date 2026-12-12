@@ -416,7 +416,12 @@ class Device:
         pcs = [nm for kind in ('floats', 'vec2', 'vec3', 'vec4')
                for nm in spec.get(kind, ())]
         body = re.sub(r'//[^\n]*', '', vertex + '\n' + fragment)
-        for nm in sorted(set(re.findall(r'\bhal_\w+\b', body))):
+        # a function the sources define is theirs to name (the depth
+        # encodings' hal_zkey family, R257): only inputs need declaring
+        defined = set(re.findall(
+            r'\b(?:void|float|int|uint|bool|[iu]?vec[234])\s+(hal_\w+)\s*\(',
+            body))
+        for nm in sorted(set(re.findall(r'\bhal_\w+\b', body)) - defined):
             if nm not in declared and nm not in pcs:
                 return None, (f'{name}: {nm} is used but not in the '
                               'CreateInfo')
@@ -798,8 +803,9 @@ def installed_gl():
 
     Everything the real functions touch in the device module is put
     back on exit: the batch cache, the graveyard, the flush epoch, the
-    burst instrument and the stripped-uniform memory (which starts
-    EMPTY inside, so a test reads exactly what its own frames lost)."""
+    burst instrument, the bind door's 1 x 1 texture (none inside) and the
+    stripped-uniform memory (which starts EMPTY inside, so a test reads
+    exactly what its own frames lost)."""
     import sys
 
     from ..gpu import device as real
@@ -813,6 +819,7 @@ def installed_gl():
         saved_state = {k: (dict(real._STATE[k]) if k in real._STATE
                            else absent) for k in ('batches',)}
         saved_epoch = real._STATE.get('flush_epoch', absent)
+        saved_hold = real._STATE.pop('unbind_tex', absent)
         saved_grave = list(real._GRAVEYARD)
         saved_stripped = dict(real._STRIPPED)
         saved_burst = dict(real.LAST_BURST)
@@ -865,6 +872,9 @@ def installed_gl():
                 real._STATE.pop('flush_epoch', None)
             else:
                 real._STATE['flush_epoch'] = saved_epoch
+            real._STATE.pop('unbind_tex', None)
+            if saved_hold is not absent:
+                real._STATE['unbind_tex'] = saved_hold
             real._GRAVEYARD[:] = saved_grave
             real._STRIPPED.clear()
             real._STRIPPED.update(saved_stripped)

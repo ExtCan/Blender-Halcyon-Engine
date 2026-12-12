@@ -211,6 +211,7 @@ def tape(frame, st, frame_no=0, seed=0, **_k):
     if fir_sh is None or out_sh is None:
         _chain._warn(f'TAPE on the CPU: {err or err2}')
         return None
+    src_target, made = None, []
     try:
         u8 = _u8lut()
         taps = device.upload_cached(
@@ -220,7 +221,9 @@ def tape(frame, st, frame_no=0, seed=0, **_k):
         src_target = frame.target
         frame.target = None            # the FIR must not free it
         fir_t = device.Target(w, h)
+        made.append(fir_t)
         out_t = device.Target(w, h)
+        made.append(out_t)
         res = (float(w), float(h))
         out_u = {k: int(P[k]) for k in SIGT.TAPE_OUT_INTS}
         out_u['resolution'] = res
@@ -240,5 +243,6 @@ def tape(frame, st, frame_no=0, seed=0, **_k):
         frame.stages.append('TAPE')
         return frame
     except Exception as exc:                                    # noqa: BLE001
+        _chain.put_back(frame, src_target, made)       # R257
         _chain._warn(f'TAPE fell back to the CPU: {type(exc).__name__}: {exc}')
         return None

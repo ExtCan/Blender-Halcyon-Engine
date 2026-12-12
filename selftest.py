@@ -175,6 +175,11 @@ def gpu_stages(out):
     cvg_syn[::3, ::2] = 7
     extra_tex['N64VI_AA'] = {'cvg': N64VI.cvg_image(cvg_syn)}
     extra_tex['N64VI_DIVOT'] = {'cvg': N64VI.cvg_image(cvg_syn)}
+    # R257: the framebuffer format's pack of an opaque frame, on the
+    # Voodoo's 565 under its 4x4 dither (the most arithmetic of the four)
+    st_fb = RenderSettings()
+    st_fb.framebuffer, st_fb.fb_dither = 'VOODOO_565_4X4', True
+    extra_tex['FB_PACK'] = {'lut255': _CH.quant_lut((8, 8, 8))}
     # R251 SIG-2: chroma siting, the S-Video cable, the RF modulator, the
     # PAL receiver (single draws; the tape's two draws are measured below)
     from .core import signal_tape as ST2
@@ -208,6 +213,11 @@ def gpu_stages(out):
     extra_tex['SMACKER'] = {
         'pal': CP.pal_image(_smk_pal),
         'icm': PA.icm_index_image(PA.get_inverse_colormap(_smk_pal))}
+    # R257: the interlace's BLEND -- its one float32 multiply, on the odd
+    # rows of an even height (a driver that flipped the rows would darken
+    # the even ones)
+    st_il = RenderSettings()
+    st_il.interlace = 'BLEND'
     sources = {'RESOLVE': rgba_big, 'VI': rgba565, 'VOODOO_LOOK': rgba565}
 
     cases = {
@@ -276,6 +286,12 @@ def gpu_stages(out):
                         lambda: N64VI.vi_divot(N64VI.to8(img.copy()),
                                                cvg_syn).astype(np.float32)
                         / np.float32(255.0)),
+        # R257: the framebuffer pack, integer arithmetic on the 8-bit round
+        'FB_PACK': (dict(resolution=(float(w), float(h)),
+                         fmt=DI.FB_FORMATS.index('VOODOO_565_4X4'),
+                         dither_on=1),
+                    lambda: _R.framebuffer_pack_frame(rgba.copy(),
+                                                      st_fb)[:, :, :3]),
         # R251 post-signal (SIG-2)
         'CHROMA_SITE': (dict(resolution=(float(w), float(h)), fmt=2, interp=1),
                         lambda: ST2.chroma_site(img.copy(), st_cs)),
@@ -291,6 +307,9 @@ def gpu_stages(out):
         'SMACKER': (_CC.smacker_uniforms(st_sm, w, h),
                     lambda: SCD.smacker_with(img.copy(), _smk_pal,
                                              _smk_lut, 0.5)),
+        # R257: the uniforms chain.interlace hands BLEND at any frame
+        'INTERLACE': (dict(resolution=(float(w), float(h)), mode=2, field=0),
+                      lambda: PO.interlace(img.copy(), st_il, 7)),
     }
 
     # R251 (post-palette, wave 2): the two stages' own source frames
@@ -335,6 +354,35 @@ def gpu_stages(out):
         mx = float(np.abs(got - want).max())
         mn = float(np.abs(got - want).mean())
         _p(out, f'  {name:9s} ok        ok      {mx:9.5f} {mn:9.5f}  {claimed}')
+
+    # R257: the interlace's FIELDS road (the PS2 presets) -- field 1 at an
+    # odd frame: every even row takes the row before it, and row 0, with
+    # none before it, keeps its own (the clamp at the edge). The loop
+    # above measured BLEND; this is the stage's second texelFetch
+    try:
+        claimed = VALIDATION.get('INTERLACE', ('?', None))[0]
+        st_ilf = RenderSettings()
+        st_ilf.interlace = 'FIELDS'
+        shader, err = device.compile_stage('INTERLACE', STAGES['INTERLACE'])
+        if shader is None:
+            _p(out, f'  {"FIELDS":9s} FAILED')
+            _p(out, f'      driver said: {err}')
+        else:
+            tex = device.upload(rgba)
+            target = device.Target(w, h)
+            try:
+                got = device.draw_fullscreen(
+                    shader, dict(resolution=(float(w), float(h)), mode=1,
+                                 field=1), {'source': tex}, target)[:, :, :3]
+            finally:
+                target.free()
+            want = PO.interlace(img.copy(), st_ilf, 7)
+            mx = float(np.abs(got - want).max())
+            mn = float(np.abs(got - want).mean())
+            _p(out, f'  {"FIELDS":9s} ok        ok      {mx:9.5f} {mn:9.5f}  '
+                    f'{claimed} (INTERLACE, field 1)')
+    except Exception as exc:                                    # noqa: BLE001
+        _p(out, f'  {"FIELDS":9s} FAILED    {type(exc).__name__}: {exc}')
 
     # NTSC runs as three blur draws and a combine -- the CPU re-pads the
     # frame edge before each of its three box passes, and matching that

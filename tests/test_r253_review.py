@@ -4608,8 +4608,12 @@ def test_shadow_atlas_sampler_is_declared_once_per_pass():
               err is None and frag == src and count(frag) == 1, str(err))
         err, frag, samplers = _driver_handover(src, binds, createinfo=True)
         names = [nm for _slot, nm in samplers]
-        check('CreateInfo is handed the stripped text: the fetches, and no declaration of the sampler',
-              err is None and frag == DV.strip_declarations(src) and count(frag) == 0
+        # R257: the pass samples, so main() opens with the location-0
+        # guard's read (gpu/device.guard_location0); the pin was
+        #     frag == DV.strip_declarations(src)
+        check('CreateInfo is handed the stripped text: the fetches, and no declaration of the sampler '
+              '(with the location-0 guard\'s read first in main())',
+              err is None and frag == DV.guard_location0(DV.strip_declarations(src)) and count(frag) == 0
               and frag.count('texelFetch(hal_shadowpack') == src.count('texelFetch(hal_shadowpack'), str(err))
         check('...and the sampler once, in the slot its place in the list gives it (the three G-buffer samplers first)',
               names == ['hal_gb_ids', 'hal_gb_attrs', 'hal_gb_tris'] + list(binds['samplers'])

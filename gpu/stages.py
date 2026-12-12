@@ -597,6 +597,14 @@ STAGES.update(STAGES_CODEC); INTERFACE.update(INTERFACE_CODEC); VALIDATION.updat
 from .stages_vi import STAGES_VI, INTERFACE_VI, VALIDATION_VI  # noqa: E402
 STAGES.update(STAGES_VI); INTERFACE.update(INTERFACE_VI); VALIDATION.update(VALIDATION_VI)
 
+# R257: the post chain's interlace, FIELDS and BLEND (gpu/stages_interlace.py)
+from .stages_interlace import STAGES_INTERLACE, INTERFACE_INTERLACE, VALIDATION_INTERLACE  # noqa: E402
+STAGES.update(STAGES_INTERLACE); INTERFACE.update(INTERFACE_INTERLACE); VALIDATION.update(VALIDATION_INTERLACE)
+
+# R257: the framebuffer format's pack of an opaque frame (gpu/stages_fb.py)
+from .stages_fb import STAGES_FB, INTERFACE_FB, VALIDATION_FB  # noqa: E402
+STAGES.update(STAGES_FB); INTERFACE.update(INTERFACE_FB); VALIDATION.update(VALIDATION_FB)
+
 #: stages the engine is allowed to run. Widening this needs evidence, not hope.
 ENABLED = tuple(k for k, (grade, _tol) in VALIDATION.items()
                 if grade in ('EXACT', 'CLOSE'))

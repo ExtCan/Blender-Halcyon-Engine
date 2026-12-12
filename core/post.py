@@ -1206,7 +1206,17 @@ def process(image, st, frame=0, seed=0, target_size=None, allow_resize=True,
         _gpu('pal_decode', SIGT.pal_decode, st, frame)
     if SIGT.cable_rf_on(st):             # the RF modulator over the composite signal
         _gpu('cable_rf', SIGT.rf_modulate, st, frame, seed)
-    _cpu('interlace', str(st.interlace) != 'NONE', interlace, st, frame)
+    # R257: the INTERLACE stage on the GPU road (gpu/stages_interlace.py)
+    # while the frame is still on the GPU; a frame an earlier stage
+    # already brought down runs `interlace` on the array, as it always
+    # did, rather than going up for one stage (the CRT after it uploads
+    # it if it draws). The CPU road and every refusal run `interlace`
+    # as they always did
+    if str(st.interlace) != 'NONE':
+        if fr is not None and not fr.on_gpu:
+            _cpu('interlace', True, interlace, st, frame)
+        else:
+            _gpu('interlace', interlace, st, frame)
     if bool(st.crt):
         _gpu('crt', crt, st)
     _cpu('lens distortion', abs(float(st.lens_distortion)) >= 1e-5

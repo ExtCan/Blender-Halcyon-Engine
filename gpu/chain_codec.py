@@ -99,6 +99,7 @@ def matte_glow(frame, st, frame_no=0, seed=0, **_k):
     blur_sh, add_sh = shaders
     P = SC.matte_params(st, h)
     n = len(P.taps)
+    src_target, made = None, []
     try:
         gel = np.ascontiguousarray(np.asarray(gel, np.float32))
         gel_tex = device.upload(np.concatenate(
@@ -112,7 +113,11 @@ def matte_glow(frame, st, frame_no=0, seed=0, **_k):
         frame.target = None            # the draws must not free it
         res = (float(w), float(h))
         scratch = device.Target(w, h)
-        blurs = [device.Target(w, h) for _ in range(n)]
+        made.append(scratch)
+        blurs = []
+        for _ in range(n):
+            blurs.append(device.Target(w, h))
+            made.append(blurs[-1])
         draws = []
         for k in range(n):
             R = int(P.radii[k])
@@ -126,6 +131,7 @@ def matte_glow(frame, st, frame_no=0, seed=0, **_k):
                            'taps': tap_tex[k]}, blurs[k],
                           'NONE', False, None))
         out_t = device.Target(w, h)
+        made.append(out_t)
         binds = {'source': src_tex, 'gel': gel_tex}
         uniforms = {'resolution': res, 'passes': int(n), 'e': float(P.e)}
         for i in range(SC.MATTE_MAX_PASSES):
@@ -142,6 +148,7 @@ def matte_glow(frame, st, frame_no=0, seed=0, **_k):
         frame.stages.append('MATTE_GLOW')
         return frame
     except Exception as exc:                                    # noqa: BLE001
+        _chain.put_back(frame, src_target, made)       # R257
         _chain._warn(f'MATTE_GLOW fell back to the CPU: '
                      f'{type(exc).__name__}: {exc}')
         return None
@@ -174,6 +181,7 @@ def mpeg1(frame, st, frame_no=0, seed=0, **_k):
     enc_sh, row_sh, colq_sh, irow_sh, out_sh = shaders
     h, w = frame.height, frame.width
     P = SC.mpeg1_params(st, int(frame_no), h, w)
+    src_target, made = None, []
     try:
         u8 = device.upload_cached(('sig_u8',), SIG.u8_image)
         dct = device.upload_cached(('sig_mpeg_dct',), SC.mpeg1_dct_image)
@@ -184,8 +192,11 @@ def mpeg1(frame, st, frame_no=0, seed=0, **_k):
         frame.target = None            # the passes must not free it
         pad = (float(P.Wp), float(P.Hp))
         a = device.Target(P.Wp, P.Hp)
+        made.append(a)
         b = device.Target(P.Wp, P.Hp)
+        made.append(b)
         out_t = device.Target(w, h)
+        made.append(out_t)
         ta = device.target_texture(a)
         tb = device.target_texture(b)
         draws = [
@@ -208,6 +219,7 @@ def mpeg1(frame, st, frame_no=0, seed=0, **_k):
         frame.stages.append('MPEG1')
         return frame
     except Exception as exc:                                    # noqa: BLE001
+        _chain.put_back(frame, src_target, made)       # R257
         _chain._warn(f'MPEG1 fell back to the CPU: '
                      f'{type(exc).__name__}: {exc}')
         return None

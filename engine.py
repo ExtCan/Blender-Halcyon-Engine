@@ -1749,7 +1749,11 @@ def _draw_texture(tex, w, h, x=0, y=0):
         batches[key] = batch
     gpu.state.blend_set('ALPHA_PREMULT')
     try:
-        shader.uniform_sampler('image', tex)
+        # R257: through the device's bind door -- a parked frame's texture
+        # can draw a recycled name that Blender's GL cache would skip as
+        # a redundant bind (gpu/device.py bind_sampler)
+        from .gpu import device as _dev
+        _dev.bind_sampler(shader, 'image', tex)
         batch.draw(shader)
     finally:
         gpu.state.blend_set('NONE')
