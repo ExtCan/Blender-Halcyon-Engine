@@ -608,6 +608,16 @@ class Viewport:
             moving = (self.clock() - self._last_change) < DRAFT_WINDOW
             done = self.done_key
             if done is not None and done[0] == key and done[1] == self.version:
+                if self._rt_show and (not done[2]
+                                      or self._rt_key != (key, self.version)):
+                    # R260: the view came back to the very view a frame
+                    # parked for -- a numpad view, a move undone -- after
+                    # motion frames drew elsewhere. The newest picture
+                    # was one of those, of another view (or of this one,
+                    # without what moving frames leave out), and nothing
+                    # below would replace it: the parked frame IS this
+                    # view, so it is what this redraw blits
+                    self._rt_show = False
                 if not done[2]:
                     return False     # parked full frame of this very view
                 if moving:
@@ -636,7 +646,9 @@ class Viewport:
                 except Exception:                               # noqa: BLE001
                     pass
             if kit is not None and not standard and rect is None:
-                if self._rt_key == (key, self.version):
+                if self._rt_show and self._rt_key == (key, self.version):
+                    # (on screen: a frame the parked one replaced above
+                    # is not, and a slice redraws it)
                     if moving:
                         # this very view is on screen already, drawn by
                         # the hardware: the refine invites itself at rest

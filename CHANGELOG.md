@@ -4,6 +4,68 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.98.0] — 2026-12-12
+
+### A bump the CPU evaluates no longer keeps the view on drafts (R260)
+
+- **What it was.** The pool scene a user sent in, once 1.96 left its traced
+  reflections out of moving frames, still kept the real-time road off:
+  `a bump height evaluated on the CPU`. Its water's normal runs through a
+  Bump whose height is a Noise texture. The Noise family (Noise, White Noise,
+  Voronoi, Musgrave, Brick) rides a sin-fract hash that a driver's float32
+  sine decorrelates, so the GPU would draw a different pattern; the CPU
+  evaluates the height over the frame instead and the shading reads that
+  image (`gpu/shade._cpu_height_image`). An image made for one camera, which
+  no moving camera can replay.
+- **What changed.** A moving frame binds a zero image in its place: the
+  Bump's neighbour differences are then 0 and the material draws with its
+  own normal, which the panel names like the traced bounces (`moving frames
+  leave out the bump on 'Water'`). The frame at rest has the bump, as
+  before. The trial and the audits replay with the heights the CPU evaluated
+  at their own camera (the upload's note carries the image), so both stay
+  exact: without them the trial refuses (4.0 % of the test frame apart) and
+  so does an audit (4.8 %).
+- A Bump the GPU carries (an image texture, Halcyon's pattern textures) is
+  not affected: its height pass draws on the GPU at every camera, bump and
+  all.
+- **On the real driver.** The pool as sent now arms in Blender 5.3.1 (Mesa
+  llvmpipe): the console reads `real-time navigation: motion frames leave out
+  traced reflections, traced refractions, the bump on 'Water', glow (the
+  frame at rest has them)`. A moving frame takes 213 s there, because the
+  pool's Ray shadows trace inside the shader and a software rasteriser runs
+  that on the CPU, so the road stands down as slow after its first frames,
+  as it should. A graphics card is what it is for; this machine has none.
+  The dipper still arms on this build (three moving frames at 0.55 to 0.59 s
+  each on the software rasteriser, then the same stand-down).
+- **Still on drafts: the bacteriophage.** Three things keep it there, and
+  each was taken away in turn on the real driver to find the next: its
+  see-through shell (`Material.001`, Opacity 0.5: the layers are sorted on
+  the CPU), the transparent film, and the Infinite Ground plane, which is lit
+  and traced on the CPU. Moving frames that leave those out are the next
+  work on this road.
+
+### Also: back at the view it finished, the viewport shows that frame
+
+- **What it was.** The view moves off a finished frame, a motion frame draws
+  the new view, and the view comes back to exactly the finished one (a
+  numpad view, a view move undone). The viewport saw a finished frame of
+  this very view and did nothing, but the picture on screen was still the
+  last motion frame, of the OTHER view, and it stayed there at rest (3,851
+  of the test frame's 4,800 pixels apart). Present since real-time
+  navigation came in (1.93); found while reviewing this round.
+- **What changed.** A finished frame of the view replaces any motion frame on
+  screen, at once, moving or at rest; a motion frame the finished one
+  replaced is drawn again if the view goes back to it.
+- The test is `tests/test_r260_realtime_bump.py` (6 tests: the note; arming
+  and the panel; the moving frame equal to the standard road's frame with
+  the Bump's Strength at 0, bit for bit, and not the frame with the bump;
+  the trial and the audits with and without the CPU's heights; a GPU bump
+  untouched and the frame at rest unchanged; back at the finished view, the
+  screen shows that frame, bit for bit, also when the motion frame drew
+  that view without the bump).
+
+---
+
 ## [1.97.0] — 2026-12-12
 
 ### A sky the CPU draws no longer keeps the view on drafts (R259)

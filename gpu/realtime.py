@@ -49,6 +49,14 @@ GPU halves of the frame, its draws are held out of the record
 (device.record_hold), and the frame goes back up after it through one
 noted upload (gpu/shade._frame_back_up) that a motion frame replaces
 with the burst's own target. The panel names them like the glare.
+Since 1.98.0 a Bump whose height chain the GPU cannot carry (the Noise
+family's sin-fract hash: gpu/emit.REFUSED) joins them: the CPU evaluates
+its height over the frame into an image the shading reads, an input no
+moving camera can replay, so a motion frame binds a zero image instead
+(the bump's neighbour differences are then 0: the surface's own normal)
+and the panel says "the bump on 'Water'". The trial and the audits
+replay with the heights the CPU evaluated at their own camera (the
+'cpu_height' note carries the image), so both stay exact.
 What may be drawn otherwise is shorter still: since 1.97.0 a sky the CPU
 evaluates (Bryce, painted, starfield, physical -- functions of the view
 direction alone) puts the refine's frame back up after it the same way
@@ -995,6 +1003,8 @@ class Kit:
         self.skipped = ()
         self.approx = ()              # R259: drawn otherwise while moving
         self.sky_bake = None          # R259: the CPU sky's baked map
+        self.flat = None              # R260: the zero height image
+        self.rest_heights = None      # R260: the record's CPU heights
         self.vstatic = {}             # material id -> corner-light texture
         self.audits_left = AUDITS
         self.frames = 0
@@ -1028,6 +1038,10 @@ class Kit:
         for tex in self.vstatic.values():
             device.bury_screen(tex)
         self.vstatic = {}
+        if self.flat is not None:
+            device.bury_screen(self.flat)
+        self.flat = None
+        self.rest_heights = None
         self.steps = []
         self.check = self.cpu_ids = None
         self.dead = self.dead or 'released'
@@ -1040,7 +1054,8 @@ class Kit:
 
     # ---- the frame
 
-    def draw(self, camera, out, read_after=None, read_ids=False):
+    def draw(self, camera, out, read_after=None, read_ids=False,
+             heights=None):
         """One motion frame under `camera` into the target `out`.
 
         Returns (True, info) or (False, why). `info` is a dict: 'mid'
@@ -1050,12 +1065,18 @@ class Kit:
         `read_ids`, 'gpu_ms' the time the driver held the caller. The
         whole frame is ONE crossing to the main thread when a worker
         calls it and none on the main thread.
+
+        `heights` (R260): {(material id, sampler): image} -- the bump
+        heights the CPU evaluated at this very camera (the trial's
+        record, the audited refine's). None in a motion frame: a bump
+        the CPU evaluates is drawn flat there, by name (kit.skipped).
         """
         self.at = None
         try:
             return device._main(
                 'a real-time frame',
-                lambda: self._draw(camera, out, read_after, read_ids))
+                lambda: self._draw(camera, out, read_after, read_ids,
+                                   heights))
         except _Refuse as why:
             return False, str(why)
         except Exception as exc:                                # noqa: BLE001
@@ -1183,7 +1204,7 @@ class Kit:
             out[np.nonzero(drop)[0]] = -1.0
         return out.reshape(side, side), side
 
-    def _draw(self, camera, out, read_after, read_ids):
+    def _draw(self, camera, out, read_after, read_ids, heights=None):
         import time
 
         from ..core import render as R
@@ -1282,6 +1303,24 @@ class Kit:
                             fresh['__vscreen'] = device.upload(
                                 GS._pack_vscreen(job))
                         bind[sname] = fresh['__vscreen']
+                    elif kind == 'height':
+                        # R260: a Bump height the CPU evaluated. At a
+                        # camera it evaluated (the trial, an audit) the
+                        # image it made; moving, a zero image -- the
+                        # bump's neighbour differences are then 0 and
+                        # the normal is the surface's own (flat)
+                        img = (heights or {}).get(b[1])
+                        if img is not None:
+                            fk = ('__height', b[1])
+                            if fk not in fresh:
+                                fresh[fk] = device.upload(
+                                    np.ascontiguousarray(img, np.float32))
+                            bind[sname] = fresh[fk]
+                        else:
+                            if self.flat is None:
+                                self.flat = device.upload(
+                                    np.zeros((H, W, 4), np.float32))
+                            bind[sname] = self.flat
                     elif kind == 'vlight':
                         mat = b[1]
                         tex = self.vstatic.get(mat)
@@ -1558,6 +1597,8 @@ def _build(rec, frame_last, chain_last):
     foreign = rec.meta.get('foreign_slots') or set()
 
     # ---- the record, draw by draw
+    rest_heights = {}                 # R260: (material, sampler) -> image
+    bumps = []                        # R260: the bumps moving frames drop
     steps = []
     drawn = set()
     last_use = {}
@@ -1609,6 +1650,25 @@ def _build(rec, frame_last, chain_last):
                                           'after a CPU sky the record '
                                           'does not name')
                         sky_up = True
+                elif kind == 'cpu_height' and isinstance(payload, tuple) \
+                        and len(payload) == 4:
+                    # R260: a Bump height chain the GPU cannot carry (the
+                    # Noise family's sin-fract hash), evaluated by the CPU
+                    # over the frame and uploaded: moving frames draw the
+                    # material without the bump, by name; the trial and
+                    # the audits replay with the CPU's own heights
+                    mname, mid, uname, himg = payload
+                    if tuple(np.shape(himg)[:2]) != (H, W):
+                        # the zero image a motion frame binds is the
+                        # frame's size (the emitter's texelFetch bounds)
+                        return None, (f"the bump on '{mname}' reads a "
+                                      'height image of another size')
+                    hkey = (int(mid), str(uname))
+                    sb[sname] = ('height', hkey)
+                    rest_heights[hkey] = himg
+                    bump = f"the bump on '{mname}'"
+                    if bump not in bumps:
+                        bumps.append(bump)
                 elif kind is not None:
                     return None, _NOTE_REFUSALS.get(
                         kind, f"{name}'s {sname} ({kind}) is computed on "
@@ -1654,7 +1714,9 @@ def _build(rec, frame_last, chain_last):
     # R258: the traced bounces first (the shading left them out of the
     # record and put the frame back up after them), then the chain's own
     kit.skipped = tuple(str(s) for s in (sh.get('motion_skips') or ())) \
+        + tuple(bumps) \
         + tuple(str(s) for s, _w in (chain_last.get('readbacks') or ()))
+    kit.rest_heights = rest_heights or None
     baked = any(stp.baked for stp in steps)
     if motion_sky and not baked:
         return None, (f'the sky draws on the CPU ({motion_sky}) and the '
@@ -1953,12 +2015,12 @@ def trial(kit, out):
     at this scene size (the CPU budget)."""
     sess = _session()
     if kit.sig in sess['trusted'] and sess['flip'] is not None:
-        kit.check = kit.cpu_ids = None
+        kit.check = kit.cpu_ids = kit.rest_heights = None
         return None
     res = _calibrate(kit, out)
     if res is not None:
         kind, why = res
-        kit.check = kit.cpu_ids = None
+        kit.check = kit.cpu_ids = kit.rest_heights = None
         kit.scope = {'door': 'session', 'view': 'view'}.get(kind,
                                                             'structure')
         if kind == 'door':
@@ -1981,7 +2043,8 @@ def trial(kit, out):
     if kit.check is not None:
         at, mid, final = kit.check
         geo = _geometry(kit.cpu_ids)
-        ok, info = kit.draw(None, out, read_after=at)
+        ok, info = kit.draw(None, out, read_after=at,
+                            heights=kit.rest_heights)
         if not ok:
             why = f'the replay failed ({str(info).splitlines()[0]})'
         else:
@@ -2007,6 +2070,7 @@ def trial(kit, out):
                            f'triangles (the budget is '
                            f'{STEP_BUDGET_MS:.0f})')
     kit.check = kit.cpu_ids = None
+    kit.rest_heights = None           # R260: the audits bring their own
     if why:
         if heavy:
             # a verdict on the scene's size: a lighter scene of the same
@@ -2041,10 +2105,16 @@ def audit(kit, rec, out):
             or first[0] >= len(kit.steps):
         return None
     geo = None
+    heights = {}
     for _tex, kind, payload in rec.notes.values():
         if kind == 'ids' and payload is not None:
             geo = _geometry(payload)
-    ok, info = kit.draw(None, out, read_after=first[0])
+        elif kind == 'cpu_height' and isinstance(payload, tuple) \
+                and len(payload) == 4:
+            # R260: the heights the CPU evaluated at the refine's camera
+            heights[(int(payload[1]), str(payload[2]))] = payload[3]
+    ok, info = kit.draw(None, out, read_after=first[0],
+                        heights=heights or None)
     if not ok:
         why = f'the replay failed ({str(info).splitlines()[0]})'
     else:

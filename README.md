@@ -1702,7 +1702,10 @@ and refractions (the frame at rest has them). Since 1.97 a sky the CPU draws
 keeps a frame on drafts either: moving frames draw it from a map baked once
 per world over the whole sphere (2048 x 1024, about 3 s on four cores), so a
 sun's rim and Bryce's finest cloud detail are a little softer until the view
-stops. The switch is Render ▸ Performance ▸
+stops. Since 1.98 a Bump whose height the CPU evaluates (a Noise, Voronoi,
+Musgrave, Brick or White Noise texture in its Height chain) does not keep a
+frame on drafts either: moving frames draw that material without the bump.
+The switch is Render ▸ Performance ▸
 **Real-Time Navigation**, on by default, and the line under it says what the
 road is doing in this session: on and at how many milliseconds a frame, which
 feature keeps this frame on drafts (see *GPU support* for the list), or why it
@@ -2362,7 +2365,11 @@ of this has run on a hardware GPU yet.
   draw the sky through the GPU's HDRI pass from a map the kit bakes once per
   world (`moving frames draw the sky from a baked map`). Not baked, and named
   in the panel: Bryce clouds with Link Clouds to View or Fixed Cloud Plane
-  off (they move with the camera), and an infinite ground plane.
+  off (they move with the camera), and an infinite ground plane. Since 1.98
+  a Bump whose height chain the GPU cannot carry (the Noise family's hash,
+  evaluated on the CPU into an image of the frame) is left out of moving
+  frames, which draw that material with its own normal (`moving frames
+  leave out the bump on 'Water'`); the frame at rest has it.
   **It has drawn on one driver**: Mesa's
   llvmpipe in Blender 5.3.1, a software OpenGL, where 78 of 122 configurations
   arm on Blender's startup scene over a ground plane (DEFAULT, PSX, PS2, XBOX,
@@ -3647,6 +3654,8 @@ halcyon/
     test_r258_bvh_threads.py  test_r258_realtime_bounces.py
                  and 1.97.0's one: a CPU sky in moving frames:
     test_r259_realtime_sky.py
+                 and 1.98.0's one: a CPU bump left out of moving frames:
+    test_r260_realtime_bump.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

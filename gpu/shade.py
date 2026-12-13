@@ -5852,8 +5852,12 @@ def shade_frame(job, gbuf, region=None):
                     himg = _cpu_height_image(job, gbuf, mat_id,
                                              pbinds['node'])
                     prepass_tex[(mat_id, uname)] = device.upload(himg)
+                    # R260: the note carries the image itself -- the
+                    # real-time road's trial and audit replay the frame
+                    # at a camera the CPU evaluated, with these heights;
+                    # its moving frames draw the material flat
                     device.note(prepass_tex[(mat_id, uname)], 'cpu_height',
-                                name)
+                                (name, int(mat_id), str(uname), himg))
                 except Exception as exc:                        # noqa: BLE001
                     for t in prepass_targets:
                         t.free()

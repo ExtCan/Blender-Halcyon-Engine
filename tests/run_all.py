@@ -115,6 +115,8 @@ def run_tests():
     from . import test_r258_realtime_bounces
     # R259 (1.97.0): moving frames draw a CPU sky from a baked map
     from . import test_r259_realtime_sky
+    # R260 (1.98.0): moving frames leave out a bump the CPU evaluates
+    from . import test_r260_realtime_bump
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -434,6 +436,12 @@ def run_tests():
     print('R259 REAL-TIME SKY (MOVING FRAMES DRAW A CPU SKY FROM A BAKED MAP)')
     print('=' * 66)
     rc |= test_r259_realtime_sky.main()
+    print()
+    print('=' * 66)
+    print('R260 REAL-TIME BUMP (MOVING FRAMES LEAVE OUT A BUMP THE CPU '
+          'EVALUATES)')
+    print('=' * 66)
+    rc |= test_r260_realtime_bump.main()
     return rc
 
 
