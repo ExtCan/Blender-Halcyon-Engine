@@ -44,6 +44,31 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   and traced on the CPU. Moving frames that leave those out are the next
   work on this road.
 
+### Measured: the three scenes' CPU F12, 1.95.0 against 1.98.0
+
+The same machine in the same hour (4 cores, Blender 5.3.1 in the background,
+Device CPU, each scene's own settings), seconds of wall time:
+
+| Scene | 1.95.0 | 1.98.0 | 1.98.0, Worker Processes |
+|---|---|---|---|
+| pool | 58.2 | 43.6 | 43.5 |
+| dipper | 83.1 | 45.8 | 25.1 |
+| bacteriophage, at 50 % | 49.3 | 43.8 | 47.1 |
+
+- 1.98.0 draws the same pictures as 1.95.0, byte for byte, in all three; one
+  thread and all of them do too, and so does Worker Processes (the dipper's
+  differs on 2 pixels by one level of 255).
+- The bacteriophage gains little because most of its frame is its
+  see-through shell's layers (33 of 44 s), which the ray split does not
+  touch. Runs of the same frame on this machine vary by up to about 12 %
+  (the pool's 1.98.0 frame took 43.6 and 49.7 s).
+- A frame rendered with its ray queries pinned to one thread (no Worker
+  Processes) is slower than 1.95.0 on the pool (85 s): the larger shading
+  chunks that feed the split cost a lone thread there (68 s with the old
+  chunks). Nothing a user runs takes that road: a machine with more than
+  one core splits, and Worker Processes, whose workers pin one thread each,
+  measured the same with the old chunks (44.6 and 26.2 s).
+
 ### Also: back at the view it finished, the viewport shows that frame
 
 - **What it was.** The view moves off a finished frame, a motion frame draws
