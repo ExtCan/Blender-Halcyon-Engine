@@ -32,11 +32,13 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   more were measured and left alone, and one small difference that this
   round adds is stated plainly; both are under "Not right yet". The
   write-up, with every table, is `docs-dev/r256/principled.md`; the tests are
-  `tests/test_r256_principled.py` (33 tests), registered in
-  `tests/run_all.py`.
+  `tests/test_r256_principled.py` (33 tests, 427 checks), registered in
+  `tests/run_all.py`. The full suite on the finished tree is 15,965 checks;
+  the 32 that fail are the pins that need `halcyon-1.89.0.zip` beside the
+  package, the same 32 as on 1.93.0.
 - **How to read this.** "Shades on the card" below means: the frame of the
   suite's demo scene on the GPU device is within 0.0001 of the CPU device's
-  (the widest of 248 compared frames is 0.000015), across textured and
+  (the widest of 254 compared frames is 0.000015), across textured and
   constant inputs, shadows on, off and ray-traced, the shading rates and a
   set of light models. **Neither Blender nor a graphics card was available to
   this round, as to the last one: all of it has run on the simulator behind

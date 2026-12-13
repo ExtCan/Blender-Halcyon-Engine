@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its @@CHECKS@@-check test suite.
+without Blender for its 15,965-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,7 +73,7 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-@@CHECKS@@-check suite that runs without Blender · about 159,000 lines
+15,965-check suite that runs without Blender · about 159,000 lines
 of Python and NumPy (289,000 with the tests), no compiled dependencies.
 
 ---
@@ -2243,7 +2243,7 @@ of this has run on a hardware GPU yet.
   (Punch-Through), shaded as sorted layers under Alpha: Blend, solid under
   Transparency: None, one stipple under Screen Door where it is a constant.
   What the pass writes is decided from the node's sockets and links, never
-  from the values a few fragments read. @@FRAMES@@ frames on the simulator
+  from the values a few fragments read. 254 frames on the simulator
   are within 0.000015 of the CPU device's; the tables are in
   `docs-dev/r256/principled.md`. **Refusing by name, shading on the
   CPU:** Transmission; a linked Anisotropic; a linked Emission Strength; a
