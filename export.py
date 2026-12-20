@@ -456,6 +456,13 @@ def object_map_props(node, warnings):
         # while the lamp moved. Written for a lamp only -- every other
         # node's props are what they were
         out['object_is_light'] = True
+    elif kind == 'CAMERA':
+        # R255: ... and this one a CAMERA's. The viewport draws from the
+        # view's own matrices, so a camera that moves (Lock Camera to
+        # View, a fly-through, a dolly on a path) changes nothing in the
+        # parked export -- unless a material carries the camera's frame,
+        # which is what this says (engine._classify_updates)
+        out['object_is_camera'] = True
 
     mode = str(getattr(node, 'mode', 'AUTO') or 'AUTO')
     data = getattr(ob, 'data', None)
@@ -2250,6 +2257,51 @@ def _lamp_bound(materials):
     return projects, grouped
 
 
+def hair_eye(bscene):
+    """The point hair ribbons are turned to at export: the scene camera's
+    position, or the origin without one (_collect_hair_parts)."""
+    cam = getattr(bscene, 'camera', None)
+    try:
+        if cam is not None:
+            return tuple(float(v) for v in
+                         np.asarray(cam.matrix_world, np.float32)[:3, 3])
+    except Exception:                                           # noqa: BLE001
+        pass
+    return (0.0, 0.0, 0.0)
+
+
+def hair_eye_moved(parked, bscene):
+    """True when `parked` holds hair built for another eye than the
+    scene camera's now (R255 review). The viewport asks on every update
+    it would otherwise skip: a camera that moved is listed and exports by
+    the classifier's own rule, but the ACTIVE camera switched (a marker
+    cut, Scene.camera reassigned) arrives as a bare Scene update, which
+    no version of the classifier counts -- and the ribbons kept facing
+    the camera that was."""
+    eye = getattr(parked, 'hair_eye', None)
+    return eye is not None and tuple(eye) != hair_eye(bscene)
+
+
+def _camera_bound(materials):
+    """True when an exported material (or the world) carries a CAMERA's
+    frame: an Object Projection node that picked one. A scene without
+    such a node -- and without hair, which export_scene adds to this
+    answer: every strand is a ribbon turned to the scene camera -- exports
+    the same whichever way its cameras point, and the viewport's update
+    classifier lets a camera move through without an export (R255).
+    Walks node groups, like _lamp_bound."""
+    todo = [getattr(m, name, None) for m in materials or ()
+            for name in ('graph', 'ground_graph')]
+    while todo:
+        graph = todo.pop()
+        for node in ((graph or {}).get('nodes', {}) or {}).values():
+            if (node.get('props') or {}).get('object_is_camera'):
+                return True
+            if node.get('group'):
+                todo.append(node['group'])
+    return False
+
+
 def _lamp_names(lights):
     """The exported lamps' names, sorted; the world's own light (made at
     render entry by core/worldlight.sync, never exported) left out."""
@@ -2274,6 +2326,50 @@ def scene_time(bscene):
     if sub == 0.0 and base == 1.0:
         return bscene.frame_current / fps
     return (bscene.frame_current + sub) * base / fps
+
+
+def _clock_of(bscene, parked):
+    """(frame, fps, time) as export_scene would read them now, or None
+    for a stub scene with no clock (the parked one stands). The time
+    comes from the one clock (scene_time: subframe and fps_base
+    included)."""
+    fr = getattr(bscene, 'frame_current', None)
+    if fr is None:
+        return None
+    fps = getattr(getattr(bscene, 'render', None), 'fps',
+                  getattr(parked, 'fps', 24))
+    try:
+        t = scene_time(bscene)
+    except Exception:                                           # noqa: BLE001
+        t = fr / max(fps, 1)
+    return fr, fps, t
+
+
+def export_clock_into(parked, depsgraph):
+    """The parked export under the depsgraph's CLOCK, everything else
+    shared -- or None when the clock has not moved.
+
+    R255 (review). The frame number and the scene time are written at
+    export only, and a viewport update that exports nothing leaves them
+    where they were. That was always so for a frame step in a scene with
+    no keyframe at all; since 1.93.0 a camera update is no export either
+    (see engine._classify_updates), so a fly-through -- the camera
+    keyframed, nothing else -- played and scrubbed on the clock of its
+    first frame: Light Style, caustics, the time nodes and every post
+    stage seeded by the frame froze, and the frame at rest was shaded
+    at the wrong time. The viewport asks this on every update it would
+    otherwise skip; a moved clock costs a shallow copy, no mesh read,
+    and (through set_scene) a new scene version, which is also what
+    retires a real-time kit recorded at the old time."""
+    import copy
+    clock = _clock_of(depsgraph.scene, parked)
+    if clock is None or clock == (getattr(parked, 'frame', None),
+                                  getattr(parked, 'fps', None),
+                                  getattr(parked, 'time', None)):
+        return None
+    scene = copy.copy(parked)
+    scene.frame, scene.fps, scene.time = clock
+    return scene
 
 
 def export_lights_into(parked, depsgraph, space=None):
@@ -2337,16 +2433,9 @@ def export_lights_into(parked, depsgraph, space=None):
     # clock (scene_time: subframe and fps_base included), so a
     # lights-only tick cannot leave the timed features (light styles,
     # caustics) on the parked export's time
-    fr = getattr(bscene, 'frame_current', None)
-    if fr is not None:
-        fps = getattr(getattr(bscene, 'render', None), 'fps',
-                      getattr(parked, 'fps', 24))
-        scene.frame = fr
-        scene.fps = fps
-        try:
-            scene.time = scene_time(bscene)
-        except Exception:                                       # noqa: BLE001
-            scene.time = fr / max(fps, 1)
+    clock = _clock_of(bscene, parked)
+    if clock is not None:
+        scene.frame, scene.fps, scene.time = clock
     return scene
 
 
@@ -3217,6 +3306,9 @@ def export_scene(depsgraph, settings, warnings=None, space=None):
     import time as _time
     warnings = warnings if warnings is not None else []
     bscene = depsgraph.scene
+    # R255 (second review): the pixel cache's bound is applied between
+    # exports, never during one (compat._PIXEL_BYTES)
+    compat.image_export_begins()
     images = {}
     materials = []
     mat_lookup = {}
@@ -3527,11 +3619,16 @@ def export_scene(depsgraph, settings, warnings=None, space=None):
 
     # R208: hair -- particle-system strands and Curves objects become
     # camera-facing ribbons wearing a strand-flagged material clone
+    _parts_before_hair = len(parts)
     try:
         _collect_hair_parts(depsgraph, bscene, mat_lookup, materials,
                             images, objects, parts, warnings, space=_view)
     except Exception:                                           # noqa: BLE001
         pass
+    # R255 (review): hair is built FACING the scene camera's position
+    # (core/geometry.hair_ribbons takes the eye), so a mesh that holds a
+    # strand depends on where that camera stood at export
+    hair_built = len(parts) > _parts_before_hair
 
     # light linking is authored by object name; resolve to the indices the
     # renderer works in, now that every object has one. R254: AFTER the
@@ -3741,6 +3838,17 @@ def export_scene(depsgraph, settings, warnings=None, space=None):
     sc.warnings = warnings
     # R254: what these materials bake of the lamps (export_lights_into)
     sc.lamp_bound = _lamp_bound(list(materials) + [world])
+    # R255: ... and whether any of them holds a camera's frame.
+    # (Review: or the MESH does. With hair in it a camera move changes
+    # the export -- the ribbons turn -- and the first form of this flag,
+    # which looked at materials only, let the viewport keep ribbons that
+    # faced where the camera used to be: edge-on after a quarter turn
+    # under Lock Camera to View, on both devices, while an F12 from the
+    # same camera drew them full width.)
+    sc.camera_bound = _camera_bound(list(materials) + [world]) \
+        or hair_built
+    # ... and the eye they were turned to (hair_eye_moved)
+    sc.hair_eye = hair_eye(bscene) if hair_built else None
     # R170: the export split -- at 0.36s of a 0.75s warm F12, "export"
     # is a number and a split is a diagnosis (engine prints it)
     _sp['total_ms'] = (_time.perf_counter() - _t_all) * 1000.0

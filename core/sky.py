@@ -2433,9 +2433,15 @@ def mode7_key(world):
     if px is None:
         return None
     px = np.asarray(px)
+    # R255 (second review): the two adlers read rows 0, 7, 14, ... and 3,
+    # 14, 25, ... -- a map repainted in rows 4 to 6 kept its key, and
+    # both devices kept the palettised map (and the palette) from before
+    # it. The exact digest of the image, taken once per array
+    # (mathx.held_digest), stands beside them
     return (str(getattr(img, 'name', '')), tuple(int(v) for v in px.shape),
             int(zlib.adler32(np.ascontiguousarray(px[::7]).tobytes())),
-            int(zlib.adler32(np.ascontiguousarray(px[3::11]).tobytes())))
+            int(zlib.adler32(np.ascontiguousarray(px[3::11]).tobytes())),
+            M.held_digest(img, px))
 
 
 def mode7_map(world):

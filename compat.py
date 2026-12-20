@@ -4,6 +4,8 @@ Written so that a rename in a future 5.x point release degrades to a warning
 rather than a stack trace at registration time.
 """
 
+import threading
+
 import bpy
 
 VERSION = bpy.app.version
@@ -444,13 +446,77 @@ def free_mesh(ob):
 
 
 _PIXEL_CACHE = {}
-_PIXEL_ORDER = []
-_PIXEL_LIMIT = 24
+_PIXEL_ORDER = []                # least recently used first
+_PIXEL_LIMIT = 24                # images kept whatever their size ...
+#: R255 (review): ... and as many more as fit in this many bytes. The
+#: cache was a 24-entry queue that a hit did not touch, so a scene of 25
+#: images or more had every one of them evicted before its next read:
+#: EVERY export read every image out of Blender again and handed the
+#: texture cache downstream (which keys on the array) a new array, so
+#: every edit and every animation frame also prepared every texture
+#: again. Forty 1024-pixel images are 640 MB of float pixels; a retro
+#: scene's hundred 256-pixel ones are 100 MB.
+#: R255 (second review): the budget never costs the scene in hand an
+#: image. It was enforced at every insert, on the least recently read
+#: image -- and an export reads its images in the same order every
+#: time, so that image was always the one it was about to ask for next:
+#: a scene one image past the budget (49 images of 1024 pixels; 13 of
+#: 2048 among 25) read every image again on every export, the very
+#: thing the cache is for, while holding 768 MB of them. Now nothing
+#: leaves during an export, and the bound is applied where the next one
+#: begins (image_export_begins): what the export that just ended read
+#: stays, whatever its size -- the exported scene holds those very
+#: arrays, so dropping them would free nothing -- and of the rest the
+#: least recently read leave until the whole fits the budget
+_PIXEL_BYTES = 768 << 20
+#: R255 (second review): cache key -> the export that read it last, and
+#: the export in hand (a count of image_export_begins calls)
+_PIXEL_READ = {}
+_PIXEL_EXPORT = [0]
+#: R255 (second review): one export at a time edits the three tables
+#: above. Exports overlap by design (the viewport's on the main thread,
+#: an F12's and a thumbnail's on their job threads); the lock is round
+#: the bookkeeping only, never round the read out of Blender
+_PIXEL_LOCK = threading.Lock()
+#: what the bookkeeping has already said it could not do (once each)
+_PIXEL_SAID = set()
 
 
 def clear_image_cache():
-    _PIXEL_CACHE.clear()
-    _PIXEL_ORDER.clear()
+    with _PIXEL_LOCK:
+        _PIXEL_CACHE.clear()
+        _PIXEL_ORDER.clear()
+        _PIXEL_READ.clear()
+
+
+def image_export_begins():
+    """An export of a scene starts here (export.export_scene calls it
+    before its first image): the bound of the pixel cache is applied
+    between exports, never during one -- see _PIXEL_BYTES."""
+    with _PIXEL_LOCK:
+        _PIXEL_EXPORT[0] += 1
+        _pixel_trim()
+
+
+def _pixel_trim():
+    """(under _PIXEL_LOCK) Drop the least recently read images that the
+    export which just ended did not read, until what is held fits
+    _PIXEL_BYTES or no more than _PIXEL_LIMIT images are left."""
+    if len(_PIXEL_ORDER) <= _PIXEL_LIMIT:
+        return
+    held = sum(int(getattr(v, 'nbytes', 0)) for v in _PIXEL_CACHE.values())
+    if held <= _PIXEL_BYTES:
+        return
+    last = _PIXEL_EXPORT[0] - 1
+    for k in list(_PIXEL_ORDER):
+        if len(_PIXEL_ORDER) <= _PIXEL_LIMIT or held <= _PIXEL_BYTES:
+            break
+        if _PIXEL_READ.get(k, 0) >= last:
+            continue
+        gone = _PIXEL_CACHE.pop(k, None)
+        _PIXEL_ORDER.remove(k)
+        _PIXEL_READ.pop(k, None)
+        held -= int(getattr(gone, 'nbytes', 0))
 
 
 def _file_stamp(image):
@@ -475,12 +541,81 @@ def _file_stamp(image):
         return None
 
 
+def _pixel_made_of(image, src):
+    """What decides an image's pixels besides its file, for the cache
+    key: the alpha mode, and for a Generated image its recipe.
+
+    R255 (second review). Changing a Generated image's type or colour
+    makes Blender free the buffer and build it again; nothing was
+    painted, so the image is not dirty, and it has no file whose stamp
+    could move. The alpha mode decides how a file's alpha is read into
+    the float buffer (straight, premultiplied, channel packed, none) and
+    moves no other field either. While the cache was a queue of 24, a
+    scene of 25 images or more read the truth on every export all the
+    same; the cache that keeps them served the first read for the rest
+    of the session. Every attribute is asked for defensively: a stand-in
+    image has none of them."""
+    alpha = str(getattr(image, 'alpha_mode', '') or '')
+    if src != 'GENERATED':
+        return alpha
+    color = getattr(image, 'generated_color', None)
+    try:
+        color = None if color is None else tuple(float(c) for c in color)
+    except Exception:                                           # noqa: BLE001
+        color = None
+    return (alpha, str(getattr(image, 'generated_type', '') or ''), color,
+            bool(getattr(image, 'use_generated_float', False)))
+
+
 def _pixel_forget(name, keep=None):
-    """Drop every cached generation of the image `name` but `keep`."""
+    """(under _PIXEL_LOCK) Drop every cached generation of the image
+    `name` but `keep`."""
     for k in [k for k in _PIXEL_CACHE if k[0] == name and k != keep]:
         _PIXEL_CACHE.pop(k, None)
+        _PIXEL_READ.pop(k, None)
         if k in _PIXEL_ORDER:
             _PIXEL_ORDER.remove(k)
+
+
+def _pixel_read(key):
+    """(under _PIXEL_LOCK) The entry under `key` was read: it is the
+    youngest of the order, and the export in hand's."""
+    try:
+        _PIXEL_ORDER.remove(key)
+    except ValueError:
+        pass
+    _PIXEL_ORDER.append(key)
+    _PIXEL_READ[key] = _PIXEL_EXPORT[0]
+
+
+def _pixel_cached(key, read=True, only=None):
+    """The cached array under `key`, or None. A `read` marks it as read
+    by the export in hand; with `only`, nothing is answered or marked
+    unless the cache still holds that very array."""
+    with _PIXEL_LOCK:
+        hit = _PIXEL_CACHE.get(key)
+        if hit is None or (only is not None and hit is not only):
+            return None
+        if read:
+            _pixel_read(key)
+        return hit
+
+
+def _pixel_store(key, out, dirty):
+    """File an array just read under `key` and return the array to hand
+    over: `out`, or for a CLEAN image the one another export filed under
+    this very key while this one was reading -- one array for both, so
+    that the texture cache downstream prepares one texture."""
+    with _PIXEL_LOCK:
+        if not dirty:
+            have = _PIXEL_CACHE.get(key)
+            if have is not None:
+                _pixel_read(key)
+                return have
+        _pixel_forget(key[0])
+        _PIXEL_CACHE[key] = out
+        _pixel_read(key)
+        return out
 
 
 def image_pixels(image):
@@ -502,6 +637,15 @@ def image_pixels(image):
     so reading them is the only way to know. When the fresh read equals the
     cached copy the cached ARRAY is returned, so the caches downstream that
     key on its identity stay warm; one generation per image is kept.
+
+    R255 (second review): the key also holds what makes a Generated image
+    and the alpha mode (_pixel_made_of). The cache's tables are edited
+    under _PIXEL_LOCK and the image is read outside it. And the read and
+    the bookkeeping fail apart: one `except` round both turned a failure
+    of the bookkeeping (two overlapping exports, "dictionary changed size
+    during iteration") into None, and the exporter leaves an image
+    without pixels out of the scene -- a material drawn untextured and
+    nothing said. Pixels that were read are returned, cached or not.
     """
     import numpy as np
     if image is None:
@@ -516,9 +660,12 @@ def image_pixels(image):
                    getattr(image, 'filepath_raw', ''),
                    'dirty' if dirty else _file_stamp(image),
                    getattr(image, 'colorspace_settings', None)
-                   and image.colorspace_settings.name)
+                   and image.colorspace_settings.name,
+                   _pixel_made_of(image, src))
             if not dirty:
-                hit = _PIXEL_CACHE.get(key)
+                # R255 (review): a read keeps the image from being the
+                # next one out
+                hit = _pixel_cached(key)
                 if hit is not None:
                     return hit
     except Exception:                                           # noqa: BLE001
@@ -539,20 +686,27 @@ def image_pixels(image):
         buf = np.empty(w * h * 4, dtype=np.float32)
         image.pixels.foreach_get(buf)
         out = buf.reshape(h, w, 4)
-        if key is not None:
-            if dirty:
-                prev = _PIXEL_CACHE.get(key)
-                if prev is not None and prev.shape == out.shape and \
-                        np.array_equal(prev, out):
-                    return prev
-            _pixel_forget(key[0])
-            _PIXEL_CACHE[key] = out
-            _PIXEL_ORDER.append(key)
-            while len(_PIXEL_ORDER) > _PIXEL_LIMIT:
-                _PIXEL_CACHE.pop(_PIXEL_ORDER.pop(0), None)
-        return out
     except Exception:                                           # noqa: BLE001
         return None
+    if key is None:
+        return out
+    try:
+        if dirty:
+            prev = _pixel_cached(key, read=False)
+            if prev is not None and prev.shape == out.shape and \
+                    np.array_equal(prev, out):
+                _pixel_cached(key, only=prev)       # (read again, unchanged)
+                return prev
+        return _pixel_store(key, out, dirty)
+    except Exception as exc:                                    # noqa: BLE001
+        # the pixels were read: they are the image, cached or not
+        said = type(exc).__name__
+        if said not in _PIXEL_SAID:
+            _PIXEL_SAID.add(said)
+            print(f'[Halcyon] image cache: its bookkeeping failed ({said}: '
+                  f'{exc}); the pixels just read are used all the same, '
+                  'uncached (said once)')
+        return out
 
 
 # ------------------------------------------------------------- node add menu

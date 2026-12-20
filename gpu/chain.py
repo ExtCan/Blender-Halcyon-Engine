@@ -72,6 +72,13 @@ class Frame:
         self.retired = []           # targets a recorded draw still reads
         self.stages = []
         self.readbacks = []
+        # R255 (review): EVERY stage that ran on the CPU, in order --
+        # `readbacks` names only the ones that found the picture still
+        # on the driver and brought it down. A stage that runs after
+        # that (a dither behind a glow) forced no readback and was on no
+        # list, so the real-time kit, which asks which CPU stages shape
+        # the look, never heard of it (core/post appends here too)
+        self.cpu = []
         self.uploads = 0
         self._source_tex = None
 
@@ -90,6 +97,9 @@ class Frame:
             img = np.concatenate([img, np.ones(img.shape[:2] + (1,),
                                                np.float32)], 2)
         self._source_tex = device.upload(img)
+        # R255: the picture coming back up after a CPU stage (the
+        # real-time viewport's record follows it through the hop)
+        device.note(self._source_tex, 'frame_up')
         self.uploads += 1
         return self._source_tex
 
@@ -141,6 +151,7 @@ class Frame:
 
     def down(self, stage, why):
         """Read the picture back for a CPU stage, by name."""
+        self.cpu.append((str(stage), str(why)))
         if self.target is None:
             return self.rgb
         got = self.flush(read=True)

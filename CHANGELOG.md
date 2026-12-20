@@ -4,6 +4,710 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.93.0] — 2026-12-06
+
+### The rendered viewport navigates in real time (R255)
+
+- **What was asked.** "Run a few agents/robots (I can't remember what they're
+  called) to research, optimize, and attempt to make Halcyon run in real-time.
+  Not to mention, having a slightly complicated scene cripples the viewport
+  speed even at lowest resolution for viewport performance. I want this
+  running at full speed, full power, max res. I know it can be done. This is a
+  render engine that is based on the 90s/early 2000s. We can't be having
+  this."
+- **What was done.** Four investigations ran side by side before anything was
+  changed: a profile of the CPU road under a viewport frame, a dissection of
+  the GPU road's frame at the device boundary, a reading of Blender's `gpu`
+  module for what an add-on may draw and from which thread, and an audit of
+  the viewport loop. They found two different causes. A busy scene crawled at
+  the lowest resolution because a viewport frame paid a price no resolution
+  dial lowers (on the test scene, 98 % of a draft). And no size was real time
+  because every viewport frame, a draft under a moving camera included, was
+  built the way an F12 is. A third finding followed from the second: Blender's
+  own default material had no GLSL emitter, so the scenes people open never
+  shaded on the card at all. It has one now, and testing it turned up blends
+  of shader nodes that had been shading another picture on the GPU device.
+  The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
+  are `tests/test_r255_realtime.py` (82 tests) and
+  `tests/test_r255_principled.py` (17 tests), registered in
+  `tests/run_all.py`. The whole suite on this tree:
+  16,178 checks pass, and the 32 that pin frames against the 1.89.0 release
+  zip fail wherever that zip is not beside the package, as they did
+  before (16,210 checks in all).
+- **How to read this.** Four parts follow -- the hardware road for a moving
+  view, Blender's own materials on the card, the loop around every frame, the
+  CPU road's fixed cost -- then "What a second reading found" (the round was
+  reviewed before it was called done, and what the review showed is fixed
+  here), "What reading the fixes found" (the fixes were reviewed too),
+  "What changes when you update" and "Not right yet". The numbers were
+  measured on
+  four cores shared with other jobs. **Neither Blender nor a graphics card
+  was available to this round**: every statement about the GPU device rests on
+  the strict GLSL front-end and its simulator behind `tests/fakedevice` --
+  and, for the shader texts themselves, on the Khronos reference compiler,
+  which a later reading brought in and which took every one of them. The
+  hardware road below has never drawn on a driver, and is built to prove
+  itself on yours: it tries itself against the CPU's picture at first use,
+  audits itself at rest, stands down when the machine does not keep up, and
+  says why.
+
+#### Real-Time Navigation (Device: GPU)
+
+- **A moving view is redrawn by the graphics card at the resting frame's own
+  size.** With Device: GPU, orbiting, panning and zooming the rendered
+  viewport no longer fall to coarse drafts. The last finished frame is
+  recorded at the device boundary (every upload, target, draw and readback,
+  in order: `device.record_begin`), and while the view moves the record is
+  replayed under the new camera (`gpu/realtime.py`): the hardware rasterises
+  the scene's triangles into the G-buffer layout every recorded pass already
+  reads, the passes are submitted again with the camera's uniforms replaced,
+  and the picture goes to the screen without coming back to the CPU. One
+  pixel is read, which is how the driver says the frame has executed.
+- **What a moving frame costs the CPU**, measured on the fake device (the
+  driver's own time is the card's): seven device calls and 1.4-1.7 ms of
+  preparation on the demo scene, 2.8-4.7 ms on 15,600 triangles and 40
+  materials, 5-12 ms at 246,000 triangles -- the same at 640 x 360 and at
+  1920 x 1080, because nothing in it is per pixel. Where the standard road's
+  frame of the same orbit made 10 crossings to the main thread, returned the
+  whole picture to the CPU three times and moved 199 MB across the bus at
+  1920 x 1080.
+- **The frame at rest is the engine's picture, as it always was.** The refine
+  runs the moment the view stops and replaces the moving one; a recorded
+  refine is the unrecorded refine bit for bit. The moving frame is a preview:
+  its fill is the driver's, so a pixel on a silhouette or between two
+  coincident surfaces may differ from the frame that follows. No F12 goes
+  near this road.
+- **The switch, and the line under it.** Render > Performance > **Real-Time
+  Navigation** (`viewport_realtime`, on by default; presets do not carry it).
+  The line under it says what the road is doing in this session: `needs
+  Device set to GPU`, `ready -- arms when a frame finishes at rest`, `on -- 9
+  ms a moving frame; moving frames leave out glow`, `this frame navigates on
+  drafts (<the feature>)`, `off for this session (<why>)`. The same reasons
+  print once each on the console as `[Halcyon viewport] real-time navigation:
+  ...`.
+- **Frames the hardware does not redraw keep the draft road, by name.**
+  See-through surfaces, Screen Door transparency and a transparent film;
+  ray-traced reflections and the CPU's environment and fog composites; a
+  render region and Camera Frame Only; Near Clip: Reject, the ordering
+  table's size limit, jittered samples, N64 coverage, the backdrop depth
+  clear, the non-linear depth encodings and a raised near-clip margin
+  (`clip_near_epsilon`); a cel field, an ink outline, a wireframe; BI
+  subsurface scattering; CPU-side texture filtering, LOD, REYES and bump
+  heights; and any post stage that runs on the CPU and shapes the look,
+  wherever it stands in the chain (the error-diffusion dithers, interlace,
+  JPEG, a signal stage the chain itself sends to the CPU). Two refusals are
+  about one view and not about the frame: a material with no pass on the
+  card that comes inside the view (next item), and a view with nothing in
+  it. Five additive glare stages are left out of moving frames instead and
+  said once, each by its name: light shafts, glow, the star filter, lens
+  flare, lamp flares. (The rendered viewport draws no depth of field, at
+  rest or moving, on either device, and did not before.) On the demo scene
+  57 of the 121
+  presets arm (DEFAULT, DREAMCAST, SATURN, PSP, SNES, DOOM, QUAKE_SW, NAOMI,
+  WIN95 among them); the PlayStation family, the depth-encoding consoles, the
+  painted-line cel presets and RENDERMAN refuse by name.
+- **A frame that did not shade on the GPU says what sent it to the CPU.** One
+  material the frame pass cannot shade sends the whole frame to CPU shading,
+  and the hardware has nothing to replay; the line now ends in the planner's
+  own words (`'Body': no GLSL emitter for a Principled BSDF with a linked
+  Roughness`). `Convert to Halcyon Shader` and `Convert to Anime / Cartoon /
+  Game` turn such a material into one that shades on the card.
+- **Such a material out of view does not cost the view its hardware
+  frames.** The plan gives it no pass, the frame at rest keeps its GPU, and
+  the kit keeps a box around the material's triangles: a moving frame whose
+  view could show it is handed back to the standard road, in the planner's
+  words, and a refine the GPU refuses retires the kit.
+- **It tries itself on your driver.** The first frame of each structure is
+  drawn by the hardware at the resting camera and compared with the CPU's
+  G-buffer and with the refine's own picture (2 % of pixels may name another
+  triangle or differ by more than 0.03); the winding and the Y direction are
+  found by trying the four combinations; the two rests after a kit's first
+  motion audit it against the refines that follow.
+- **Each failure is a verdict on what it is about.** The session's: the
+  driver refusing to compile the geometry pass or the present pass, the
+  geometry pass failing as it draws, and three different frame structures
+  the hardware draws differently while none has ever agreed. A G-buffer the
+  hardware draws differently is otherwise that frame structure's. A view
+  showing under 5 % geometry proves nothing and is asked again, and so is
+  anything that failed because the main thread was busy (a save, an undo, a
+  modal operator: a crossing gives up after 8 s, and nothing is remembered).
+  Too much CPU work per frame (25 ms: the corner light of vertex- and
+  face-rate materials, Painter's polygon order) and a triangle batch that
+  cannot be built are remembered with the triangle count, so a lighter scene
+  tries again; three moving frames in a row over 200 ms stand the kit down
+  for that pixel count, and a smaller region or a larger Preview Scale arms
+  again.
+- **An 8-bit adaptive palette arms from its second frame.** Under Lock
+  Palette the first frame builds the palette on the CPU, once, and says so in
+  those words; every frame after it snaps on the card.
+
+#### Blender's own materials on the card (Device: GPU)
+
+- **A Principled BSDF shades on the GPU.** Until 1.93 the node had no GLSL
+  emitter, so one Principled material -- any scene nobody converted -- sent
+  the whole frame of a Device: GPU render to CPU shading (`no GLSL emitter
+  for ShaderNodeBsdfPrincipled`), at F12 and in the viewport alike, and
+  Real-Time Navigation could not arm for it. Nothing had to be ported: the
+  node already is a diffuse lobe in the Base Color beside a highlight that
+  runs from white to the Base Color with Metallic, the pair the Specular BSDF
+  rides. A plain or textured Base Color under a constant Metallic, Roughness
+  and Specular now shades on the card; at Metallic 1 a textured Base Color
+  does too (the chain is the highlight's colour there). Fourteen looks on the
+  simulator are within 0.00001 of the CPU device's frame, and a scene of
+  Principled materials arms the real-time road.
+- **What one colour chain cannot carry stays on the CPU, by name**, read from
+  the node's own sockets: Transmission; an Emission Strength above 0; an
+  Alpha that is linked or below 1; a linked Metallic, Roughness, Specular,
+  Anisotropic or Normal (so a normal map, or a metallic or roughness
+  texture); an image on Base Color under a Metallic strictly between 0 and 1.
+- **A blend of shader nodes the pass cannot carry is refused by name instead
+  of drawn differently.** Found while testing the above, and older than this
+  round. The frame pass carries one colour chain for a material; a Mix
+  Shader, an Add Shader or a Max compound material blends whatever colour
+  each node under it carries, where the CPU weighs each kind of lobe on its
+  own. These engaged on Device: GPU and drew another picture than the CPU
+  device, measured on 1.92.0 over the demo scene's Ball: Mix Shader (Glossy,
+  Diffuse) at 0.5, 0.45 apart on every pixel of it; Add Shader (Diffuse,
+  Diffuse) 1.14; Mix Shader (Diffuse, Transparent) under Transparency None or
+  Screen Door 0.54; Mix Shader (Halcyon Shader, Glossy) 0.36 in the
+  highlight; Add Shader (Halcyon Shader, Diffuse) 1.25; a Max Shellac, or a
+  Max Composite's Add layer, over a Diffuse BSDF 0.57 to 0.80. Each of these
+  now shades on the CPU, with the blend and the node named
+  (`gpu/material.lobe_route_block`, from the tree's structure: a factor that
+  reads 0 at the sixteen probed fragments is still a blend elsewhere).
+- **A blend weighed per pixel bakes only what every side agrees on.** The
+  pass carries one colour per pixel and every other field as one number per
+  material, read from sixteen probed fragments. A Mix Shader with a linked
+  Fac, a Max Blend, Shellac or Composite with a linked amount, a Max
+  Top/Bottom (the normal) and a Max Double Sided (the facing) weigh their
+  sides per pixel, so two shader nodes that differ in Roughness or Specular
+  under one are a Roughness and a Specular per pixel. Where the sixteen
+  fragments saw one side only -- a mask on 11 of an object's 152 pixels, or
+  a view that hides the other side, whose plan then served every later
+  view -- the frame engaged with that side's numbers for the whole surface
+  (1.9 to 2.2 from the CPU's frame). Such a blend is now read from the tree:
+  the shader nodes under it must be the same lobes but for their colour, and
+  none of its sides may be empty, or the material shades on the CPU with the
+  field that differs in the line (`a Mix Shader weighs its sides per pixel
+  over shader nodes that differ in the diffuse lobe's roughness`). Master
+  shaders and the Diffuse / Specular pair had this hole before 1.93; the
+  Principled BSDF would have brought it to the standard layered material.
+- **...and a plan is good for one answer of the material's vote.** What the
+  CPU cannot blend between two master shaders -- the shading model, the
+  ramps, which side's normal map bends the surface -- it takes from the
+  material's heavier side, by a vote over the material's own surface read
+  through the frame's camera. Under a mask by position or a Max Top/Bottom
+  that is one answer. Under a Max Double Sided, or a factor that reads the
+  view (Layer Weight, Fresnel, camera or window coordinates), the heavier
+  side changes as the camera moves, and a plan was made once: a floor whose
+  two sides were a Phong and a Toon Halcyon Shader, planned from below and
+  then seen from above, was shaded with the other side's model on every
+  pixel (1.06 from the CPU's frame). Older than this round. What the vote
+  names is part of what a plan is valid for now: such a material stays on
+  the card, a view that votes otherwise plans again, and a real-time move
+  across the flip is handed back for that motion and arms again at rest.
+  Two sides of one model, in whatever colours, name the same things
+  whichever is the heavier and keep one plan for every view.
+- **A blend is planned as the machine the CPU dispatches.** The CPU takes a
+  material's shading rate and its corner combine from the first master
+  shader of the tree; the frame pass took them from the heaviest. Where the
+  two name another rate or another combine -- a Phong Halcyon Shader mixed
+  0.8 toward a Gouraud one (0.77 from the CPU's frame on the whole object),
+  a DS Decal node mixed toward a PS1 one (0.62), a Console node toward a
+  Principled BSDF (0.95) -- the material is refused by name. Models of one
+  rate and one combine (Phong with Toon, Lambert with Phong) blend on the
+  card in either order. Older than this round for master shaders.
+- **What still shades on the card.** A blend of master shaders alone with
+  every socket linked, as before, where its weights are constant, or the
+  masters differ only in colour and in what the CPU never blends (the
+  shading model, among models of one shading rate and one combine). A Mix
+  Shader,
+  a Max Blend, Double Sided, Top/Bottom or a Composite Mix layer whose
+  Blender BSDF leaves are all one kind of lobe at full weight: Diffuse,
+  Specular and Principled at Metallic 0 with one another and with master
+  shaders, or Glossy with Metallic -- under a constant factor whatever
+  their other sockets hold, under a per-pixel one where those agree (two
+  Principled BSDFs in different Base Colors by a mask, 0.000003 from the
+  CPU's frame). An amount held at an end is no blend at all and is the side
+  it keeps: a Fac or a Mix Amount at 0 or 1, a Color Blend at 0, a Composite
+  layer at Amount 0 or a Mix layer at its default Amount 1, unlinked or fed
+  by a Value node. One node alone under a Max Blend, Shellac or Composite
+  layer whose amount is not linked and does not scale it.
+- **An empty socket is weighed as the CPU weighs it, or refused.** The CPU
+  gives an empty side its share of the weight and weighs what is left back
+  to full strength (or scales the colour by a total above one); the frame
+  pass hands a lone side through as it stands and blends the rest as if the
+  empty side took nothing. Beside other shader nodes that was another
+  picture (0.2 to 2.8 from the CPU's frame, master shaders included), and
+  so was a node alone under a Max Shellac's empty Base above Color Blend 1
+  or under a Max Composite's lone Add layer off Amount 1. Those shade on
+  the CPU by name now, and a Mix or Add Shader with an empty socket says so
+  where it used to fall over. Older than this round.
+- **The decal shading models read the surface's alpha.** Decal (Nintendo
+  DS), Decal by texel alpha and Blend by texel alpha (N64) take an alpha per
+  pixel. On the CPU it is the surface's own (Opacity, after the alpha law);
+  the frame pass handed them the colour chain's, so an image with an alpha
+  channel on a Base Color, a Color or a master's Diffuse Color whose Opacity
+  stayed at 1 drew 0.56 to 0.64 from the CPU device's frame under those
+  three models, and under Screen Door a master at Opacity 0.5 drew 0.90 from
+  it. Older than this round for every node but the Principled; all take the
+  CPU's picture now. Three more things about that Screen Door bit were the
+  driver's own and are the CPU's now, each older than this round: a
+  Clip+Blend material keeps its alpha under the threshold and is stippled
+  by it (it was dropped whole, at every rate); at the vertex and face rates
+  no Alpha Threshold is applied, as on the CPU's corner road; and a Model 3
+  node's alpha levels, which nothing on the card reads, send their material
+  to the CPU by name.
+- **A REYES Shading Rate no longer snaps a vertex- or face-rate material's
+  barycentrics.** The CPU snaps on its pixel-rate road alone; the pass did
+  so in its corner-rate passes as well, 0.76 to 1.63 from the CPU's frame
+  with Override Gouraud, the Face rate or a console combine. Older than
+  this round, found in the decal sweep.
+
+#### The loop around every frame (both devices)
+
+- **A camera move is no export.** With Lock Camera to View every step of an
+  orbit moves the camera object, and each step re-exported every mesh for a
+  picture that is drawn from the view's own matrices. A camera update is now
+  no update for the viewport unless a material holds a camera's frame (an
+  Object Projection node that picked one, node groups included:
+  `export._camera_bound`) or the scene has hair, whose strands are exported
+  as ribbons turned to the scene camera. Five steps of a locked-camera
+  orbit: 0 exports. A frame step still moves the clock: an update that
+  exports nothing re-parks the export under the new frame and time
+  (`export.export_clock_into`, a shallow copy), so a fly-through keeps its
+  Light Styles, caustics and time nodes running.
+- **A finished frame reaches the screen sooner.** The redraw poll looks
+  every 2 ms while a frame is coming and every 30 ms when idle; it used to
+  wait up to 30 ms always.
+- **The black-frame guard and the scrub cost a fraction.** The guard's
+  measure of a 1920 x 1080 frame: 98 -> 3 ms, of a 1280 x 720 one 43 -> 1.5,
+  with the same bits out: the channel maximum is taken slice against slice,
+  a band of rows at a time, the flags are counted in integers, and every
+  pixel is still read. `np.nan_to_num`
+  over every parked frame (15 to 50 ms) is one dot product unless the frame
+  really holds a NaN or an infinity.
+
+#### The CPU road's fixed cost (both devices; all of the CPU device)
+
+- **A busy scene's drafts, 3.5 times sooner.** The test scene is 150 objects,
+  40 materials, 189,708 triangles, four lamps on shadow maps and fog. Min /
+  median milliseconds a frame, 1.92.0 against this release, alternating runs
+  on the shared machine:
+
+  | region | Preview Scale | frame | size | 1.92.0 | 1.93.0 |
+  | --- | --- | --- | --- | --- | --- |
+  | 1280 x 720 | 8 | draft | 80 x 45 | 669 / 707 | 181 / 216 |
+  | 1280 x 720 | 4 | draft | 160 x 90 | 752 / 778 | 214 / 224 |
+  | 1280 x 720 | 4 | refine | 320 x 180 | 913 / 953 | 335 / 344 |
+  | 1280 x 720 | 1 | refine | 1280 x 720 | 3183 / 3565 | 1944 / 2069 |
+  | 1920 x 1080 | 8 | draft | 120 x 67 | 695 / 723 | 193 / 195 |
+  | 1920 x 1080 | 1 | refine | 1920 x 1080 | 6639 / 6931 | 4210 / 4362 |
+
+  The demo scene (782 triangles) gains what is per pixel: a 1280 x 720 refine
+  1838 / 1991 -> 1373 / 1396, a 1920 x 1080 one 4011 / 4350 -> 2554 / 2898.
+- **Where it went.** Per-object bounds were a Python loop that compared every
+  vertex with one object's index, per object, per frame: 334-342 ms of that
+  draft, now one sort kept under a content digest (150 objects and 200,000
+  triangles: 568 -> 22 ms cold, 3.1 ms held). Triangles that cover no pixel
+  centre no longer reach the fill's sweep, and the sweep's edge functions are
+  a row factor minus a column factor (`fill_batched` 104 -> 21.5 ms). The
+  rasteriser asks for the clip positions alone where it threw the screen
+  positions away (18 -> 7.7). A shadow lookup's taps run as one sweep (61.5
+  -> 34.7). The mesh box is measured once per array instead of twice per
+  frame (the shadow stage of a frame that bakes nothing: 40 -> 6). The
+  per-object tables are built once per job, not once per batch. And a sum
+  over a three-long axis -- every dot product and length in the shading --
+  is three column additions, which is the per-pixel gain.
+- **A scene of 34 images or more no longer prepares every texture on every
+  frame.** The texture cache emptied itself whenever a miss found more than
+  32 entries, the ones just prepared included: 182 ms a frame under a size
+  clamp or mip chains, up to 1.1 s under sRGB decoding or a palette, at any
+  resolution. The images of the frame in hand now never leave, and of the
+  others the 32 most recently used stay -- each tied to the very pixel array
+  it was prepared from, so an array at a dead one's address is never handed
+  its texture. And a second export no longer reads every image out of
+  Blender again: the pixel cache kept 24 images in a queue that a read did
+  not renew, so a scene of 25 or more had every image evicted before its
+  next read and every edit prepared every texture again. It now keeps what
+  fits in 768 MB beyond its first 24, most recently read last, and the
+  images of the scene being exported whatever their size. Textures are
+  converted outside the cache's lock, so one render's cold textures hold
+  up no other render (a material thumbnail among them), and two renders
+  that need the same image convert it once.
+- **Every one of these is the statement it replaces, bit for bit.** 34 of 34
+  parked viewport frames are the same bits on 1.92.0 and on this release
+  (both scenes, drafts and refines from 80 x 45 to 1280 x 720, and the busy
+  one with ray-traced shadows, no shadows, culling with a 16-bit depth
+  buffer, the PlayStation dials, the A-buffer, 400 objects, 8 lamps). Six
+  of them sit behind a module switch a test turns off and on over five looks
+  (the empty-box reject, the factored sweep, the corner columns, the
+  three-term fetch, the column sums, the shadow taps); the caches (per-object
+  bounds, the mesh box, the textures) are held by tests of their own; and
+  two only stop computing what nothing read (the clip positions alone, the
+  per-object tables once per job). The reject is also held on the two frames
+  where it used to change the road a batch took (see "What a second reading
+  found"). The two that lean on NumPy's summation order ask this NumPy at
+  import -- 842 adversarial rows, five memory layouts, both float widths --
+  and switch themselves off with a console line if it disagrees.
+
+#### What a second reading found
+
+The round was read again before it was called done: nine reviewers, one part
+of the commit each -- the kit, the device layer, the viewport loop, the
+camera-move rule, the CPU economies, the GPU materials, the tests, the
+documents, every call into Blender -- each asked to show a defect with a
+script, and five more set to refute what they reported. Nothing was refuted.
+Each item below is fixed, and each has a test that fails on the tree the
+reviewers read. The write-up's section 6 has the measurements.
+
+- **A material with no pass on the card was drawn black by a moving frame**
+  (9 % of the frame in one run, 47 % in another, with the panel reading
+  "on"). A view that could show one is handed back to the standard road in
+  the planner's words, and a refine the GPU refuses retires the kit.
+- **A vertex- or face-rate material kept the resting side's light.** Its
+  corner light was uploaded once when it came out equal at two cameras,
+  which is not independence of the eye: twenty of the twenty-five such
+  presets that arm on the demo scene replayed it from the far side (7 to
+  10 % of the frame), past both audits. It is relit for every moving frame
+  and its cost is bounded by the 25 ms budget (see "Not right yet").
+- **Moving frames nobody could have audited.** BI subsurface scattering
+  replayed the resting view's scatter tree; a raised near-clip margin was
+  dropped; an orthographic view lost what lay past twice its far distance
+  (the depth was written halved: up to 1,312 of 1,616 covered pixels); a
+  glare stage in front of an error-diffusion dither armed a kit whose moving
+  frames had no display transform at all. The first two and the last are
+  refused by name; the depth is scaled by the frame's own power of two and
+  rounded half to even, as the z-buffer rounds it.
+- **Lifetime and blame.** Painter's polygon-order texture was freed before
+  the frame that sampled it had executed. A main thread that was busy (a
+  save, an undo) was remembered as a verdict on the frame structure, or on
+  the session. A hidden pass the driver refused took the frame at rest off
+  the GPU. A thumbnail rendering on another thread could overwrite the
+  record's facts. The triangle batch, and the CPU road's own G-buffer cache
+  before it, were keyed by a strided sum that two different sets of
+  triangles shared (693 of 4,800 pixels of a frame at rest on Device: CPU,
+  older than this round). Each is fixed where it stood.
+- **Coming back to a view whose refine was parked left the other view's
+  picture on screen**, at rest, until something else changed: a numpad view
+  toggled away and back, a fly cancelled. The parked frame of the wanted
+  view is the picture.
+- **The black guard read one phase of a patterned picture.** Sampled on a
+  stride, a 1280 x 720 refine of the HERCULES preset measured 98 % black
+  where its draft measured 44 %: every such rest was shaded a second time on
+  the CPU, with the alarm line, and nothing armed at that size. Every pixel
+  is read again, in bands, sooner than the sampled measure was at 1920 x
+  1080 and under. And every hardware frame had made the next refine a "very
+  first GPU frame", so a view that is rightly black was shaded twice.
+- **The camera-move rule went too far twice.** Hair ribbons kept facing
+  where the camera had been (both devices, at rest), and a frame step
+  carried by nothing but a keyframed camera froze the scene clock. Both are
+  in "The loop around every frame" above as they now stand.
+- **The empty-box reject chose the road a batch took.** It ran before the
+  count that picks the fill's loop or its sweep, and a dense mesh seen small
+  fell under the loop's threshold: 540 of 4,800 pixels of a Painter's frame
+  differed from 1.92.0's, and a decal lying on a floor in 112 of the 121
+  presets. The count is taken first; the claim of bit-identical frames above
+  was false for those two and is true now.
+- **A cached texture could be handed to another array at a dead one's
+  address**, and two renders at once could lose a frame inside the cache.
+- **What was said and not done, or done and not said.** A render region and
+  Camera Frame Only were listed as named and printed nothing; an ink outline
+  was refused in a sampler's name; a frame with GPU Shading switched off
+  read as an empty view; supersampling and a plain composite signal were on
+  the list and keep no viewport frame on drafts; depth of field was counted
+  among the stages a moving frame leaves out, and no viewport frame has one.
+  A scene state the road refuses for its settings was recorded again at
+  every rest, each hidden material's pass drawn for the same answer: it is
+  recorded once.
+- **The materials.** Four findings in the rule that decides which blends of
+  shader nodes shade on the card, and a fifth the fix's own fuzz showed.
+  A blend weighed per pixel engaged with one side's baked numbers, and one
+  weighed by the view with one view's shading model; a lone
+  side under such a weight (a Max Top/Bottom with only Top linked) was
+  painted over the empty side; the decal shading models read the colour's
+  alpha where the CPU reads the surface's; a compound material with nothing
+  wired into it drew black where the CPU draws the fallback surface (1.9
+  apart on every pixel, older than this round). And the rule had gone too
+  far the other way: 28 of 450 random blends that 1.92.0 drew within 0.00004
+  of the CPU's frame were refused, fifteen of them because only a Mix
+  Shader's unlinked Fac counted as held at an end. Those fifteen are back on
+  the card; the other thirteen stay refused for what the rule names, and are
+  in "What changes when you update". Each is in "Blender's own materials on the
+  card" above as it now stands. Over 2,100 random trees of shader nodes
+  (700 at default settings, 1,400 at mixed ones) the driver road against the
+  CPU device now reads: 739 engage within 0.0001 of the CPU's frame, 1,361
+  are refused with the CPU's frame bit for bit, none engages apart. The
+  same generator on the tree the reviewers read: 49 of 1,400 engaged apart,
+  by up to 2.4.
+- **Tests that could not fail.** Four checks passed on the mutants they were
+  written against (the far-plane clamp, the depth rounding, the eviction
+  clock, the camera mark) and three of the four geometry programs were
+  parsed by nothing. They fail their mutants now, the fake device hands both
+  stages of every program to the GLSL front-end, the replay is compared
+  from the far side of the scene as well, and the refusal table holds
+  twenty-six names where it held eight (twenty-eight after the next
+  reading).
+
+#### What reading the fixes found
+
+The fixes above were read the same way before they were kept: nine
+reviewers over them (the kit, the device layer, the viewport loop, the CPU
+road, the blend rule, the decal's alpha, the tests twice, the documents),
+each with a script for what they claimed. A fix is new code, and it had new
+defects; the reading also turned up older ones beside it. One more reader
+was set to refute the nineteen findings about materials and refuted none of
+them as false. The second readers for the rest did not run (the session's
+agents hit a usage limit), so each of those findings was reproduced with
+its reviewer's script before it was fixed and again after, and the CPU
+road's last fixes were written by one agent and read by nobody but this
+entry's author. Each item below is fixed and has a test that fails without
+its fix. The write-up's section 6b has the measurements.
+
+- **Two of the fixes had gone wrong themselves.** The fix for the view
+  that comes back to its parked refine let a frame of another view park
+  and be replaced without ever being shown, and the viewport knew its
+  parked texture by the frame's memory address: in 3 of 67 such round
+  trips the screen was handed the texture of a frame that no longer
+  existed, at rest, until another frame parked (2,283 of 4,800 pixels).
+  The texture is tied to the frame itself now. And the lock put round the
+  texture cache was held through every conversion: a material thumbnail of
+  a scene with no image waited 5.2 of its 5.4 seconds behind another
+  render's cold textures, a minute under a VQ preset. Conversions run
+  outside the lock; two renders that need the same image still convert it
+  once, and a render waits only for the image it needs.
+- **The box around a material with no pass refused too much and too
+  little.** A part hidden by Alpha Clip, in no raster at all, stopped the
+  kit from arming; a vertex snapped back inside a margin measured without
+  the snap drew 6 pixels of black at 80 x 60. The box is of the triangles
+  the frame draws, and its margin counts the frame's own snap and lens
+  shift. A view the kit declines at an audit is that frame's business, not
+  a verdict on the session; a sky pass's per-frame upload is parked with
+  the rest when a frame is abandoned; a 4-bit z-buffer no longer writes its
+  farthest orthographic pixels at the cleared depth.
+- **A busy main thread during one recorded refine was remembered as "a
+  material out of view has no pass the hardware takes"** for the scene,
+  for the session. Only a refusal in the driver's own words is remembered.
+- **At rest on the view the hardware had drawn, the screen kept another
+  view's draft** for as long as the refine took. It shows the hardware's
+  frame of that very view until the refine parks.
+- **The materials, again**, all of it older than this release. The model
+  the CPU names by a material's heaviest shader is one answer per VIEW
+  where the weight reads the eye (a Max Double Sided, a Layer Weight
+  factor), and the plan was made once: two sides of different shading
+  models were 1.06 to 1.88 apart from the second view on. What that vote
+  names is part of what a plan is valid for now (see "a plan is good for
+  one answer of the material's vote" above), so such a material stays on
+  the card. The CPU picks a blend's shading rate and combine by the FIRST
+  master shader of the tree and lights by the heaviest: 0.72 to 1.9 apart
+  where those differ, refused by name. An empty socket beside other shader
+  nodes, or one that scales the node it is alone with, was weighed
+  differently by the two roads (0.2 to 2.8; this entry had named only the
+  Max Composite's empty Base, as "not right yet"): refused by name. Under
+  Screen Door the pass's stipple was not the CPU's for a Clip+Blend
+  material (69 pixels), for the Model 3 node's alpha levels (10) and for
+  an Alpha Threshold on the corner road (50): followed, or refused by
+  name. A REYES Shading Rate snapped a vertex- or face-rate material's
+  barycentrics on the card alone (0.76 to 1.63 apart). And a Mix Shader
+  with one empty socket had gone back to falling over with a Python error
+  for a reason.
+- **Caches that did not know what they held**, on both devices and older
+  than this release, beside the keys the first reading fixed. With a still
+  camera, a repainted alpha texture or a changed Alpha Threshold was
+  served the previous cut-out (3,273 and 1,572 of 19,200 pixels, at rest
+  and on a repeated F12); so was an edit inside a node group of the alpha
+  chain. Device: GPU kept the upload of a texture painted between every
+  13th row (341 of 4,800 pixels against the CPU device) and of a sky image
+  painted between its sampled rows (3,488); both devices kept the bake of
+  an anime ramp image and of a Mode 7 map repainted that way. The keys hold
+  what is read: the
+  threshold, the prepared texture itself, and an exact digest taken once
+  per texture, never per frame.
+- **The image cache.** One image past its 768 MB and every export read
+  every image again (49 images of 1024 pixels: all 49, every time): the
+  scene in hand never leaves it now, and the bound is applied between
+  exports. A Generated image made again in another colour was served as
+  first read. Two exports at once could drop an image from a scene (34 of
+  1,136 overlapping cold exports in a stress run): the bookkeeping is
+  locked, and pixels that were read are never thrown away for a
+  bookkeeping failure. At the default texture settings the texture cache
+  kept 32 earlier frames of a movie texture alive (2 GB for a 2048-pixel
+  one, where 1.92.0 kept none): a newer array of an image supersedes them.
+- **Said by the wrong name.** Chromatic Aberration alone was handed back
+  as "'lens distortion' runs on the CPU"; the stage is named by the dial
+  that is on.
+- **Tests that could not fail.** Seven statements of the fixes could be
+  deleted with every test passing, a guard that never compared again among
+  them; thirty-five of seventy-seven mutants of the blend rule survived its
+  tests, twenty-two of them letting a wrong picture through or sending an
+  exact one to the CPU unseen (the other thirteen decide nothing a frame
+  reaches, and are named in the write-up); twenty of ninety-eight survived
+  in the kit's and the loop's tests; one test failed at random, up to four
+  runs in thirty, on an untouched tree, and another stood on a 50 ms
+  sleep. And the suite's stand-in for the driver repaired the shader texts
+  it was handed (it closed an unclosed `main`), over a front-end that
+  checks no types: seven defects of the geometry programs at once, four of
+  them type errors, passed all 773 checks. The stand-in repairs nothing
+  now and asks the Khronos reference compiler wherever one is installed,
+  the geometry programs are held by a digest of the text a compiler is
+  handed (interface qualifiers included), and every program text the
+  suite generates goes to that compiler too.
+- **Numbers that did not re-measure** in this entry and the write-up, six
+  of them, are corrected where they stood.
+
+A second generator of random node trees was written for this reading
+(amounts held at an end through Value nodes and Reroutes, Composite layers
+in every order, per-pixel factors over nodes equal but for a colour or a
+shading model, each tree drawn again from a second view on the first
+view's plan). Over its 1,080 trees the driver road now reads: 506 engage
+within 0.0001 of the CPU's frame, 572 are refused with the CPU's frame bit
+for bit, and 2 engage ONE 8-bit step (0.004) from it, where a blended
+colour sits exactly on a half step of the texel under Decal by texel alpha
+at the Face rate (the same on 1.92.0: see "Not right yet"). On
+the tree this reading began with, seven engaged apart, by up to 2.8.
+
+#### What changes when you update
+
+- **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
+  stale one that is now fresh: with a still camera, a material edit that
+  swapped which small pieces are opaque (one Alpha Clip plate hidden, another
+  shown) could be served the G-buffer from before the edit, at rest and on a
+  repeated F12, on both devices. The cache's key reads the whole subset now.
+- **Pictures on Device: GPU, at F12 and at rest: two kinds of material change
+  road.** A Principled material inside the fences above shades on the card
+  where its frame shaded on the CPU; the simulator's frame is within 0.00001
+  of the CPU's, and a driver's last bits are its own, as for every material
+  that shades there. A material whose Surface is one of the blends named
+  above shades on the CPU where it shaded on the card, takes the CPU device's
+  picture (the one the GPU device was meant to draw) and the CPU's shading
+  time for the frame. So does a blend weighed per pixel (a linked factor, a
+  Max Top/Bottom, a Max Double Sided) over shader nodes that differ in what
+  the pass bakes, master shaders included, and a compound with an empty side
+  under such a weight: each was right from some views and wrong from others,
+  and is the CPU's picture from all of them now. So is a compound with
+  nothing linked at all, which drew black from every view, and one with an
+  empty socket where the two roads weighed it differently (beside other
+  shader nodes; a Max Shellac's empty Base above Color Blend 1; a Max
+  Composite's lone Add layer off Amount 1). The ones a scene will notice: a
+  Max Double Sided with two different materials on a closed mesh, which
+  looked right from outside (two sides that differ only in colour, or in
+  shading model too, still shade on the card), and a factor that is linked
+  but constant in fact (an image whose alpha is 1 everywhere) -- a Value
+  node is read as the constant it is. One Halcyon Shader with the mask on
+  its own sockets shades on the card.
+- **The decal shading models on Device: GPU** follow Opacity, as on the CPU
+  device, never the colour's alpha: a scene that relied on the texel-alpha
+  look the GPU device drew under Decal (Nintendo DS), Decal by texel alpha
+  or Blend by texel alpha (N64) gets the CPU device's picture. Link the
+  image's Alpha to Opacity for the cut-out.
+- **A moving view on Device: GPU** is drawn by the hardware where the frame
+  arms, and may differ from the frame at rest on silhouette pixels and by the
+  five glare stages. Turn Real-Time Navigation off to navigate on drafts as
+  before.
+- **Every whole-region GPU refine at rest draws the pass of every planned
+  material**, on screen or not, while Real-Time Navigation is on: the record
+  a kit is made from needs them. A pass with no pixel writes nothing, so the
+  picture is the same; a hidden pass the driver will not take no longer
+  costs the frame its GPU. A scene state the road refuses for its settings
+  or materials pays this once, not at every rest; turning the switch off
+  removes it.
+- **A file saved before 1.93** takes the new switch at its default, on. It
+  does nothing on Device: CPU.
+- **The viewport no longer re-exports when only a camera moved.** A material
+  that projects from a camera still follows it, a scene with hair still
+  exports (its ribbons face the camera), and a frame step still moves the
+  clock.
+- **Memory.** The image pixel cache may hold up to 768 MB beyond its first
+  24 images where it held 24 images whatever their size, and never drops
+  an image of the scene being exported (the exported scene holds those
+  arrays itself, so dropping them freed nothing). A texture that changes
+  every frame (a movie, a painted image) keeps one prepared copy, not its
+  last 32.
+- **Textures, and cut-outs, on Device: GPU and at rest.** A texture
+  painted while a frame is at rest shows on the next frame on both
+  devices; so does an Alpha Threshold, an alpha texture or a Generated
+  image changed under a still camera. Each of these could keep the
+  picture from before the change.
+- **The console** names, once each, why a frame navigates on drafts.
+
+#### Not right yet
+
+- **No driver has drawn the real-time road.** What a card can still say: its
+  fill rule against the CPU's on shared edges, the depth it writes (scaled
+  by a power of two so that the far side beats the clear: exact in the float
+  depth buffer a Blender offscreen has), whether every backend honours a
+  written depth and
+  `no_perspective`, what forty full-screen passes cost at 1920 x 1080, and
+  whether the zero-delay timer runs before the redraw it feeds (if not, the
+  moving picture is one redraw late). The trial, the audits and the 200 ms
+  valve are there to catch each, and the fallback is the road 1.92 had. What
+  could be checked without one was: every call the new geometry door makes
+  into Blender's `gpu` module was read against Blender's own source -- names,
+  argument order, accepted values, and that a Python offscreen carries a
+  depth buffer -- and every shader text was compiled by the Khronos
+  reference compiler (glslangValidator 15.1, a front-end, no driver): the
+  four geometry programs compile and link under OpenGL 4.30 and under
+  Vulkan 4.50 rules with the declarations a CreateInfo writes, the present
+  pass compiles, and so do all 185 distinct pass texts the 121 presets
+  generate on the demo scene and the 63 of the material tests. Halcyon's
+  own front-end, which every headless check had rested on, checks no types
+  and no redeclared local; the suite now asks the reference compiler
+  wherever one is installed (`glslang-tools` on most systems) and holds
+  the geometry programs by digest where it is not. That rules out a call
+  Blender would refuse and a text a compiler would refuse, not a driver
+  that draws differently.
+- **A Principled material with a normal map, an alpha, an emission or a
+  metallic or roughness texture still shades on the CPU**, and one such
+  material takes the whole frame with it: no real-time navigation for that
+  scene until it is converted. The Principled emitter itself has run on the
+  simulator only, like the rest of this round.
+- **A shader node's own linked socket is still judged on sixteen
+  fragments.** The rule above reads blends from the tree. A single node whose
+  Roughness or Specular colour is linked (a Diffuse or a Specular BSDF; the
+  Principled refuses such a link from its sockets), and a master shader's
+  linked socket inside a blend, are still held to the probe's sample: where
+  the sixteen fragments see one value, the frame engages with it, and the
+  plan outlives the view it was made from. A standing risk since 1.92's
+  entry, not closed here.
+- **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
+  at any rate under a console shading model** (their combine runs on the
+  same corner road).
+  The CPU's corner road takes its alpha from the albedo pass, which applies
+  the alpha law without the hard cutoff its pixel road applies first. Older
+  than this round, found by its tests, and left: it is a question about the
+  CPU's pictures. (The GPU's pass did apply the cutoff there, so the two
+  devices disagreed under Screen Door; it draws what the CPU draws now. No
+  shipped preset sets a threshold.)
+- **A decal shading model can land one 8-bit step from the CPU device**
+  (0.004) where a blended colour sits exactly on a half step of the 8-bit
+  texel: the two devices round that tie their own way. Two of 1,080
+  random node trees, the same on 1.92.0, and no driver is promised the
+  simulator's tie either.
+- **The CPU device does not reach real time at full size.** A 1920 x 1080
+  refine takes 2.6 to 4.4 s after this round and what remains is per pixel in
+  NumPy; the busy scene's drafts run at about 5 a second where they ran at
+  1.4.
+- **Navigation, not editing.** Any edit, frame change or settings change
+  drops the kit, and the next refine at rest arms a new one; dragging an
+  object and animation playback are drawn by the standard road.
+- **Vertex-rate, face-rate and Painter's looks arm on light scenes only.**
+  The corner light of a vertex- or face-rate material is the CPU's own
+  lighting, and it is relit for every moving frame: about 2 ms a material
+  plus 1.4 microseconds a triangle (2.3 at face rate), so those looks
+  navigate in real time up to about ten materials or 15,000 triangles and
+  take drafts, by name, above that. Baking the light once for each side of a
+  normal and choosing per corner each frame would lift that for matte
+  materials (measured: 1.2 ms at 15,360 triangles); it needs the planner to
+  say, by name, that nothing else in a material reads the eye, which it does
+  not yet. The PlayStation presets need the hardware to reject whole
+  triangles at the near plane, then their framebuffer format and
+  ordering-table limit, before they arm.
+- **The fill's small-batch loop is not its sweep's equal**, and is older
+  than this round: it is not handed Painter's polygon key, and it settles a
+  depth tie against the buffer by another rule. A batch takes the loop when
+  fewer than 24 of its triangles are small on screen, which a dense mesh
+  never is; this round's reject no longer changes which batches do.
+
 ## [1.92.0] — 2026-11-29
 
 ### World Light: the sky's own sun or moon lights the scene (R254)

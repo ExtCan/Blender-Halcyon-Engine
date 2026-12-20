@@ -17362,8 +17362,11 @@ def test_the_mix_shader_mixes_masters():
 
     # the deferred pass: a CONSTANT-fac master mix bakes the blended
     # constants and mixes the colour chains -- it QUALIFIES and the sim
-    # agrees; a DRIVEN fac varies baked fields, and the probe's own
-    # constancy rule routes it with the reason
+    # agrees; a DRIVEN fac varies baked fields, and the frame is refused
+    # with the reason. (R255 review: by the route rule, from the tree --
+    # the two masters differ in rim and a linked Fac weighs them per
+    # pixel. This pinned the probe's constancy rule, which says the same
+    # only when its sixteen fragments happen to see both sides)
     from ..gpu import shade as GSH_
 
     def _plan_and_sim(graph):
@@ -17397,9 +17400,10 @@ def test_the_mix_shader_mixes_masters():
         check('and the sim shades the BLENDED look', d < 6e-3, f'max {d:.6f}')
     passes, why, _c, _s = _plan_and_sim(mix_graph(0.5, link=['chk', 1],
                                                   extra=chk))
-    check('a driven-fac mix routes via the constancy rule, with the reason',
-          passes is None and 'varies across the frame' in str(why),
-          str(why))
+    check('a driven-fac mix of masters that differ is refused, with the '
+          'field that differs',
+          passes is None and 'weighs its sides per pixel' in str(why)
+          and 'differ in rim' in str(why), str(why))
 
 
 def test_the_missing_node_shelf():
@@ -21314,6 +21318,10 @@ def test_every_setting_does_what_it_says():
         'layer_gpu_min_frac': 'LAYER-pass scheduling threshold',
         'gpu_scissor':        'device-side scissor; parity rows run it on',
         'viewport_gpu':       'viewport drawing, outside the F12 contract',
+        # R255: how a MOVING view is drawn; the frame at rest and every
+        # F12 are the same either way -- proven by test_r255_realtime
+        'viewport_realtime':  'viewport drawing, outside the F12 contract; '
+                              'proven by test_r255_realtime',
         # R253: the viewport's Camera Frame Only toggle -- read by
         # engine._view_rect; proven by test_r253_region
         'viewport_camera_frame': 'viewport drawing, outside the F12 '

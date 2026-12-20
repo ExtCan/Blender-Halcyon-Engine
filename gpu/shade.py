@@ -78,6 +78,7 @@ EXTRA_COLORS = ('anime_shine_color2',
 from ..core import shading as _SHM
 from ..core import reyes as REYES        # R251 C119 (MAT-B)
 from ..core.mathx import content_digest as _content_digest
+from ..core.mathx import held_digest as _held_digest
 # R251 (LIGHT-B2): SEGA_MODEL2 / SEGA_MODEL3 are their rates (FACE /
 # VERTEX, render.RATE_FOR_MODEL): the corner road is the machine on
 # both devices and a PIXEL-rate request refuses here by name
@@ -264,6 +265,17 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
         # the CPU's own until the specular slot routing is ported.
         from .material import emission_route_block, master_node
         _items = getattr(cl, 'items', None) or ()
+        if not _items:
+            # R255 (review): an EMPTY closure under a linked Surface is
+            # compound materials with nothing wired into them. The CPU
+            # shades the material's fallback surface; the emitters hand
+            # the pass a black chain (1.9 apart on every pixel). The
+            # route rule names it; a Surface with no link at all is not
+            # its business and stays as it was
+            from .material import lobe_route_block as _empty_block
+            _blk = _empty_block(mat.graph, ev.cache, 'diffuse')
+            if _blk is not None:
+                return None, None, _blk
         if _items and all(_k == 'EMISSION' for _k, _w, _p in _items):
             # THE EMISSION SLOT ROUTING: every lobe of the closure is an
             # EMISSION -- a colour wired straight into Surface (the
@@ -326,6 +338,20 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                     'only the diffuse chain -- this material shades on '
                     'the CPU exactly (Convert to Halcyon Shader puts it '
                     'on the driver)')
+            # R255: ...and the ONE chain must be that slot's colour. For
+            # a single shader node it is; under a blend of shader nodes
+            # (a Mix or an Add Shader, the Max compound materials) with
+            # one of Blender's own BSDF nodes among its leaves it is only
+            # when the blend weighs to one and every such leaf is the
+            # slot's lobe at full weight (material.lobe_route_block: a
+            # Mix of a Glossy and a Diffuse BSDF had shaded the average
+            # of their colours on the driver, 0.45 from the CPU's frame)
+            from .material import lobe_route_block
+            _blk = lobe_route_block(
+                mat.graph, ev.cache,
+                'specular' if route_slot == 'specular' else 'diffuse')
+            if _blk is not None:
+                return None, None, _blk
     if mat is not None and getattr(mat, 'shadeless', False):
         return None, None, 'shadeless materials take the early CPU path'
     from ..core.render import bi_sss_params
@@ -344,6 +370,18 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                                 'missing; the material shades on the '
                                 'CPU')
 
+    if mat is not None and getattr(mat, 'graph', None):
+        # R255 (second review): a plan is valid for ONE vote (_vote_sig).
+        # Where the vote can follow the view and cannot be read, the CPU
+        # votes batch by batch, and nothing a plan bakes can follow that
+        from .material import lobe_vote_gate
+        if lobe_vote_gate(mat.graph) and \
+                getattr(job, 'lobe_rank', lambda _m: None)(mat) is None:
+            return None, None, (
+                'the lobe vote of this material could not be read over '
+                'its surface: the CPU then votes batch by batch, which '
+                'no frame plan can follow -- this material shades on '
+                'the CPU exactly')
     surf, model, nrm = closure_to_surface(cl, ctx, st, mat,
                                           _lobe_vote(job, mat))
     if nrm is not None:
@@ -360,6 +398,47 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
     from ..core import combine as _CBR
     rate = str(_CBR.rate_for_model(model, st, mat)
                or RATE_FOR_MODEL.get(model, st.shading_rate))
+    # R255 (second review): the CPU dispatches a material's shading RATE
+    # and its corner COMBINE by render.material_model -- the FIRST master
+    # shader of the tree, read without evaluating it -- and this probe by
+    # the model the closure votes, its HEAVIEST lobe. For one master they
+    # are one node. In a blend whose heavier master is not the first, and
+    # whose two models are of another rate (Gouraud or Flat against a
+    # per-pixel model) or another combine (two Console Emulation Shader
+    # types), the pass was planned as the other machine: a Phong Halcyon
+    # Shader mixed 0.8 toward a Gouraud one shaded per vertex where the
+    # CPU shades per pixel (0.77 apart on the whole object), a DS Decal
+    # node mixed toward a PS1 one drew the PS1's combine (0.62). Older
+    # than this round for master shaders; the Principled emitter brought
+    # a Console node mixed with Blender's own BSDF into it
+    from ..core.render import material_model as _cpu_model
+    _dispatched = _cpu_model(mat, st) if mat is not None else None
+    if _dispatched is not None and _dispatched != model:
+        _d_rate = str(_CBR.rate_for_model(_dispatched, st, mat)
+                      or RATE_FOR_MODEL.get(_dispatched, st.shading_rate))
+
+        def _combine_of(m):
+            return m if (m in _CBR.RECOMBINE_MODELS
+                         or m in _CBR.PC_TEXOP_MODELS) else None
+        if _d_rate != rate or (rate != 'PIXEL' and _combine_of(_dispatched)
+                               != _combine_of(model)):
+            return None, None, (
+                f'the material is dispatched as {_dispatched} (its first '
+                f'master shader) and its heaviest lobe votes {model}: '
+                'another shading rate or combine than the frame pass '
+                'would bake -- this material shades on the CPU exactly')
+    if str(getattr(st, 'transparency', '')) == 'STIPPLE' \
+            and np.any(np.asarray(surf.alpha_steps) > 0.5) \
+            and np.any(np.asarray(surf.opacity) < 1.0 - 1e-6):
+        # (second review) the Model 3 node's alpha levels step the
+        # Opacity BEFORE the Screen Door compare on the CPU's corner
+        # road (render.shade_batch, the ALBEDO branch); nothing on this
+        # side reads them. Kept on some pixels by one device and dropped
+        # by the other until now, on 1.92 too
+        return None, None, (
+            "the material's alpha levels step its Opacity before the "
+            'Screen Door compare, and the frame pass does not carry them '
+            '-- this material shades on the CPU exactly')
     if rate == 'PIXEL' and np.any(surf.light_limit > 0.5):
         # R252: the machine's light limit is the corner road's rule (the
         # CPU lights the first N lamps); a pixel-rate pass emits every
@@ -1221,11 +1300,53 @@ def _scene_time_dependent(scene):
     return False
 
 
+def _vote_sig(job):
+    """What each material's lobe vote NAMES from this frame's view, for the
+    materials where that can change with the view (material.lobe_vote_gate:
+    two or more master shaders under a weight per pixel); None for every
+    other material, whose vote is not read. R255 (second review).
+
+    closure_to_surface names what it cannot blend between master lobes --
+    the model, the python extras, the normal's carrier, Faceted -- by the
+    HEAVIEST lobe of a vote over the material's own surface, and
+    ShadeJob.lobe_rank reads that vote through the job's context, the eye
+    included. Under a Max Double Sided or a factor that reads the view it
+    is one answer per material PER VIEW, and the plan, which holds no
+    camera, served the first view's to every later one: Max Double Sided
+    (Phong, Toon) on the demo Box, planned from straight above and seen
+    from the diagonal, 1.449 from the CPU's frame on 942 pixels, with each
+    view right alone. So the camera stays out of the signature and its
+    answer to the vote goes in: the ORDER of the master lobes by weight
+    (heaviest first, ties in closure order as the CPU's max() takes them)
+    and whether a plain glossy side outvotes them. A view that votes
+    otherwise is another plan, probed again; the real-time road's moving
+    frame asks with hit_only and hands such a view back by name.
+
+    A vote that cannot be read (lobe_rank answers None and has said why)
+    is the word 'unread': the CPU then votes batch by batch, which no
+    plan can follow, and _probe_material refuses that material by name."""
+    from .material import lobe_vote_gate
+    out = []
+    for m in (getattr(job.scene, 'materials', None) or ()):
+        if not lobe_vote_gate(getattr(m, 'graph', None)):
+            out.append(None)
+            continue
+        rank = job.lobe_rank(m)
+        if not rank:
+            out.append('unread')
+            continue
+        w = rank['masters']
+        out.append((tuple(sorted(range(len(w)), key=lambda i: -w[i])),
+                    bool(rank['spec'] > rank['hw'])))
+    return tuple(out)
+
+
 def _plan_sig(job, mkey):
     """Everything the plan depends on, cheap enough to compute per frame.
 
     The camera is deliberately absent: the sources no longer contain it, and
     the whole point of caching the plan is that an orbit re-plans nothing.
+    (What the camera decides for a material's lobe VOTE is in: _vote_sig.)
     """
     st = job.settings
     scene = job.scene
@@ -1426,6 +1547,9 @@ def _plan_sig(job, mkey):
             # (and its value where a pass still bakes it)
             _ambient_sig(scene, st),
             tuple(_mat_sig(m) for m in scene.materials),
+            # R255 (second review): what the lobe vote names from THIS
+            # view, for the materials whose vote can follow the camera
+            _vote_sig(job),
             tuple(sorted(job.textures or {})))
 
 
@@ -1618,8 +1742,13 @@ def _pack_dstab(job, rows):
     return arr
 
 
-def plan_frame(job, gbuf, use_cache=True):
+def plan_frame(job, gbuf, use_cache=True, hit_only=False):
     """Decide whether this frame can shade on the GPU, and build its passes.
+
+    R255: `hit_only` answers from the plan cache or not at all -- (None,
+    why, None) on a miss, nothing planned. The real-time viewport's
+    motion frames run on the main thread, where a re-plan (seconds on a
+    heavy file) must never start; a miss sends them back to the worker.
 
     Returns (passes, why, shadow_atlases). `passes` is a list of
     (mat_id, name, source, binds) -- one full-screen pass per material
@@ -1634,7 +1763,12 @@ def plan_frame(job, gbuf, use_cache=True):
     scene state rather than on every frame. A surface parameter that is
     constant on frame one and varying on frame two without anything else
     changing would slip through -- and would also have slipped past frame
-    one's sixteen probe points, so the cache does not lower the bar.
+    one's sixteen probe points. (R255 review: that is true of time and NOT
+    of a camera, which the signature leaves out on purpose: a view that
+    hides one side of a masked blend probes constant, and every later view
+    was served that bake. What a view can hide is therefore read from the
+    tree, not from the sample -- material.lobe_route_block; a single
+    node's own linked socket is still the sample's.)
     """
     from ..core import lights as LI
     from .material import assemble_frame
@@ -1756,7 +1890,11 @@ def plan_frame(job, gbuf, use_cache=True):
                 h_atlases['hal_shadowpack'] = h_pack
                 hit = (h_passes, h_why, h_atlases)
             return hit
+        if hit_only:
+            return None, 'no cached plan covers this frame', None
         PLAN_STATS['miss'] += 1
+    elif hit_only:
+        return None, 'the plan cache is off', None
 
     st = job.settings
     scene = job.scene
@@ -1907,11 +2045,17 @@ def plan_frame(job, gbuf, use_cache=True):
                     [px, np.ones(px.shape[:2] + (1,), np.float32)], axis=2)
         # R254: the upload is keyed on the preparation's own key (every
         # source texel's fingerprint, the blur, the extension) -- the
-        # sum of every 7th prepared texel served a stale texture
+        # sum of every 7th prepared texel served a stale texture.
+        # R255 (second review): ... and still did for a lamp object that
+        # cannot hold that key (a scene class of somebody's own that
+        # takes no attribute: the exporter's Light always can), where
+        # the sum was what remained: 2,882 of 4,800 px drawn from the
+        # slide before a repaint. Such a lamp can remember nothing, so
+        # its prepared texels are digested whole on every plan
         _prep = getattr(l, '_cookie_prep', None)
         ckey = ('cookie', str(getattr(l, 'name', i)), px.shape[1],
                 px.shape[0]) + (tuple(_prep[0]) if isinstance(_prep, tuple)
-                                else (float(px[::7, ::7].sum()),))
+                                else (_content_digest(px),))
         atlases[f'hal_cookie{i}'] = (ckey, (lambda p=px: p))
         s_ax, u_ax, f_ax = LI.cookie_frame(l)
         if l.type == 'SPOT' and LI.spot_scale_on(l):
@@ -3095,6 +3239,17 @@ def _gather_pass_textures(bind_dicts, job_textures, up):
     (id(pass binds), sampler) makes the driver bind per pass too; the
     content-keyed upload cache underneath still deduplicates the actual
     uploads, so a shared image costs one GPU texture either way.
+
+    R255 (second review): "content-keyed" was a sum of every 13th ROW of
+    the texture -- 2 of the 16 rows of a pixel-art texture, 5 of 64 --
+    so a stroke painted between the sampled rows (or one that kept
+    their rounded sum) kept the key, and every GPU frame sampled the
+    texels from before it while the CPU device showed the new ones (341
+    of 4,800 px). Each of the three keys now ends in the exact digest
+    of the prepared pixels, taken once per prepared texture and
+    remembered on it (mathx.held_digest; the mip stack and the
+    summed-area table are built from those pixels and from nothing
+    else). The row sum stays where it stood, for the edit made in place.
     """
     out = {}
     for binds in bind_dicts:
@@ -3104,7 +3259,8 @@ def _gather_pass_textures(bind_dicts, job_textures, up):
             tx = job_textures[key]
             ik = ('img', key, tx.width, tx.height,
                   round(float(tx.pixels[::13].sum()), 3),
-                  getattr(tx, 'prep', None))              # R251 A12.13
+                  getattr(tx, 'prep', None),              # R251 A12.13
+                  _held_digest(tx, tx.pixels))
             out[(id(binds), sname)] = up(ik, lambda _t=tx: _t.pixels)
         # mip atlases: the CPU's OWN build_mips output, packed as a
         # vertical stack -- the driver filters the very texels the CPU
@@ -3115,7 +3271,8 @@ def _gather_pass_textures(bind_dicts, job_textures, up):
             tx = job_textures[key]
             mk = ('mipatlas', key, tx.width, tx.height,
                   round(float(tx.pixels[::13].sum()), 3),
-                  getattr(tx, 'prep', None))              # R251 A12.13
+                  getattr(tx, 'prep', None),              # R251 A12.13
+                  _held_digest(tx, tx.pixels))
             from .material import mip_atlas as _mip_atlas
             out[(id(binds), sname)] = up(mk, lambda _t=tx: _mip_atlas(_t)[0])
         # R251 C088 (TEX-2): the summed-area atlases, keyed like the mips
@@ -3125,7 +3282,8 @@ def _gather_pass_textures(bind_dicts, job_textures, up):
             tx = job_textures[key]
             sk = ('satatlas', key, tx.width, tx.height,
                   round(float(tx.pixels[::13].sum()), 3),
-                  getattr(tx, 'prep', None))
+                  getattr(tx, 'prep', None),
+                  _held_digest(tx, tx.pixels))
             from .material import sat_atlas as _sat_atlas
             out[(id(binds), sname)] = up(sk, lambda _t=tx: _sat_atlas(_t))
     return out
@@ -5420,7 +5578,68 @@ def simulate(job, gbuf, passes=None, atlases=None, region=None):
     return out, hit
 
 
+#: R255 (review): passes the last RECORDED frame drew for materials that
+#: were not on screen (shade_frame reads it to know whether a refusal can
+#: be theirs), and that frame's identity: the driver world and the plan's
+#: pass sources
+_HIDDEN_PASSES = [0]
+_HIDDEN_KEY = [None]
+#: ... and the plans whose hidden passes were refused, with the reason:
+#: a recorded refine of one draws what is on screen straight away
+#: instead of failing first at every rest
+_HIDDEN_REFUSED = {}
+
+
 def shade_frame(job, gbuf, region=None):
+    """The driver path, and (R255 review) the one thing a RECORDED frame
+    must not cost the frame at rest.
+
+    A frame being recorded for the real-time viewport draws the pass of
+    every planned material, on screen or not, and one such pass the
+    driver will not take -- a compile error of one driver for one
+    generated source, a height pre-pass that fails -- refused the whole
+    frame: every refine at rest of that scene then shaded on the CPU,
+    where the same view unrecorded keeps its GPU (R248 compiles and
+    draws the passes ON SCREEN only). So a recorded frame that refuses
+    while it carried hidden passes is drawn once more the unrecorded
+    way; when that one draws, the frame is the GPU's as before and the
+    record says what no kit may be built from (gpu/realtime._build
+    refuses by this reason).
+
+    R255 (second review). Only a DRIVER'S REFUSAL OF A PASS is a verdict
+    on the plan, and only that is remembered. The first form remembered
+    whatever the first attempt had said: a main thread held through the
+    G-buffer upload (a save, an undo) came back as "uploading the
+    G-buffer failed: ... the main thread did not pick the GPU burst up",
+    the retry drew, and that sentence was stored against the plan as its
+    hidden passes being refused -- every later rest of the scene with
+    anything out of view built no kit, and blamed a material, until
+    Blender restarted. Anything that is not the driver rejecting a pass
+    marks this ONE record as drawn twice (no kit is built from two
+    attempts' events) and is asked again at the next rest."""
+    from . import device
+    from . import marshal
+    _HIDDEN_PASSES[0] = 0
+    _HIDDEN_KEY[0] = None
+    got, why = _shade_frame(job, gbuf, region)
+    if got is None and _HIDDEN_PASSES[0] and device.recording():
+        got2, why2 = _shade_frame(job, gbuf, region, record_all=False)
+        if got2 is not None:
+            text = str(why)
+            if text.startswith('the driver rejected') \
+                    and marshal.TIMEOUT_WORDS not in text:
+                if _HIDDEN_KEY[0] is not None:
+                    while len(_HIDDEN_REFUSED) >= 32:
+                        _HIDDEN_REFUSED.pop(next(iter(_HIDDEN_REFUSED)))
+                    _HIDDEN_REFUSED[_HIDDEN_KEY[0]] = text
+                device.mark('hidden_refused', text)
+            else:
+                device.mark('redrawn', text)
+            return got2, why2
+    return got, why
+
+
+def _shade_frame(job, gbuf, region=None, record_all=True):
     """The driver path: upload the G-buffer, draw each material's pass.
 
     Returns (image (H,W,3), covered mask) or (None, why). Every failure --
@@ -5481,6 +5700,26 @@ def shade_frame(job, gbuf, region=None):
                       f'pass: {why}')
     all_passes = passes
     passes = [p for p in passes if int(p[0]) in present]
+    if device.recording() and record_all:
+        # R255: a frame being RECORDED for the real-time viewport
+        # (gpu/realtime.py) draws every planned pass. The record is
+        # replayed under other cameras, and a material that is off
+        # screen in this frame may fill the next one; a pass with no
+        # pixel writes nothing, so the frame itself is bit-identical
+        # (R248's own argument, read the other way)
+        _hkey = (device._STATE.get('world', 0),
+                 tuple(hash(p[2]) for p in all_passes))
+        _known = _HIDDEN_REFUSED.get(_hkey) \
+            if len(all_passes) > len(passes) else None
+        if _known is not None:
+            # (review) this plan's hidden passes were refused on this
+            # driver before: the frame draws what is on screen, and the
+            # record says what no kit may be built from
+            device.mark('hidden_refused', _known)
+        else:
+            _HIDDEN_PASSES[0] = len(all_passes) - len(passes)
+            _HIDDEN_KEY[0] = _hkey
+            passes = list(all_passes)
     ids = GB.pack_ids(gbuf)                    # camera-dependent: every frame
     side_holder = {}
 
@@ -5498,6 +5737,7 @@ def shade_frame(job, gbuf, region=None):
     prepass_tex = {}               # (mat_id, sampler name) -> height texture
     try:
         tex_ids = device.upload(ids)
+        device.note(tex_ids, 'ids', ids)
         # R249: the ink pass reads this frame's ids texture too (the
         # G-buffer holds it; a later drop is safe -- every draw that
         # reads it is followed by a readback that proves it executed)
@@ -5517,6 +5757,7 @@ def shade_frame(job, gbuf, region=None):
             # by name to every pass and height pre-pass that wants them
             tex_shadows['hal_gb_idslin'] = device.upload(
                 GB.pack_ids_lin(gbuf))
+            device.note(tex_shadows['hal_gb_idslin'], 'idslin')
         all_binds = [b for _mi, _n2, _s2, b in
                      (passes + (rplan['secondary'] if rplan else []))]
         for b in list(all_binds):
@@ -5526,11 +5767,13 @@ def shade_frame(job, gbuf, region=None):
             # Pixel Size: camera-dependent, packed per frame like the
             # footprint field, bound by name through tex_shadows
             tex_shadows['hal_vscreen'] = device.upload(_pack_vscreen(job))
+            device.note(tex_shadows['hal_vscreen'], 'vscreen')
         if any('hal_reyes' in (b.get('samplers') or ()) for b in all_binds):
             # R251 C119 (MAT-B): a VALUE (it depends on the camera, which
             # the plan signature excludes): uploaded per frame beside
             # hal_vlight, bound by name to every pass that declares it
             tex_shadows['hal_reyes'] = device.upload(REYES.image(job))
+            device.note(tex_shadows['hal_reyes'], 'reyes')
         tex_images = _gather_pass_textures(all_binds, job.textures,
                                            device.upload_cached)
         # the footprint field: the CPU's analytic UV derivatives for every
@@ -5539,6 +5782,7 @@ def shade_frame(job, gbuf, region=None):
         tex_uvgrad = None
         if any((b or {}).get('needs_uvgrad') for b in all_binds):
             tex_uvgrad = device.upload(_uvgrad_field(job, gbuf))
+            device.note(tex_uvgrad, 'uvgrad')
         # R251 (TEX-2): the CPU-decided LOD fields (hal_lodq /
         # hal_lod_WxH), one upload per distinct key per frame
         tex_lod = {}
@@ -5547,16 +5791,23 @@ def shade_frame(job, gbuf, region=None):
                 if _un not in tex_lod:
                     tex_lod[_un] = device.upload(
                         _lod_field(job, gbuf, job.settings, _lk))
+                    device.note(tex_lod[_un], 'lod', _un)
         # vertex-rate passes: the CPU lights the corners (worker side --
         # cheap, that is the point of the rate) and the values cross as
         # one small texture per material. Fresh each frame: the corners
         # move with the lights, and caching them is a later economy
         vlight_tex = {}
+        # R255: the record is told which texture is a material's corner
+        # light and how it was made (the spec): the real-time kit makes
+        # it again for every camera (gpu/realtime._settle_vlight says
+        # why none is kept)
         for _vmi, _vn, _vs, binds in passes:
             spec = binds.get('vlight')
             if spec:
                 vlight_tex[int(_vmi)] = device.upload(
                     _vlight_image(job, spec))
+                device.note(vlight_tex[int(_vmi)], 'vlight',
+                            (int(_vmi), _vn, spec))
     except Exception as exc:                                    # noqa: BLE001
         # R250: an unexpected exception here is a reason AND a traceback
         # (the field's 'object() takes no arguments' named nothing)
@@ -5652,6 +5903,8 @@ def shade_frame(job, gbuf, region=None):
                     himg = _cpu_height_image(job, gbuf, mat_id,
                                              pbinds['node'])
                     prepass_tex[(mat_id, uname)] = device.upload(himg)
+                    device.note(prepass_tex[(mat_id, uname)], 'cpu_height',
+                                name)
                 except Exception as exc:                        # noqa: BLE001
                     for t in prepass_targets:
                         t.free()
@@ -6090,4 +6343,12 @@ def shade_frame(job, gbuf, region=None):
     except AttributeError:
         if _keep_target:
             target.free()
+    # R255: what the real-time viewport needs to replay this frame under
+    # another camera -- nothing when no record is open
+    device.mark('shade', {
+        'job': job, 'width': int(w), 'height': int(h), 'region': region,
+        'passes': passes, 'atlases': atlases, 'mesh_key': mkey,
+        'sky_shader': _sky_draw[0] if (_sky_drawn and _sky_draw) else None,
+        'sky_why': '' if _sky_drawn else str(_sky_why or ''),
+        'resident': bool(_keep_target)})
     return out, hit

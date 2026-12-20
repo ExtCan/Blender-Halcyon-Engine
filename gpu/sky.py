@@ -828,9 +828,16 @@ def plan(scene, st, width, height, vp, eye, textures=None, ss=1):
         px = np.asarray(env.pixels, np.float32)
         vals['hal_sky_env_size'] = (float(px.shape[1]), float(px.shape[0]))
         import zlib
+        from ..core.mathx import held_digest
+        # R255 (second review): the two adlers read rows 0, 7, 14, ... and
+        # 3, 14, 25, ... of the sky image; one repainted between them was
+        # drawn from the upload made before (3,488 of 4,800 px against
+        # the CPU). The exact digest of the prepared texture, taken once
+        # per texture (mathx.held_digest), stands beside them
         env_key = ('sky_env', getattr(env, 'name', ''), int(px.shape[1]),
                    int(px.shape[0]), int(zlib.adler32(px[::7].tobytes())),
-                   int(zlib.adler32(px[3::11].tobytes())))
+                   int(zlib.adler32(px[3::11].tobytes())),
+                   held_digest(env, env.pixels))
     return {'mode': mode, 'params': vals, 'env': env, 'env_key': env_key,
             'tab': tab, 'm7rows': m7rows, 'm7map': m7map,
             'm7_key': m7_key}, None

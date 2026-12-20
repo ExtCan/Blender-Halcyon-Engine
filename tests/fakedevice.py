@@ -173,6 +173,25 @@ class ComputeShader:
         self.images, self.fmt = tuple(images), str(fmt)
 
 
+class MeshShader:
+    """R255: a compiled GEOMETRY shader as the fake keeps it -- both
+    sources and its CreateInfo, to hold every batch and draw against."""
+
+    def __init__(self, name, vertex, fragment, spec):
+        self.name, self.vertex, self.fragment = name, vertex, fragment
+        self.spec = spec
+
+
+class MeshBatch:
+    """R255: a triangle batch -- the attribute arrays as float32, which
+    is what the driver's vertex buffer holds."""
+
+    def __init__(self, shader, content):
+        self.shader = shader
+        self.content = content
+        self.count = int(next(iter(content.values())).shape[0])
+
+
 _DECL = re.compile(r'^\s*uniform\s+(\w+)\s+(\w+)\s*;', re.M)
 
 
@@ -192,6 +211,17 @@ class Device:
         # dispatches
         self.compute_formats = ('R32F', 'RGBA32F')
         self.compute = {'compiles': [], 'dispatches': []}
+        # R255: the geometry door (gpu/realtime.py): the batches held,
+        # what was compiled and every mesh pass drawn -- [(shader name,
+        # triangles, cull)] -- plus the switch a test flips to make the
+        # "driver" refuse the vertex stage
+        self.mesh_batches = {}
+        self.mesh = {'compiles': [], 'batches': 0, 'draws': []}
+        self.mesh_refuse = None
+        # ... and a "driver quirk": a callable given every mesh pass's
+        # picture (H, W, 4) and returning what this driver's target
+        # holds instead -- upside down, say, or simply wrong
+        self.mesh_quirk = None
 
     def probe(self):
         return True, 'the fake device'
@@ -363,6 +393,129 @@ class Device:
             raise AssertionError('reads a freed target')
         return self._read(target, region)
 
+    # ---- R255: the geometry door, for the real-time viewport
+
+    def compile_mesh(self, name, vertex, fragment, spec):
+        """gpu/device.compile_mesh under the driver's rules: every name
+        the sources use from the `hal_` namespace (and `pos`) must be in
+        the CreateInfo -- an attribute, an interface member, a sampler
+        or a push constant -- and every push constant and sampler of the
+        CreateInfo must be READ by a source (a linker strips the rest,
+        and a mesh pass that lost an input is refused here)."""
+        key = ('mesh', name, hash(vertex), hash(fragment))
+        hit = self.shaders.get(key)
+        if hit is not None:
+            return hit, None
+        self.mesh['compiles'].append(name)
+        if self.mesh_refuse:
+            return None, f'{name}: CreateInfo failed: {self.mesh_refuse}'
+        self.calls['compile'] += 1
+        declared = [nm for _k, nm in spec.get('vertex_in', ())] \
+            + [nm for _q, _k, nm in spec.get('interface', ())] \
+            + list(spec.get('samplers', ()))
+        pcs = [nm for kind in ('floats', 'vec2', 'vec3', 'vec4')
+               for nm in spec.get(kind, ())]
+        body = re.sub(r'//[^\n]*', '', vertex + '\n' + fragment)
+        for nm in sorted(set(re.findall(r'\bhal_\w+\b', body))):
+            if nm not in declared and nm not in pcs:
+                return None, (f'{name}: {nm} is used but not in the '
+                              'CreateInfo')
+        for nm in pcs + list(spec.get('samplers', ())) \
+                + [n2 for _k, n2 in spec.get('vertex_in', ())]:
+            if not re.search(r'\b' + re.escape(nm) + r'\b', body):
+                return None, f'{name}: the sources never read {nm}'
+        for qual, _k, _nm in spec.get('interface', ()):
+            if qual not in ('smooth', 'flat', 'no_perspective'):
+                return None, f'{name}: no interpolation called {qual}'
+        if 'gl_FragDepth' in fragment and not spec.get('depth_write'):
+            return None, (f'{name}: writes gl_FragDepth without a '
+                          'depth_write in the CreateInfo')
+        # R255 (review): the TEXT of both stages goes to the project's
+        # own GLSL front-end. A geometry pass is drawn here by a NumPy
+        # stand-in chosen by the program's name (draw_mesh below), so a
+        # stage nobody could compile -- a typo in the Painter's tail --
+        # used to pass every check of the suite
+        err = mesh_frontend_error(name, vertex, fragment, spec)
+        if err:
+            return None, err
+        sh = self.shaders[key] = MeshShader(name, vertex, fragment, spec)
+        return sh, None
+
+    def mesh_batch(self, shader, key, build):
+        """gpu/device.mesh_batch: `build()` on a miss only, every
+        vertex_in attribute filled, three vertices a triangle."""
+        ck = (key, id(shader))
+        hit = self.mesh_batches.get(ck)
+        if hit is not None:
+            return hit
+        content = {str(k): np.ascontiguousarray(np.asarray(v, np.float32))
+                   for k, v in build().items()}
+        want = [nm for _k, nm in shader.spec.get('vertex_in', ())]
+        if sorted(content) != sorted(want):
+            raise AssertionError(f'{shader.name}: the batch fills '
+                                 f'{sorted(content)}, the shader takes '
+                                 f'{sorted(want)}')
+        counts = {int(v.shape[0]) for v in content.values()}
+        if len(counts) != 1 or next(iter(counts)) % 3:
+            raise AssertionError(f'{shader.name}: attribute lengths '
+                                 f'{sorted(counts)} are not whole triangles')
+        self.mesh['batches'] += 1
+        hit = self.mesh_batches[ck] = MeshBatch(shader, content)
+        return hit
+
+    def draw_mesh(self, shader, batch, uniforms, samplers, target,
+                  state=None):
+        """gpu/device.draw_mesh for the shaders this fake has a twin of:
+        the real-time viewport's ids passes (gpu/realtime.py), run
+        through the CPU rasteriser over the batch's own float32 arrays
+        and the push constants the draw set -- the hardware's inputs,
+        nothing else. A draw that leaves a push constant or a sampler
+        unset, sets one the CreateInfo does not declare, or draws a
+        batch built for another shader is refused by name."""
+        from ..gpu import realtime as RTM
+        state = dict(state or {})
+        uniforms, samplers = dict(uniforms or {}), dict(samplers or {})
+        if target.freed:
+            raise AssertionError(f'{shader.name}: draws into a freed target')
+        if batch.shader is not shader:
+            raise AssertionError(f'{shader.name}: a batch built for '
+                                 f'{batch.shader.name}')
+        spec = shader.spec
+        for kind, width in (('floats', 1), ('vec2', 2), ('vec3', 3),
+                            ('vec4', 4)):
+            for nm in spec.get(kind, ()):
+                v = uniforms.get(nm)
+                if width == 1:
+                    if not isinstance(v, float):
+                        raise AssertionError(f'{shader.name}: push constant '
+                                             f'{nm} is not set to a float')
+                elif not isinstance(v, (tuple, list)) or len(v) != width:
+                    raise AssertionError(f'{shader.name}: push constant '
+                                         f'{nm} is not a {kind}')
+        known = [nm for kind in ('floats', 'vec2', 'vec3', 'vec4')
+                 for nm in spec.get(kind, ())]
+        for nm in uniforms:
+            if nm not in known:
+                raise AssertionError(f'{shader.name}: {nm} is not in the '
+                                     'CreateInfo')
+        for nm in spec.get('samplers', ()):
+            if not isinstance(samplers.get(nm), (FakeTexture, TargetTexture)):
+                raise AssertionError(f'{shader.name}: sampler {nm} unbound')
+        for nm in samplers:
+            if nm not in spec.get('samplers', ()):
+                raise AssertionError(f'{shader.name}: sampler {nm} not in '
+                                     'spec')
+        self.calls['draws'] += 1
+        pix = RTM.simulate_mesh_pass(
+            shader.name, batch.content, uniforms,
+            {k: v.pixels for k, v in samplers.items()},
+            target.width, target.height, state)
+        self.mesh['draws'].append((shader.name, batch.count // 3,
+                                   str(state.get('cull', 'NONE'))))
+        if self.mesh_quirk is not None:
+            pix = self.mesh_quirk(pix)
+        target.pixels = np.ascontiguousarray(pix, np.float32)
+
     # ---- R254: the compute door, for the shadow-map bake's kernel
 
     def compile_compute(self, name, source, samplers=(), floats=(),
@@ -452,13 +605,224 @@ class Device:
 
 _NAMES = ('probe', 'upload', 'upload_cached', 'compile_dynamic',
           'compile_stage', 'target_texture', 'draw_many', 'draw_fullscreen',
-          'read_target', 'Target')
+          'read_target', 'Target',
+          # R255: the geometry door (the real-time viewport's ids pass)
+          'compile_mesh', 'mesh_batch', 'draw_mesh')
 
 
 #: R254: the compute door's two functions, swapped in on request only
 #: (a suite that never asked for it keeps the real functions, which
 #: refuse without a driver exactly as before)
 _COMPUTE_NAMES = ('compile_compute', 'dispatch_compute')
+
+
+_MESH_GLSL = {'FLOAT': 'float', 'VEC2': 'vec2', 'VEC3': 'vec3',
+              'VEC4': 'vec4'}
+_MESH_FRONTEND = {}
+
+
+def _main_body(stage, which):
+    """A stage's text without the ONE brace that closes its main().
+
+    R255 (second review). This was `.rstrip().rstrip('}')` plus a brace
+    of its own, which REPAIRS the text: a stage whose main was never
+    closed, or closed twice, reached the front-end balanced and passed
+    as "what a driver's compiler would take". The text is taken as it
+    stands now and refused by name when it is not one main() that ends
+    the stage with its braces balanced."""
+    text = str(stage).rstrip()
+    opened, closed = text.count('{'), text.count('}')
+    if opened != closed:
+        raise ValueError(f"the {which} stage's braces do not balance "
+                         f'({opened} opened, {closed} closed)')
+    if text.count('void main()\n{') != 1 or not text.endswith('}'):
+        raise ValueError(f'the {which} stage is not one main() that ends '
+                         'the text')
+    return text[:-1]
+
+
+def mesh_stage_programs(vertex, fragment, spec, vertex_out='gl_Position',
+                        fragment_tail=''):
+    """(vertex text, fragment text): the two stages of a geometry program
+    as programs the GLSL front-end compiles and runs, their declarations
+    written from the CreateInfo as the driver's are. A stage's inputs
+    (attributes, the interface, push constants) become per-element
+    uniforms, the interface the vertex stage writes and gl_Position /
+    gl_FragDepth become locals, and each stage ends in one colour:
+    `vertex_out` for the vertex stage, whatever the fragment stage
+    writes (then `fragment_tail`, statements, when given).
+
+    This is the front-end's reading, which checks names and grammar and
+    no types. What a real compiler says of the same stages is
+    mesh_glsl / reference_compile below, where one is installed."""
+    import re
+    if re.search(r'\bColor\b', str(vertex)):
+        # the carried-out result below is named Color; the stage's own
+        # text must not be able to write it (the fragment stage's output)
+        raise ValueError("the vertex stage names the fragment stage's "
+                         'output')
+    pcs = ''.join(f'uniform {t} {n};\n'
+                  for kind, t in (('floats', 'float'), ('vec2', 'vec2'),
+                                  ('vec3', 'vec3'), ('vec4', 'vec4'))
+                  for n in spec.get(kind, ()))
+    samp = ''.join(f'uniform sampler2D {n};\n'
+                   for n in spec.get('samplers', ()))
+    iface = list(spec.get('interface', ()))
+    vin = ''.join(f'uniform {_MESH_GLSL[k]} {n};\n'
+                  for k, n in spec.get('vertex_in', ()))
+    vloc = ''.join(f'    {_MESH_GLSL[k]} {n};\n' for _q, k, n in iface) \
+        + '    vec4 gl_Position;\n'
+    vsrc = vin + pcs + samp + 'out vec4 Color;\n' + _main_body(
+        vertex, 'vertex').replace('void main()\n{',
+                                  'void main()\n{\n' + vloc, 1) \
+        + f'    Color = {vertex_out};\n}}\n'
+    fin = ''.join(f'uniform {_MESH_GLSL[k]} {n};\n' for _q, k, n in iface)
+    fsrc = fin + pcs + samp + 'out vec4 Color;\n' + _main_body(
+        fragment, 'fragment').replace(
+            'void main()\n{', 'void main()\n{\n    float gl_FragDepth;\n',
+            1) + fragment_tail + '}\n'
+    return vsrc, fsrc
+
+
+# ---------------------------------------------- a real compiler, where one is
+#
+# R255 (second review). Halcyon's own front-end is the grammar every twin
+# is proven in, and it checks no types: a float initialising an int, a
+# vec4 initialising a float, texelFetch without its lod all pass it and
+# compute the same numbers in NumPy. A driver refuses each. The Khronos
+# reference compiler (glslangValidator, the `glslang-tools` package of
+# most systems) refuses them too, and is a front-end only -- no driver,
+# no window, no GPU. Where it is on the PATH the suite compiles and links
+# the geometry programs with it; where it is not, the suite holds them to
+# the texts it took, by digest (tests/test_r255_realtime.py, test_l6).
+
+_QUALIFIER = {'smooth': 'smooth', 'flat': 'flat',
+              'no_perspective': 'noperspective'}
+
+
+def glsl_reference_compiler():
+    """The path of glslangValidator, or None."""
+    import shutil
+    return shutil.which('glslangValidator')
+
+
+def mesh_glsl(vertex, fragment, spec, vulkan=False):
+    """(vertex text, fragment text) of a geometry program as a driver's
+    compiler is handed them: the declarations a GPUShaderCreateInfo
+    generates -- the attributes, the stage interface with its
+    interpolation qualifiers, the push constants (plain uniforms under
+    OpenGL, one push-constant block under Vulkan), the samplers, the
+    fragment output and the depth-write qualifier -- then the stage's
+    own text."""
+    head = '#version 450\n' if vulkan else '#version 430\n'
+    kinds = (('vec4', 'vec4'), ('vec3', 'vec3'), ('vec2', 'vec2'),
+             ('floats', 'float'))
+    if vulkan:
+        uni = 'layout(push_constant, std430) uniform PushConstants {\n' \
+            + ''.join(f'    {t} {n};\n' for k, t in kinds
+                      for n in spec.get(k, ())) + '};\n'
+    else:
+        uni = ''.join(f'uniform {t} {n};\n' for k, t in kinds
+                      for n in spec.get(k, ()))
+    for i, n in enumerate(spec.get('samplers', ())):
+        uni += ('layout(set = 0, ' if vulkan else 'layout(') \
+            + f'binding = {i}) uniform sampler2D {n};\n'
+    vin = ''.join(f'layout(location = {i}) in {_MESH_GLSL[k]} {n};\n'
+                  for i, (k, n) in enumerate(spec.get('vertex_in', ())))
+    iface = list(spec.get('interface', ()))
+    vout = ''.join(f'layout(location = {i}) {_QUALIFIER[q]} out '
+                   f'{_MESH_GLSL[k]} {n};\n'
+                   for i, (q, k, n) in enumerate(iface))
+    fin = ''.join(f'layout(location = {i}) {_QUALIFIER[q]} in '
+                  f'{_MESH_GLSL[k]} {n};\n'
+                  for i, (q, k, n) in enumerate(iface))
+    fout = 'layout(location = 0) out vec4 Color;\n'
+    if spec.get('depth_write') == 'ANY':
+        fout += 'layout(depth_any) out float gl_FragDepth;\n'
+    return head + uni + vin + vout + str(vertex), \
+        head + uni + fin + fout + str(fragment)
+
+
+def reference_compile(texts, vulkan=False):
+    """Compile and link GLSL stages with the reference compiler: None
+    when it takes them, else its first error lines. `texts` is
+    {'vert': text, 'frag': text} (either may be absent). Raises
+    RuntimeError when no reference compiler is installed."""
+    import os
+    import subprocess
+    import tempfile
+    exe = glsl_reference_compiler()
+    if exe is None:
+        raise RuntimeError('no GLSL reference compiler on this machine')
+    with tempfile.TemporaryDirectory(prefix='halcyon-glsl') as tmp:
+        paths = []
+        for stage in ('vert', 'frag'):
+            if texts.get(stage):
+                paths.append(os.path.join(tmp, 'stage.' + stage))
+                with open(paths[-1], 'w', encoding='utf-8') as fh:
+                    fh.write(texts[stage])
+        args = [exe] + (['-V', '-o', os.path.join(tmp, 'out.spv')]
+                        if vulkan else []) + ['-l'] + paths
+        if vulkan and len(paths) > 1:
+            # one module per stage under Vulkan semantics
+            errs = []
+            for path in paths:
+                run = subprocess.run(
+                    [exe, '-V', '-o', os.path.join(tmp, 'out.spv'), path],
+                    capture_output=True, text=True, timeout=120)
+                if run.returncode != 0:
+                    errs.append(run.stdout + run.stderr)
+            out, bad = '\n'.join(errs), bool(errs)
+        else:
+            run = subprocess.run(args, capture_output=True, text=True,
+                                 timeout=120)
+            out, bad = run.stdout + run.stderr, run.returncode != 0
+    if not bad:
+        return None
+    lines = [ln.strip() for ln in out.splitlines()
+             if ln.strip().startswith('ERROR')]
+    return '; '.join(lines[:3]) or out.strip()[:300]
+
+
+def mesh_frontend_error(name, vertex, fragment, spec):
+    """None when the front-end compiles both stages of a geometry
+    program, else the refusal a driver's compiler would give. Once a
+    text: the suite opens a fake device per test.
+
+    R255 (second review). Halcyon's front-end refuses bad grammar and
+    undeclared names and checks NO types: a vec2 assigned to a float, a
+    float to an int, a write to a push constant compile there and
+    compute the same numbers in NumPy -- seven such defects of the
+    geometry programs at once passed every check of the suite, on texts
+    no driver would take. So where the Khronos reference compiler is on
+    the machine the door asks it too, with the declarations a
+    CreateInfo writes (mesh_glsl); where it is not, the four shipped
+    programs are held by digest (test_l6) and a NEW text has only the
+    front-end's word."""
+    memo = (vertex, fragment, repr(sorted(spec.items(), key=str)))
+    if memo not in _MESH_FRONTEND:
+        from ..shaders.compiler import try_compile
+        err = None
+        try:
+            vsrc, fsrc = mesh_stage_programs(vertex, fragment, spec)
+            for stage, src in (('vertex', vsrc), ('fragment', fsrc)):
+                prog, why = try_compile(src, 'GLSL')
+                if prog is None:
+                    err = f'the {stage} stage does not compile: {why}'
+                    break
+        except Exception as exc:                                # noqa: BLE001
+            err = f'the stages could not be read ({exc})'
+        if err is None and glsl_reference_compiler() is not None:
+            try:
+                v2, f2 = mesh_glsl(vertex, fragment, spec)
+                why = reference_compile({'vert': v2, 'frag': f2})
+            except Exception:                                   # noqa: BLE001
+                why = None      # it could not be run: the front-end's word
+            if why:
+                err = f'the reference compiler refuses it: {why}'
+        _MESH_FRONTEND[memo] = err
+    err = _MESH_FRONTEND[memo]
+    return f'{name}: CreateInfo failed: {err}' if err else None
 
 
 @contextlib.contextmanager
@@ -477,6 +841,8 @@ def installed(compute=False, compute_formats=None):
     names = _NAMES + (_COMPUTE_NAMES if compute else ())
     saved = {nm: getattr(real, nm) for nm in names}
     verdict = real._STATE.pop('depth_bake', None)
+    # R255: the real-time viewport's session verdicts start fresh too
+    rt_state = real._STATE.pop('realtime', None)
     for nm in names:
         setattr(real, nm, getattr(fake, nm))
     # Target.free() must return the fake target to the fake's pool: the
@@ -492,6 +858,9 @@ def installed(compute=False, compute_formats=None):
         real._STATE.pop('depth_bake', None)
         if verdict is not None:
             real._STATE['depth_bake'] = verdict
+        real._STATE.pop('realtime', None)
+        if rt_state is not None:
+            real._STATE['realtime'] = rt_state
 
 
 def _plain_free(self):
