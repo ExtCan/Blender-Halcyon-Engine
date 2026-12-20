@@ -4651,6 +4651,25 @@ SHADER_COMPOSITORS = {
 #: total of one (the Max Composite joins them per layer, by its mode)
 ADDING_COMPOSITORS = ('ShaderNodeAddShader', 'HALCYON_MaxShellacNode')
 
+#: R255 (third reading): what a refusal calls the shader nodes that
+#: blend nothing (a node not named here goes by its bl_idname)
+SHADER_NODE_LABELS = {
+    'ShaderNodeBsdfDiffuse': 'a Diffuse BSDF',
+    'ShaderNodeBsdfGlossy': 'a Glossy BSDF',
+    'ShaderNodeBsdfMetallic': 'a Metallic BSDF',
+    'ShaderNodeEeveeSpecular': 'a Specular BSDF',
+    'ShaderNodeBsdfPrincipled': 'a Principled BSDF',
+    'ShaderNodeBsdfTransparent': 'a Transparent BSDF',
+    'ShaderNodeEmission': 'an Emission',
+    'HALCYON_ShaderNode': 'a Halcyon Shader',
+    'HALCYON_ConsoleShaderNode': 'a Console Emulation Shader',
+    'HALCYON_AnimeShaderNode': 'an Anime Shader',
+    'HALCYON_CartoonNode': 'a Cartoon Shader',
+    'HALCYON_BIMaterialNode': 'a BI Material',
+    'HALCYON_MaxStandardNode': 'a Max Standard material',
+    'HALCYON_MaxRaytraceNode': 'a Max Raytrace material',
+}
+
 
 def _held_constant(nodes, sock):
     """(constant, number) of an amount socket: whether what it holds is
@@ -4687,11 +4706,43 @@ def _held_constant(nodes, sock):
         return True, None
 
 
-#: R255 (third reading): the nodes whose output is ONE value for the whole
-#: surface by the node's TYPE, on both roads -- the Value node
-#: (nodeeval.n_value, emit.e_value) and its twin for a colour socket, the
-#: RGB node (n_rgb, e_rgb)
-CONSTANT_NODES = ('ShaderNodeValue', 'ShaderNodeRGB')
+#: R255 (third reading): the nodes that read NOTHING of the surface -- no
+#: position, normal, coordinate, colour layer, object or screen point.
+#: Their evaluators (core/nodeeval) compute from their own sockets and
+#: properties, and three of the groups from the clock; so what one hands
+#: on is ONE value for the whole surface whenever everything linked to it
+#: is (_can_vary). The Value node and its twin for a colour, the RGB
+#: node; the clock (a Timer, an Oscillator: the frame's own number, which
+#: the plan's signature holds for a scene that reads it --
+#: gpu/shade._scene_time_dependent); and arithmetic over those.
+#: tests/test_r255_principled.py test_q14 holds every evaluator named
+#: here to it, from its source: one that starts to read the shading
+#: point must leave this set.
+SURFACE_BLIND_NODES = frozenset({
+    'ShaderNodeValue', 'ShaderNodeRGB',
+    # the clock, and what a clock drives
+    'HALCYON_TimerNode', 'HALCYON_OscillatorNode', 'HALCYON_CounterNode',
+    'HALCYON_PulseNode', 'HALCYON_OnFrameNode', 'HALCYON_StepTimeNode',
+    'HALCYON_WobbleNode', 'HALCYON_FrameBlendNode',
+    'HALCYON_ColorCycleNode',
+    # arithmetic: Blender's converters and colour nodes
+    'ShaderNodeMath', 'ShaderNodeVectorMath', 'ShaderNodeMixRGB',
+    'ShaderNodeMix', 'ShaderNodeClamp', 'ShaderNodeMapRange',
+    'ShaderNodeInvert', 'ShaderNodeGamma', 'ShaderNodeBrightContrast',
+    'ShaderNodeHueSaturation', 'ShaderNodeSeparateXYZ',
+    'ShaderNodeCombineXYZ', 'ShaderNodeSeparateRGB',
+    'ShaderNodeCombineRGB', 'ShaderNodeSeparateColor',
+    'ShaderNodeCombineColor', 'ShaderNodeSeparateHSV',
+    'ShaderNodeCombineHSV', 'ShaderNodeRGBToBW', 'ShaderNodeValToRGB',
+    'ShaderNodeRGBCurve', 'ShaderNodeFloatCurve', 'ShaderNodeVectorCurve',
+    'ShaderNodeBlackbody', 'ShaderNodeWavelength',
+    # ... and Halcyon's own
+    'HALCYON_GateNode', 'HALCYON_SelectorNode', 'HALCYON_ColorKeyNode',
+    'HALCYON_StepRampNode', 'HALCYON_CompareNode', 'HALCYON_BlackbodyNode',
+    'HALCYON_PosterizeNode', 'HALCYON_LevelsNode',
+    'HALCYON_SmoothStepNode', 'HALCYON_SwitchNode',
+    'HALCYON_ChannelShuffleNode', 'HALCYON_QuantizeNode',
+    'HALCYON_ThresholdNode', 'HALCYON_RampNode', 'HALCYON_WaveNode'})
 
 
 def _fed_from(nodes, sock):
@@ -4716,18 +4767,29 @@ def _fed_from(nodes, sock):
         link = ahead
 
 
-def _can_vary(nodes, sock):
+def _can_vary(nodes, sock, _depth=0):
     """Whether what an input socket holds can differ between two points
     of the surface. Decided from the tree, never from the probed
     fragments: _held_constant's idiom, for a socket of any kind.
 
-    Unlinked, it is the socket's own default; fed by a Value or an RGB
-    node (through Reroutes), that node's constant. Anything else linked
-    is taken to vary -- an image, a mask, arithmetic over them, and
-    equally a chain that happens to compute a constant, which only
-    sampling could tell."""
+    Unlinked, it is the socket's own default. Fed (through Reroutes) by
+    a node that reads nothing of the surface, it is one value wherever
+    that node's own sockets are: a Value or an RGB node, a clock, and
+    arithmetic over them (SURFACE_BLIND_NODES). Anything else linked is
+    taken to vary -- an image, a mask, a coordinate, arithmetic over
+    them, and equally an image that happens to be one colour, which only
+    sampling could tell.
+
+    (A blend's AMOUNT is still read by _held_constant, which wants the
+    Value node itself: it has to know the number, to tell an end from a
+    blend. A socket only has to be one value.)"""
     src = _fed_from(nodes, sock)
-    return src is not None and src[2] not in CONSTANT_NODES
+    if src is None:
+        return False
+    if src[2] not in SURFACE_BLIND_NODES or _depth >= 64:
+        return True                   # (a tree that feeds itself ends here)
+    return any(_can_vary(nodes, sk, _depth + 1)
+               for sk in ((nodes or {}).get(src[0]) or {}).get('inputs', ()))
 
 
 def varying_feeds(graph, values):

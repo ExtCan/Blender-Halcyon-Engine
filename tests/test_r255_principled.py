@@ -58,6 +58,8 @@ from . import utf8_console
 from . import fakebpy
 from . import fakedevice
 from .scenebuild import checker_image, demo_scene, look_at_matrix
+from ..core import nodeeval as NE
+from ..core import raster
 from ..core import render as R
 from ..core.nodeeval import Closure, GraphEvaluator, ShadeContext
 from ..core.scene import Camera, ImageBuffer, Material
@@ -110,6 +112,15 @@ _IMAGE = {'id': 'tex', 'bl_idname': 'ShaderNodeTexImage',
                       {'name': 'Alpha', 'type': 'VALUE'}]}
 _VALUE = {'id': 'val', 'bl_idname': 'ShaderNodeValue',
           'props': {'value': 0.4}, 'inputs': [],
+          'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
+_RGB = {'id': 'rgb', 'bl_idname': 'ShaderNodeRGB',
+        'props': {'value': [0.2, 0.9, 0.3, 1.0]}, 'inputs': [],
+        'outputs': [{'name': 'Color', 'type': 'RGBA'}]}
+#: a clock: one value for the whole surface, another in every frame
+_CLOCK = {'id': 'osc', 'bl_idname': 'HALCYON_OscillatorNode',
+          'props': {'wave': 'SAW'},
+          'inputs': [_sk('Speed', 'VALUE', 0.25), _sk('Phase', 'VALUE', 0.0),
+                     _sk('Min', 'VALUE', 0.0), _sk('Max', 'VALUE', 1.0)],
           'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
 
 
@@ -312,6 +323,34 @@ def _with(node, **sockets):
     if missing:
         raise KeyError(f'no socket called {sorted(missing)}')
     return out
+
+
+def _link(node, links=None, **more):
+    """A copy of `node` with some sockets LINKED: `links` by socket name
+    (or identifier), `more` by name with underscores for spaces."""
+    want = dict(links or {})
+    want.update({k.replace('_', ' '): v for k, v in more.items()})
+    hit = set()
+    ins = []
+    for sk in node['inputs']:
+        key = sk['name'] if sk['name'] in want else sk.get('identifier')
+        if key in want:
+            hit.add(key)
+            sk = dict(sk, link=list(want[key]))
+        ins.append(sk)
+    if set(want) - hit:
+        raise KeyError(f'no socket called {sorted(set(want) - hit)}')
+    return dict(node, inputs=ins)
+
+
+def _math(nid, operation, a, b=0.5, c=0.0):
+    """A Math node: `a`, `b`, `c` are numbers, or links."""
+    return {'id': nid, 'bl_idname': 'ShaderNodeMath',
+            'props': {'operation': operation},
+            'inputs': [_sk('Value', 'VALUE', 0.5 if isinstance(v, list) else v,
+                           v if isinstance(v, list) else None)
+                       for v in (a, b, c)],
+            'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
 
 
 def _nodes_of(*maybe):
@@ -1676,6 +1715,1003 @@ def test_q11_the_rules_edges_are_held_one_by_one():
     check('... the same two with the Fac fed by a Value node',
           got0 is None and got1 is not None and token in got1,
           f'{got0} / {got1}')
+
+
+# ------------------------------------- what a shader node's own socket holds
+
+
+#: the sockets Blender gives its own shader nodes, (name, kind, default):
+#: the node as it is added, not the two or three sockets _bsdf writes
+_BLENDER_SOCKETS = {
+    'ShaderNodeBsdfDiffuse': (
+        ('Color', 'RGBA', (0.1, 0.7, 0.2, 1.0)), ('Roughness', 'VALUE', 0.0),
+        ('Normal', 'VECTOR', (0.0, 0.0, 0.0))),
+    'ShaderNodeBsdfGlossy': (
+        ('Color', 'RGBA', (0.9, 0.2, 0.9, 1.0)), ('Roughness', 'VALUE', 0.6),
+        ('Anisotropy', 'VALUE', 0.0), ('Rotation', 'VALUE', 0.0),
+        ('Normal', 'VECTOR', (0.0, 0.0, 0.0)),
+        ('Tangent', 'VECTOR', (0.0, 0.0, 0.0))),
+    'ShaderNodeBsdfMetallic': (
+        ('Base Color', 'RGBA', (0.9, 0.6, 0.2, 1.0)),
+        ('Edge Tint', 'RGBA', (0.7, 0.8, 0.9, 1.0)),
+        ('IOR', 'VECTOR', (2.7, 0.8, 0.14)),
+        ('Extinction', 'VECTOR', (2.3, 3.6, 1.4)),
+        ('Roughness', 'VALUE', 0.6), ('Anisotropy', 'VALUE', 0.0),
+        ('Rotation', 'VALUE', 0.0), ('Normal', 'VECTOR', (0.0, 0.0, 0.0)),
+        ('Tangent', 'VECTOR', (0.0, 0.0, 0.0))),
+    'ShaderNodeEeveeSpecular': (
+        ('Base Color', 'RGBA', (0.2, 0.5, 0.8, 1.0)),
+        ('Specular', 'RGBA', (1.0, 0.9, 0.7, 1.0)),
+        ('Roughness', 'VALUE', 1.0),
+        ('Emissive Color', 'RGBA', (0.0, 0.0, 0.0, 1.0)),
+        ('Transparency', 'VALUE', 0.0), ('Normal', 'VECTOR', (0.0, 0.0, 0.0)),
+        ('Clear Coat', 'VALUE', 0.0), ('Clear Coat Roughness', 'VALUE', 0.0),
+        ('Clear Coat Normal', 'VECTOR', (0.0, 0.0, 0.0))),
+    'ShaderNodeBsdfTransparent': (
+        ('Color', 'RGBA', (1.0, 1.0, 1.0, 1.0)),),
+    'ShaderNodeEmission': (
+        ('Color', 'RGBA', (0.9, 0.5, 0.1, 1.0)), ('Strength', 'VALUE', 1.0)),
+}
+
+
+def _plain(idname, nid='pb', links=None, **values):
+    """One of Blender's own shader nodes with EVERY socket Blender gives
+    it; `links` wires some by name, `values` sets some (underscores for
+    spaces)."""
+    links = links or {}
+    vals = {k.replace('_', ' '): v for k, v in values.items()}
+    rows = _BLENDER_SOCKETS[idname]
+    unknown = (set(links) | set(vals)) - {name for name, _k, _d in rows}
+    if unknown:
+        raise KeyError(f'no socket called {sorted(unknown)}')
+    ins = []
+    for name, kind, default in rows:
+        v = vals.get(name, default)
+        ins.append(_sk(name, kind, list(v) if kind != 'VALUE' else float(v),
+                       links.get(name)))
+    return {'id': nid, 'bl_idname': idname, 'props': {}, 'inputs': ins,
+            'outputs': [{'name': 'Emission' if idname == 'ShaderNodeEmission'
+                         else 'BSDF', 'type': 'SHADER'}]}
+
+
+_SOCKET_KIND = {'NodeSocketColor': 'RGBA', 'NodeSocketFloat': 'VALUE',
+                'NodeSocketVector': 'VECTOR',
+                'HALCYON_BlendValueSocket': 'VALUE'}
+#: the seven master shaders, as the Add menu makes them
+_MASTERS = ('HALCYON_ShaderNode', 'HALCYON_ConsoleShaderNode',
+            'HALCYON_AnimeShaderNode', 'HALCYON_CartoonNode',
+            'HALCYON_BIMaterialNode', 'HALCYON_MaxStandardNode',
+            'HALCYON_MaxRaytraceNode')
+
+
+def _declared(idname):
+    """(kind, name, identifier or None, default) of every input socket a
+    master shader's own class declares (nodes/shader_nodes,
+    nodes/max_nodes): the node as Blender builds it."""
+    from ..nodes import max_nodes as MN
+    from ..nodes import shader_nodes as SN
+    cls = getattr(SN, idname, None) or getattr(MN, idname)
+    rows = getattr(cls, 'BI_SOCKETS', None) or cls.SOCKETS
+    out = []
+    for row in rows:
+        kind, name = row[0], row[1]
+        out.append((_SOCKET_KIND[kind], name,
+                    row[2] if len(row) == 4 else None, row[-1]))
+    return out
+
+
+def _real(idname, nid='pb', props=None, links=None, **values):
+    """A master shader with every socket its class declares, at its
+    defaults: `links` wires some by display name, `values` sets some."""
+    links = links or {}
+    vals = {k.replace('_', ' '): v for k, v in values.items()}
+    rows = _declared(idname)
+    unknown = (set(links) | set(vals)) - {name for _k, name, _i, _d in rows}
+    if unknown:
+        raise KeyError(f'{idname} has no socket called {sorted(unknown)}')
+    ins = []
+    for kind, name, ident, default in rows:
+        v = vals.get(name, default)
+        if v is None:
+            v = {'VALUE': 0.0, 'RGBA': [0, 0, 0, 1], 'VECTOR': [0, 0, 0]}[kind]
+        sk = _sk(name, kind, list(v) if hasattr(v, '__len__') else float(v),
+                 links.get(name))
+        if ident is not None:
+            sk['identifier'] = ident
+        ins.append(sk)
+    return {'id': nid, 'bl_idname': idname, 'props': dict(props or {}),
+            'inputs': ins, 'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}
+
+
+def _reads(graph, slot=None, paint=False, clock=(0.0, 1)):
+    """The socket rule itself (GS._socket_block) on the evaluator's own
+    closures: its refusal, or None. No frame, no probe, nothing the
+    sixteen fragments could have been lucky with. `slot` is the routed
+    chain's ('specular' for a glossy node alone, 'emission'), `paint`
+    whether the mesh has a colour layer."""
+    mat = Material(name='P', index=0, graph=graph)
+    why, _plain_colour = GS._socket_block(
+        graph, _cache(graph), mat, RenderSettings(), {}, paint,
+        set(GM.per_pixel_fields(graph)), slot, clock=clock)
+    return why
+
+
+def _named(why):
+    """(the node, the socket, the field) a refusal of the socket rule
+    names, or its text when it names none."""
+    m = re.match(r"(.+?)'s (.+?) is linked to \w+, which can vary across "
+                 r'the surface, and the frame pass bakes (\w+) as one '
+                 r'value for the material', str(why))
+    return m.groups() if m else str(why)
+
+
+def _mask(thr=-0.5):
+    """The mask by position of _masked, as nodes: ['gt', 0] is 1 where
+    x > thr. At -0.5 it is on 11 of the Ball's 152 pixels and on none of
+    the sixteen the probe draws; at -0.9 on 81."""
+    return (_GEO, _SEP, _gt(thr))
+
+
+def test_q12_a_shader_nodes_own_socket_is_read_from_the_tree():
+    """The pass carries ONE colour chain and bakes every other field as
+    one number per material, from sixteen probed fragments. test_q4 reads
+    from the tree what a blend's WEIGHTS do to those numbers; what a
+    shader node's OWN socket does to them was still the sample's to say.
+    A Diffuse or a Specular BSDF's linked Roughness or Specular colour,
+    and any socket of a master shader inside a blend (where no per-pixel
+    chain is emitted for it): where the sixteen fragments saw one value
+    the frame engaged with it, and the plan, which holds no camera,
+    served every later view. On the tree this test was written against:
+    a Specular BSDF whose Specular colour is a mask, planned from the
+    side the mask does not show and seen from the other, 1.705 from the
+    CPU device's frame on 56 pixels; Mix Shader at 0.5 of two Halcyon
+    Shaders with the mask on one's Specular Level, 0.821 on 46; a mask
+    on 11 pixels over a Specular BSDF's Emissive Color, 1.000 on all 11
+    from the one view."""
+    red, blue = (0.8, 0.3, 0.2, 1.0), (0.2, 0.4, 0.9, 1.0)
+    m = ['gt', 0]
+    ma = _master('pa', red)
+
+    def mixed(node, *extra, fac=0.5):
+        return _tree(_mix(ma, node, fac), ma, node, *extra)
+
+    # ---- one view. The mask at -0.5 is on 11 of the Ball's 152 pixels
+    # and on none of the sixteen the probe draws: every one of these ENGAGED
+    # (apart: Specular colour 0.126 on 4 pixels, Glossy Roughness 1.726
+    # on 6, Emissive Color 1.000 on 11, Self-Illumination 0.500 on 11,
+    # Diffuse Level 0.596 on 7, Specular Level 0.025 on 2, Ambient 0.110
+    # on 11, Rim Amount 0.166 on 10, the Diffuse's Roughness 0.488 on 7)
+    rough = _with(_specular('pb'), Roughness=1.0)
+    _refuses('a mask on 11 pixels on a Specular BSDF\'s Specular colour',
+             _tree(_link(rough, Specular=m), *_mask()),
+             "a Specular BSDF's Specular is linked to")
+    _refuses('... on a Glossy BSDF\'s Roughness',
+             _tree(_link(_with(_glossy('pb'), Roughness=0.6), Roughness=m),
+                   *_mask()), "a Glossy BSDF's Roughness is linked to")
+    _refuses('... on a Specular BSDF\'s Emissive Color',
+             _tree(_plain('ShaderNodeEeveeSpecular',
+                          links={'Emissive Color': m}), *_mask()),
+             "a Specular BSDF's Emissive Color is linked to")
+    for sock, field in (('Specular Level', 'specular_level'),
+                        ('Self-Illumination', 'emission'),
+                        ('Diffuse Level', 'diffuse_level')):
+        _refuses(f'Mix at 0.5 of two Halcyon Shaders, the mask on one\'s '
+                 f'{sock}',
+                 mixed(_link(_master('pb', blue), {sock: m}), *_mask()),
+                 f"a Halcyon Shader's {sock} is linked to ShaderNodeMath, "
+                 f'which can vary across the surface, and the frame pass '
+                 f'bakes {field}')
+    _refuses('one Halcyon Shader, the mask on its Ambient',
+             _tree(_link(_master('pb'), Ambient=m), *_mask()),
+             "a Halcyon Shader's Ambient is linked to")
+    _refuses('... on its Rim Amount',
+             _tree(_link(_master('pb'), Rim_Amount=m), *_mask()),
+             "a Halcyon Shader's Rim Amount is linked to")
+    _refuses('a Diffuse BSDF\'s Roughness under Override Oren-Nayar',
+             _tree(_link(_diffuse('pb'), Roughness=m), *_mask()),
+             "a Diffuse BSDF's Roughness is linked to",
+             force_model='OREN_NAYAR')
+    # ... and what stays on the driver: the CPU's frame
+    _agrees('one Halcyon Shader with the mask on its own Specular Level '
+            '(a chain per pixel: the way to keep the look on the driver)',
+            _tree(_link(_master('pb'), Specular_Level=m), *_mask(-0.9)))
+    _agrees('... on its Glossiness and Roughness as well',
+            _tree(_link(_master('pb'), Specular_Level=m, Glossiness=m,
+                        Roughness=m), *_mask(-0.9)))
+    _agrees('a Specular BSDF, Roughness from a Value node and Specular '
+            'from an RGB node',
+            _tree(_link(_specular('pb'), Roughness=['val', 0],
+                        Specular=['rgb', 0]),
+                  dict(_VALUE, props={'value': 0.9}), _RGB))
+    _agrees('a Halcyon Shader in a Mix, Specular Level from a Value node',
+            mixed(_link(_master('pb', blue), Specular_Level=['val', 0]),
+                  dict(_VALUE, props={'value': 0.9})))
+    _agrees('... from arithmetic over the Value node',
+            mixed(_link(_master('pb', blue), Specular_Level=['half', 0]),
+                  dict(_VALUE, props={'value': 0.9}),
+                  _math('half', 'MULTIPLY', ['val', 0], 2.0)))
+    _agrees('... from a clock',
+            mixed(_link(_master('pb', blue), Specular_Level=['osc', 0]),
+                  dict(_CLOCK, inputs=[
+                      _sk('Speed', 'VALUE', 0.25),
+                      _sk('Phase', 'VALUE', 0.6), _sk('Min', 'VALUE', 0.0),
+                      _sk('Max', 'VALUE', 1.0)])))
+    _agrees('an image on the Diffuse Color of a Halcyon Shader in a Mix',
+            mixed(_link(_master('pb', blue), Diffuse_Color=['tex', 0]),
+                  _IMAGE))
+    _agrees('an image on a Glossy BSDF\'s Color',
+            _tree(_link(_glossy('pb'), Color=['tex', 0]), _IMAGE))
+    _agrees('Mix at Fac 0 (Diffuse, Diffuse whose Roughness is the mask)',
+            _tree(_mix(_diffuse('pa'), _link(_diffuse('pb'), Roughness=m),
+                       0.0), _diffuse('pa'),
+                  _link(_diffuse('pb'), Roughness=m), *_mask()))
+    # ---- the plan outlives the view it was made from (test_q4's two
+    # frames): from the side the mask does not show, then the default
+    # camera. The second was served the first one's bake
+    size = (96, 72)
+    for label, graph, token in (
+            ('a Specular BSDF whose Specular colour is the mask',
+             _tree(_link(rough, Specular=m), *_mask(-0.9)),
+             "a Specular BSDF's Specular is linked to"),
+            ('Mix at 0.5 of two Halcyon Shaders, the mask on one\'s '
+             'Specular Level',
+             mixed(_link(_master('pb', blue), Specular_Level=m),
+                   *_mask(-0.9)),
+             "a Halcyon Shader's Specular Level is linked to")):
+        cpu, _v = _render({1: graph}, 'CPU', size=size)
+        GS._PLAN_CACHE.clear()
+        with fakedevice.installed():
+            _one, v1 = _render({1: graph}, 'GPU', size=size,
+                               prep=_from((-9.0, 0.2, 2.0)))
+            two, v2 = _render({1: graph}, 'GPU', size=size)
+        check(f'{label}, from the side the mask does not show: refused '
+              'there, from the tree',
+              v1.get('engaged') is False and token in str(v1.get('why')),
+              str(v1.get('why'))[:150])
+        check('... and the view that shows it is the CPU\'s frame',
+              v2.get('engaged') is False and np.array_equal(two, cpu),
+              f'engaged {v2.get("engaged")}, '
+              f'{float(np.abs(two - cpu).max()):.3f} apart on '
+              f'{int((np.abs(two - cpu).max(axis=2) > TOL).sum())} pixels')
+    # the same two views of the look kept on the driver: both engage,
+    # and the second is right from the first one's plan
+    graph = _tree(_link(_master('pb'), Specular_Level=m), *_mask(-0.9))
+    cpu, _v = _render({1: graph}, 'CPU', size=size)
+    GS._PLAN_CACHE.clear()
+    with fakedevice.installed():
+        _one, v1 = _render({1: graph}, 'GPU', size=size,
+                           prep=_from((-9.0, 0.2, 2.0)))
+        h0 = GS.PLAN_STATS['hit']
+        two, v2 = _render({1: graph}, 'GPU', size=size)
+        hits = GS.PLAN_STATS['hit'] - h0
+    d = float(np.abs(two - cpu).max())
+    check('one Halcyon Shader with the mask on its own Specular Level '
+          'engages from both views, the second on the first one\'s plan: '
+          'the CPU\'s frame',
+          v1.get('engaged') is True and v2.get('engaged') is True
+          and hits == 1 and d <= TOL,
+          f'{v1.get("engaged")} / {v2.get("engaged")}, hits {hits}, '
+          f'{d:.2e} apart')
+
+
+def test_q13_the_socket_rule_names_the_socket_and_the_field():
+    """The rule of test_q12 itself, on the evaluator's own closures: no
+    frame, no probe, nothing sixteen fragments could have been lucky
+    with. What can vary is read from the tree by the TYPE of the node
+    behind a socket (material._can_vary); which field of the surface a
+    socket lands in is asked of the node's own evaluator and of
+    closure_to_surface (shade._socket_block); and a refusal names the
+    node, the socket and the field."""
+    said = 'which can vary across the surface, and the frame pass bakes'
+    red, blue = (0.8, 0.3, 0.2, 1.0), (0.2, 0.4, 0.9, 1.0)
+    m = ['gt', 0]
+    ma = _master('pa', red)
+
+    def mixed(node, *extra, fac=0.5):
+        return _tree(_mix(ma, node, fac), ma, node, *extra)
+
+    # ---- what can vary: read from the tree, by the node's type
+    nodes = {n['id']: n for n in (
+        _VALUE, _RGB, _CLOCK, _IMAGE, _math('half', 'MULTIPLY', ['val', 0]),
+        _math('wave', 'MULTIPLY', ['osc', 0]),
+        _math('part', 'MULTIPLY', ['gt', 0]),
+        dict(_CLOCK, id='fast', inputs=[
+            _sk('Speed', 'VALUE', 0.25, ['gt', 0])] + _CLOCK['inputs'][1:]),
+        _math('self', 'ADD', ['self', 0]),
+        {'id': 'rr', 'bl_idname': 'NodeReroute', 'props': {},
+         'inputs': [_sk('Input', 'VALUE', 0.0, ['val', 0])],
+         'outputs': [{'name': 'Output', 'type': 'VALUE'}]},
+        {'id': 'bare', 'bl_idname': 'NodeReroute', 'props': {},
+         'inputs': [_sk('Input', 'VALUE', 0.0)],
+         'outputs': [{'name': 'Output', 'type': 'VALUE'}]}) + _mask()}
+    for label, link, want in (
+            ('an unlinked socket', None, False),
+            ('a Value node', ['val', 0], False),
+            ('an RGB node, its twin for a colour', ['rgb', 0], False),
+            ('a Value node behind a Reroute', ['rr', 0], False),
+            ('arithmetic over a Value node', ['half', 0], False),
+            ('a clock', ['osc', 0], False),
+            ('arithmetic over a clock', ['wave', 0], False),
+            ('an image', ['tex', 0], True),
+            ('a mask by position', ['gt', 0], True),
+            ('arithmetic over the mask', ['part', 0], True),
+            ('a clock whose Speed is the mask', ['fast', 0], True),
+            ('a Reroute fed by nothing', ['bare', 0], True),
+            ('a node that feeds itself', ['self', 0], True)):
+        got = GM._can_vary(nodes, _sk('Roughness', 'VALUE', 0.5, link))
+        check(f'{label}: {"can vary" if want else "one value"} across the '
+              'surface', got is want, str(got))
+    # ---- the rule itself, on the evaluator's own closures: refused, and
+    # for the socket and the field
+    for label, graph, slot, want in (
+            ('a Diffuse BSDF whose Roughness is the mask',
+             _tree(_link(_diffuse('pb'), Roughness=m), *_mask()), None,
+             ('a Diffuse BSDF', 'Roughness', 'glossiness')),
+            ('a Specular BSDF whose Specular colour is the mask',
+             _tree(_link(_specular('pb'), Specular=m), *_mask()), None,
+             ('a Specular BSDF', 'Specular', 'specular')),
+            ('... whose Specular colour is an image',
+             _tree(_link(_specular('pb'), Specular=['tex', 0]), _IMAGE),
+             None, ('a Specular BSDF', 'Specular', 'specular')),
+            ('... whose Roughness is an image\'s alpha',
+             _tree(_link(_specular('pb'), Roughness=['tex', 1]), _IMAGE),
+             None, ('a Specular BSDF', 'Roughness', 'glossiness')),
+            ('... whose Emissive Color is the mask',
+             _tree(_plain('ShaderNodeEeveeSpecular',
+                          links={'Emissive Color': m}), *_mask()), None,
+             ('a Specular BSDF', 'Emissive Color', 'emission')),
+            ('... whose Transparency is the mask',
+             _tree(_plain('ShaderNodeEeveeSpecular',
+                          links={'Transparency': m}), *_mask()), None,
+             ('a Specular BSDF', 'Transparency', 'opacity')),
+            ('a Glossy BSDF whose Roughness is the mask',
+             _tree(_link(_glossy('pb'), Roughness=m), *_mask()), 'specular',
+             ('a Glossy BSDF', 'Roughness', 'glossiness')),
+            ('... whose Anisotropy is the mask',
+             _tree(_link(_glossy('pb'), Anisotropy=m), *_mask()), 'specular',
+             ('a Glossy BSDF', 'Anisotropy', 'anisotropy')),
+            ('... whose Rotation is the mask',
+             _tree(_link(_glossy('pb'), Rotation=m), *_mask()), 'specular',
+             ('a Glossy BSDF', 'Rotation', 'aniso_rot')),
+            ('a Metallic BSDF whose Roughness is the mask',
+             _tree(_link(_metallic('pb'), Roughness=m), *_mask()),
+             'specular', ('a Metallic BSDF', 'Roughness', 'glossiness')),
+            ('Mix at 0.5 of two Halcyon Shaders, the mask on one\'s '
+             'Specular Level',
+             mixed(_link(_master('pb', blue), Specular_Level=m), *_mask()),
+             None, ('a Halcyon Shader', 'Specular Level',
+                    'specular_level')),
+            ('... on its Glossiness',
+             mixed(_link(_master('pb', blue), Glossiness=m), *_mask()),
+             None, ('a Halcyon Shader', 'Glossiness', 'glossiness')),
+            ('... on its Roughness',
+             mixed(_link(_master('pb', blue), Roughness=m), *_mask()),
+             None, ('a Halcyon Shader', 'Roughness', 'roughness')),
+            ('... an image on its Specular Color',
+             mixed(_link(_master('pb', blue), Specular_Color=['tex', 0]),
+                   _IMAGE), None,
+             ('a Halcyon Shader', 'Specular Color', 'specular')),
+            ('... the mask on its Self-Illumination',
+             mixed(_link(_master('pb', blue), {'Self-Illumination': m}),
+                   *_mask()), None,
+             ('a Halcyon Shader', 'Self-Illumination', 'emission')),
+            ('... on its Opacity',
+             mixed(_link(_master('pb', blue), Opacity=m), *_mask()), None,
+             ('a Halcyon Shader', 'Opacity', 'opacity')),
+            ('... arithmetic over the mask on its Diffuse Level',
+             mixed(_link(_master('pb', blue), Diffuse_Level=['part', 0]),
+                   _math('part', 'MULTIPLY', m), *_mask()), None,
+             ('a Halcyon Shader', 'Diffuse Level', 'diffuse_level')),
+            ('Max Blend at 0.5 of the same two',
+             _tree(_blend(ma, _link(_master('pb', blue), Specular_Level=m)),
+                   ma, _link(_master('pb', blue), Specular_Level=m),
+                   *_mask()), None,
+             ('a Halcyon Shader', 'Specular Level', 'specular_level')),
+            ('Add Shader of the same two',
+             _tree(_add(ma, _link(_master('pb', blue), Specular_Level=m)),
+                   ma, _link(_master('pb', blue), Specular_Level=m),
+                   *_mask()), None,
+             ('a Halcyon Shader', 'Specular Level', 'specular_level')),
+            ('Mix of a Halcyon Shader and a Diffuse BSDF, the mask on the '
+             'Diffuse\'s Roughness',
+             mixed(_link(_diffuse('pb'), Roughness=m), *_mask()), None,
+             ('a Diffuse BSDF', 'Roughness', 'glossiness')),
+            # a master that feeds the Surface ALONE: the sockets no
+            # per-pixel chain is emitted for (material.per_pixel_fields)
+            ('one Halcyon Shader, the mask on its Ambient',
+             _tree(_link(_master('pb'), Ambient=m), *_mask()), None,
+             ('a Halcyon Shader', 'Ambient', 'ambient')),
+            ('... on its Rim Amount',
+             _tree(_link(_master('pb'), Rim_Amount=m), *_mask()), None,
+             ('a Halcyon Shader', 'Rim Amount', 'rim')),
+            ('... on its Reflection',
+             _tree(_link(_master('pb'), Reflection=m), *_mask()), None,
+             ('a Halcyon Shader', 'Reflection', 'reflect'))):
+        got = _reads(graph, slot)
+        check(f'{label}: refused, for the socket and the field',
+              got is not None and said in got and _named(got) == want
+              and ' -- this material shades on the CPU exactly' in got,
+              str(got)[:200])
+    # (the way back onto the driver is named where there is one: the
+    # converter moves the link of one of Blender's own nodes to a socket
+    # a Halcyon Shader carries per pixel -- core/convert.SOURCES)
+    hint = '(Convert to Halcyon Shader carries the socket per pixel)'
+    for label, graph, slot, want in (
+            ('a Specular BSDF alone, its Specular colour',
+             _tree(_link(_specular('pb'), Specular=m), *_mask()), None, True),
+            ('a Glossy BSDF alone, its Rotation',
+             _tree(_link(_glossy('pb'), Rotation=m), *_mask()), 'specular',
+             True),
+            ('a Specular BSDF alone, its Transparency (the converter does '
+             'not move it)',
+             _tree(_plain('ShaderNodeEeveeSpecular',
+                          links={'Transparency': m}), *_mask()), None, False),
+            ('a Diffuse BSDF in a Mix',
+             mixed(_link(_diffuse('pb'), Roughness=m), *_mask()), None,
+             False),
+            ('one Halcyon Shader, its Ambient',
+             _tree(_link(_master('pb'), Ambient=m), *_mask()), None, False)):
+        got = str(_reads(graph, slot))
+        check(f'{label}: the refusal {"names" if want else "does not name"} '
+              'the converter', got.endswith(hint) is want, got[-90:])
+    # ---- ... and what the pass carries, or a constant, refuses nothing
+    for label, graph, slot in (
+            # the ONE colour chain
+            ('an image on a Diffuse BSDF\'s Color',
+             _tree(_link(_diffuse('pb'), Color=['tex', 0]), _IMAGE), None),
+            ('an image on a Specular BSDF\'s Base Color',
+             _tree(_link(_specular('pb'), Base_Color=['tex', 0]), _IMAGE),
+             None),
+            ('an image on a Glossy BSDF\'s Color (the routed chain)',
+             _tree(_link(_glossy('pb'), Color=['tex', 0]), _IMAGE),
+             'specular'),
+            ('an Emission whose Color and Strength are both linked',
+             _tree(_plain('ShaderNodeEmission', links={
+                 'Color': ['tex', 0], 'Strength': m}), _IMAGE, *_mask()),
+             'emission'),
+            ('an image on the Diffuse Color of a Halcyon Shader in a Mix',
+             mixed(_link(_master('pb', blue), Diffuse_Color=['tex', 0]),
+                   _IMAGE), None),
+            # one value by the node's type
+            ('a Specular BSDF, Roughness from a Value node',
+             _tree(_link(_specular('pb'), Roughness=['val', 0]), _VALUE),
+             None),
+            ('... Specular from an RGB node',
+             _tree(_link(_specular('pb'), Specular=['rgb', 0]), _RGB), None),
+            ('a Halcyon Shader in a Mix, Specular Level from a Value node',
+             mixed(_link(_master('pb', blue), Specular_Level=['val', 0]),
+                   _VALUE), None),
+            ('... from arithmetic over the Value node',
+             mixed(_link(_master('pb', blue), Specular_Level=['half', 0]),
+                   _VALUE, _math('half', 'MULTIPLY', ['val', 0])), None),
+            ('... from a clock',
+             mixed(_link(_master('pb', blue), Specular_Level=['osc', 0]),
+                   _CLOCK), None),
+            # a master alone: what per_pixel_fields grants is a chain
+            ('one Halcyon Shader, the mask on its Specular Level',
+             _tree(_link(_master('pb'), Specular_Level=m), *_mask()), None),
+            ('... on its Glossiness, Roughness and Opacity',
+             _tree(_link(_master('pb'), Glossiness=m, Roughness=m,
+                         Opacity=m), *_mask()), None),
+            ('... an image on its Specular Color and Self-Illumination',
+             _tree(_link(_master('pb'), {'Self-Illumination': ['tex', 0]},
+                         Specular_Color=['tex', 0]), _IMAGE), None),
+            # a socket its node does not read
+            ('a Glossy BSDF whose Tangent is linked',
+             _tree(_plain('ShaderNodeBsdfGlossy',
+                          links={'Tangent': ['geo', 1]}), _GEO), 'specular'),
+            ('a Specular BSDF whose Clear Coat is the mask',
+             _tree(_plain('ShaderNodeEeveeSpecular',
+                          links={'Clear Coat': m}), *_mask()), None),
+            ('a Metallic BSDF whose Edge Tint is an image',
+             _tree(_plain('ShaderNodeBsdfMetallic',
+                          links={'Edge Tint': ['tex', 0]}), _IMAGE),
+             'specular'),
+            # the side a held Fac drops carries no weight
+            ('Mix at Fac 0 (Diffuse, Diffuse whose Roughness is the mask)',
+             _tree(_mix(_diffuse('pa'), _link(_diffuse('pb'), Roughness=m),
+                        0.0), _diffuse('pa'),
+                   _link(_diffuse('pb'), Roughness=m), *_mask()), None)):
+        got = _reads(graph, slot)
+        check(f'{label}: the pass carries it', got is None, str(got)[:200])
+
+
+def _ball_job(**kw):
+    """(scene, job, G-buffer, the Ball's pixels): what GS._probe_material
+    is handed, on the demo scene -- to call the probe on EVERY pixel of
+    a material instead of sixteen."""
+    st = RenderSettings()
+    st.resolution_x, st.resolution_y = W, H
+    st.threads = 1
+    for k, v in kw.items():
+        if not hasattr(st, k):
+            raise AttributeError(f'no setting called {k}')
+        setattr(st, k, v)
+    sc = demo_scene(st, with_texture=True)
+    R.clear_caches()
+    view, _p, vp, eye = R.camera_matrices(sc.camera, W, H)
+    g = raster.GBuffer(W, H)
+    raster.rasterize(sc.mesh.verts, sc.mesh.tris, vp, W, H, gbuf=g,
+                     depth_bits=st.depth_precision)
+    R._build_shadows(sc, st, sc.mesh)
+    job = R.ShadeJob(sc, st, R.prepare_textures(sc, st), None, view, eye,
+                     W, H)
+    py, px = np.nonzero(g.tri >= 0)
+    mine = sc.mesh.mat_index[g.tri[py, px]] == 1
+    return sc, job, g, py[mine], px[mine]
+
+
+def _probed(rig, graph, rule=True):
+    """(bake, why) of the frame probe for `graph` on the Ball, shown ALL
+    of its pixels. `rule=False` leaves the socket rule out: the answer
+    of the sample alone."""
+    sc, job, g, py, px = rig
+    sc.materials[1] = Material(name='P1', index=sc.materials[1].index,
+                               graph=graph)
+    job.__dict__.pop('_lobe_rank', None)
+    real = GS._socket_block
+    if not rule:
+        GS._socket_block = lambda *a, **k: (None, True)
+        GS._SOCKET_VERDICTS.clear()       # (not what was answered before)
+    try:
+        bake, _idx, why = GS._probe_material(job, g, 1, py, px)
+    finally:
+        GS._socket_block = real
+        if not rule:
+            GS._SOCKET_VERDICTS.clear()
+    return bake, why
+
+
+def _only_reads_its_sockets_and_the_clock(fn):
+    """What is wrong with an evaluator that claims to read nothing of the
+    surface, from its source: every use of the evaluator it is handed
+    must be a read of one of the node's own sockets (ev.input,
+    ev.has_link, _opt(ev, ...)) or of the batch size, and every use of
+    the shading context one of the clock (.time, .frame) or the batch
+    size. [] when nothing is."""
+    import ast
+    import inspect
+    import textwrap
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    parent = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+    fdef = tree.body[0]
+    ev = fdef.args.args[0].arg
+    clock = ('time', 'frame', 'n')
+    wrong = []
+    alias = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Name) and node.id == ev):
+            continue
+        up = parent.get(node)
+        if isinstance(up, ast.Attribute) and up.attr in ('input', 'has_link',
+                                                         'n'):
+            continue
+        if isinstance(up, ast.Call) and isinstance(up.func, ast.Name) \
+                and up.func.id == '_opt' and up.args and up.args[0] is node:
+            continue
+        if isinstance(up, ast.Attribute) and up.attr == 'ctx':
+            upup = parent.get(up)
+            if isinstance(upup, ast.Attribute) and upup.attr in clock:
+                continue
+            if isinstance(upup, ast.Assign) and len(upup.targets) == 1 \
+                    and isinstance(upup.targets[0], ast.Name):
+                alias.add(upup.targets[0].id)
+                continue
+            wrong.append(f'line {node.lineno}: the context is handed on')
+            continue
+        wrong.append(f'line {node.lineno}: `{ev}` used for something else')
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in alias \
+                and isinstance(node.ctx, ast.Load):
+            up = parent.get(node)
+            if not (isinstance(up, ast.Attribute) and up.attr in clock):
+                wrong.append(f'line {node.lineno}: reads the context for '
+                             f'{getattr(up, "attr", "itself")}')
+    return wrong
+
+
+def test_q14_the_socket_rule_is_the_probes_own_answer_shown_everything():
+    """The socket rule holds no table of which socket lands in which
+    field: it asks each node's own evaluator and closure_to_surface, on
+    a surface where nothing is hidden (GS._unhidden_surface). So it must
+    answer as the frame probe answers when the probe is shown EVERY
+    pixel of the material and every linked socket varies in plain sight
+    -- for every socket of every shader node, as its class declares
+    them, alone and inside a blend, under each property that changes
+    what a node reads. 1,300 sockets are asked. The two roads may differ
+    in one thing, and do: a cel key's Light Azimuth and Elevation, which
+    the node takes from the first fragment of each BATCH -- one value at
+    every point the sample holds, and another in the next batch."""
+    rig = _ball_job(transparency='NONE')
+    # a mask no clamp flattens: 0.25 on one part of the Ball, 3.25 on
+    # the rest (an IOR is floored at 1, a level capped there)
+    wide = _math('wide', 'MULTIPLY_ADD', ['gt', 0], 3.0, 0.25)
+    feed = {'VALUE': ['wide', 0], 'RGBA': ['tex', 0], 'VECTOR': ['geo', 1]}
+    extra = _mask(-0.9) + (wide, _IMAGE)
+    asked = 0
+    wrong = []
+    batch_reads = []
+
+    def ask(label, graph):
+        nonlocal asked
+        asked += 1
+        _bake, sample = _probed(rig, graph, rule=False)
+        if sample is not None and 'varies' not in sample:
+            return                # refused before the fields are read
+        if sample is None:
+            _bake, tree = _probed(rig, graph)
+        else:
+            tree = _reads(graph)
+        if (sample is None) == (tree is None):
+            return
+        if sample is None and 'bakes cel_dir' in str(tree):
+            batch_reads.append(label)
+            return
+        wrong.append(f'{label}: the sample {str(sample)[:60]!r}, the tree '
+                     f'{str(tree)[:60]!r}')
+
+    other = _real('HALCYON_ShaderNode', 'pa')
+    for idname, prop_sets in (
+            ('HALCYON_ShaderNode', ({},)),
+            ('HALCYON_ConsoleShaderNode', ({},)),
+            ('HALCYON_AnimeShaderNode', (
+                {}, {'light_source': 'CAMERA'}, {'compat': 'ARCSYS'},
+                {'compat': 'GENSHIN'}, {'compat': 'ZZZ'},
+                {'compat': 'SPARKING'})),
+            ('HALCYON_CartoonNode', ({}, {'light_source': 'WORLD'})),
+            ('HALCYON_BIMaterialNode', (
+                {}, {'use_transparency': True, 'use_mirror': True,
+                     'diff_shader': 'MINNAERT'},
+                {'diff_shader': 'FRESNEL', 'spec_shader': 'WARDISO'})),
+            ('HALCYON_MaxStandardNode', (
+                {}, {'ad_lock': False, 'self_illum_color': True},
+                {'shader_type': 'MULTI_LAYER'})),
+            ('HALCYON_MaxRaytraceNode', ({},))):
+        for props in prop_sets:
+            for kind, name, _ident, _d in _declared(idname):
+                node = _real(idname, 'pb', props, {name: feed[kind]})
+                tag = f'{idname} {props or ""} {name}'
+                ask(f'{tag}, alone', _tree(node, *extra))
+                ask(f'{tag}, in a Mix',
+                    _tree(_mix(other, node), other, node, *extra))
+    partner = {'ShaderNodeBsdfDiffuse': 'ShaderNodeBsdfDiffuse',
+               'ShaderNodeBsdfGlossy': 'ShaderNodeBsdfMetallic',
+               'ShaderNodeBsdfMetallic': 'ShaderNodeBsdfGlossy',
+               'ShaderNodeEeveeSpecular': 'ShaderNodeEeveeSpecular',
+               'ShaderNodeEmission': 'ShaderNodeEmission'}
+    for idname, rows in _BLENDER_SOCKETS.items():
+        for name, kind, _d in rows:
+            node = _plain(idname, 'pb', {name: feed[kind]})
+            ask(f'{idname} {name}, alone', _tree(node, *extra))
+            if idname in partner:
+                mate = _plain(partner[idname], 'pa')
+                ask(f'{idname} {name}, in a Mix',
+                    _tree(_mix(mate, node), mate, node, *extra))
+    check('every socket of every shader node: the tree answers as the '
+          'probe does when it is shown every pixel',
+          not wrong and asked >= 1300, f'{asked} asked; ' + '; '.join(
+              wrong[:6]) + (f' ... {len(wrong)} in all' if wrong else ''))
+    check('... but for what a node takes from the first fragment of a '
+          'batch, which no sample shows: a cel key\'s Light Azimuth and '
+          'Elevation, on the Anime and the Cartoon Shader, alone and in '
+          'a Mix',
+          len(batch_reads) == 8 and all(
+              ('Light Azimuth' in b or 'Light Elevation' in b)
+              and ('CAMERA' in b or 'WORLD' in b) for b in batch_reads),
+          f'{len(batch_reads)}: ' + '; '.join(batch_reads[:8]))
+    # ---- the nodes the rule takes for ONE value read nothing of the
+    # surface: held to their evaluators' own source
+    listed = sorted(GM.SURFACE_BLIND_NODES)
+    missing = [n for n in listed if n not in NE.DISPATCH]
+    check('every node named as reading nothing of the surface has an '
+          'evaluator', not missing, str(missing))
+    for idname in listed:
+        fn = NE.DISPATCH.get(idname)
+        if fn is None:
+            continue
+        bad = _only_reads_its_sockets_and_the_clock(fn)
+        check(f'{idname}: its evaluator reads its own sockets and the '
+              'clock, and nothing of the shading point', not bad,
+              '; '.join(bad))
+    for idname in ('ShaderNodeTexImage', 'ShaderNodeNewGeometry',
+                   'ShaderNodeTexCoord', 'ShaderNodeVertexColor',
+                   'ShaderNodeObjectInfo', 'ShaderNodeLayerWeight',
+                   'HALCYON_MeasureNode', 'HALCYON_RandomPerObjectNode',
+                   'HALCYON_DitherNode', 'HALCYON_MarbleNode'):
+        check(f'{idname} reads the surface: not on the list, and the '
+              'guard says why',
+              idname not in GM.SURFACE_BLIND_NODES
+              and bool(_only_reads_its_sockets_and_the_clock(
+                  NE.DISPATCH[idname])))
+
+
+def test_q15_the_socket_rules_edges_are_held_one_by_one():
+    """What the socket rule reads besides a socket, and where it stops:
+    one row each, so that the part of it a row stands on cannot be taken
+    out unseen."""
+    m = ['gt', 0]
+    red, blue = (0.8, 0.3, 0.2, 1.0), (0.2, 0.4, 0.9, 1.0)
+    ma = _master('pa', red)
+
+    def mixed(node, *extra):
+        return _tree(_mix(ma, node), ma, node, *extra)
+
+    # ---- what can vary is listed by its SOURCE: two sockets fed by one
+    # output hold one value, and a blend is counted for what it weighs by
+    both = _link(_master('pb', blue), Specular_Level=['tex', 1],
+                 Glossiness=['tex', 1], Diffuse_Color=['tex', 0])
+    feeds, blends = GM.varying_feeds(
+        mixed(both, _IMAGE), _cache(mixed(both, _IMAGE)))
+    check('varying_feeds: three sockets, two sources, one blend',
+          blends == 1 and [(key, sk['name']) for key, _n, sk in feeds] == [
+              (('tex', 0), 'Diffuse Color'), (('tex', 1), 'Specular Level'),
+              (('tex', 1), 'Glossiness')],
+          f'{blends}: {[(k, sk["name"]) for k, _n, sk in feeds]}')
+    lone = _tree(_link(_master('pb'), Specular_Level=['val', 0],
+                       Ambient=['rr', 0]), _VALUE,
+                 {'id': 'rr', 'bl_idname': 'NodeReroute', 'props': {},
+                  'inputs': [_sk('Input', 'VALUE', 0.0, ['tex', 1])],
+                  'outputs': [{'name': 'Output', 'type': 'VALUE'}]}, _IMAGE)
+    feeds, blends = GM.varying_feeds(lone, _cache(lone))
+    check('... a Value node is no feed, a Reroute is seen through to what '
+          'feeds it, and one node is no blend',
+          blends == 0 and [(key, sk['name']) for key, _n, sk in feeds] == [
+              (('tex', 1), 'Ambient')],
+          f'{blends}: {[(k, sk["name"]) for k, _n, sk in feeds]}')
+    wired = _out({'tex': _IMAGE}, ['tex', 0])
+    feeds, _b = GM.varying_feeds(wired, {})
+    check('... a colour wired straight into the Surface is a feed of the '
+          'Material Output (the implicit Emission: the chain)',
+          [(key, node['bl_idname']) for key, node, _sk_ in feeds] == [
+              (('tex', 0), 'ShaderNodeOutputMaterial')]
+          and _reads(wired, 'emission') is None, str(feeds)[:120])
+    # ---- the surface that hides nothing is the same one every time,
+    # and a second reading shares no value with the first
+    a, b = GS._stand_in('x', 'VALUE'), GS._stand_in('x', 'VALUE')
+    c4 = GS._stand_in('x', 'RGBA')
+    check('a stand-in is the same values in every call, and another '
+          'thing\'s are in another order',
+          np.array_equal(a, b) and a.shape == (GS.UNHIDDEN_POINTS,)
+          and c4.shape == (GS.UNHIDDEN_POINTS, 4)
+          and GS._stand_in('x', 'VECTOR').shape == (GS.UNHIDDEN_POINTS, 3)
+          and not np.array_equal(a, GS._stand_in('y', 'VALUE'))
+          and not np.array_equal(c4[:, 0], c4[:, 1])
+          and set(np.unique(a)) == set(np.float32(GS.UNHIDDEN_VALUES)))
+    again = np.float32(GS.UNHIDDEN_VALUES) * np.float32(0.5) \
+        + np.float32(0.015625)
+    check('the second reading\'s values are none of the first\'s',
+          not set(again.tolist()) & set(
+              np.float32(GS.UNHIDDEN_VALUES).tolist()))
+    check('ONE value is taken against the size of the number (245 to '
+          'float32\'s last bits is 245; 0.5 and 0.5001 are two values)',
+          GS._one_value(np.float32([245.0, 245.0001, 245.0]))
+          and not GS._one_value(np.float32([0.5, 0.5001]))
+          and not GS._one_value(np.float32([0.5, np.nan]))
+          and GS._one_value(np.zeros((0, 3), np.float32)))
+    names = GS._baked_names({'specular_level', 'emission'}, 'specular')
+    check('what the pass bakes: its lists, less the granted fields and '
+          'the routed chain, and the colour under a routed chain',
+          'specular_level' not in names and 'emission' not in names
+          and 'specular' not in names and 'diffuse' in names
+          and {'glossiness', 'rim', 'ambient', 'cel_dir'} <= set(names)
+          and 'diffuse' not in GS._baked_names(set(), None)
+          and 'specular' in GS._baked_names(set(), None))
+    # ---- the LAST lobe of its kind names what closure_to_surface never
+    # blends, whatever it weighs: at Fac 0 the Glossy the Mix keeps is
+    # shaded with the dropped one's anisotropy (material.UNBLENDED_PLAIN)
+    g1 = _with(_glossy('pa'), Roughness=0.6)
+    g2 = _link(_with(_glossy('pb', (0.2, 0.9, 0.3, 1.0)), Roughness=0.6),
+               Anisotropy=m)
+    got = _reads(_tree(_mix(g1, g2, 0.0), g1, g2, *_mask()), 'specular')
+    check('Mix at Fac 0 (Glossy, Glossy whose Anisotropy is the mask): '
+          'the dropped side still names the anisotropy, refused',
+          _named(got) == ('a Glossy BSDF', 'Anisotropy', 'anisotropy'),
+          str(got)[:160])
+    got = _reads(_tree(_mix(g2, g1, 1.0), g1, g2, *_mask()), 'specular')
+    check('Mix at Fac 1 (Glossy whose Anisotropy is the mask, Glossy): '
+          'the kept side is the last, carried', got is None, str(got)[:160])
+    _refuses('Mix at Fac 0 (Glossy, Glossy whose Anisotropy is a mask on '
+             '11 pixels)', _tree(_mix(g1, g2, 0.0), g1, g2, *_mask()),
+             "a Glossy BSDF's Anisotropy is linked to")
+    # ---- both sides of a blend that weighs by the surface itself are
+    # read: the Back of a Max Double Sided and the Bottom of a Max
+    # Top/Bottom carry no weight wherever a sample faces the other way.
+    # (Here the second side's Specular Level is 0.5 by arithmetic over
+    # the mask: equal to the first side's wherever it is sampled, so the
+    # weight rule has nothing to say)
+    same = _math('same', 'MULTIPLY_ADD', m, 0.0, 0.5)
+    mb = _link(_master('pb', blue), Specular_Level=['same', 0])
+    for label, graph in (
+            ('Max Double Sided (Halcyon, Halcyon whose Specular Level is '
+             'arithmetic over the mask)',
+             _tree(_doublesided(ma, mb), ma, mb, same, *_mask())),
+            ('Max Top/Bottom of the same two',
+             _tree(_topbottom(ma, mb), ma, mb, same, *_mask())),
+            ('... the other way up',
+             _tree(_topbottom(mb, ma), ma, mb, same, *_mask()))):
+        got = _reads(graph)
+        check(f'{label}: the weight rule passes it, the socket rule names '
+              'the socket',
+              _weighs(graph) is None and _named(got) == (
+                  'a Halcyon Shader', 'Specular Level', 'specular_level'),
+              f'{_weighs(graph)} / {str(got)[:120]}')
+    # ---- the mesh's colour layer is something that can vary too: a BI
+    # Material's Vertex Color Light is granted per pixel to the node
+    # alone, and baked inside a blend
+    bi = _real('HALCYON_BIMaterialNode', 'pb', {'vcol_light': True})
+    vao = _real('HALCYON_AnimeShaderNode', 'pb', {'use_vertex_ao': True})
+    layer = 'the mesh\'s colour layer, which a shader node of this ' \
+            'material reads, can vary across the surface'
+    for label, graph, paint, want in (
+            ('a BI Material with Vertex Color Light in a Mix, on a mesh '
+             'with a colour layer', mixed(bi), True, 'emission'),
+            ('... on a mesh without one', mixed(bi), False, None),
+            ('... alone (the node\'s own per-pixel emission)',
+             _tree(bi), True, None),
+            ('an Anime Shader with Vertex Occlusion in a Mix, on a mesh '
+             'with a colour layer', mixed(vao), True, 'anime_bias'),
+            ('... alone', _tree(vao), True, None)):
+        got = _reads(graph, paint=paint)
+        check(f'{label}: {"refused, for the layer" if want else "carried"}',
+              (got is None) if want is None else (
+                  got is not None and got.startswith(layer)
+                  and f'bakes {want} as one value' in got), str(got)[:160])
+    # ---- one number for the whole BATCH: a cel key under Shading Light
+    # Camera or World takes its Light Azimuth from the first fragment of
+    # each batch. One value at every point of any sample, and another in
+    # the next batch: the second reading is what sees it
+    for label, props, link, want in (
+            ('an Anime Shader, Shading Light Camera, the mask on its Light '
+             'Azimuth', {'light_source': 'CAMERA'}, m, True),
+            ('... under Shading Light Scene, which reads no azimuth', {}, m,
+             False),
+            ('... the azimuth from a Value node',
+             {'light_source': 'CAMERA'}, ['val', 0], False)):
+        node = _real('HALCYON_AnimeShaderNode', 'pb', props,
+                     {'Light Azimuth': link})
+        got = _reads(_tree(node, _VALUE, *_mask()))
+        check(f'{label}: {"refused, for the key" if want else "carried"}',
+              (_named(got) == ('an Anime Shader', 'Light Azimuth',
+                               'cel_dir')) if want else got is None,
+              str(got)[:160])
+    # ---- a clock is read at the frame's own time: an Anime Shader in a
+    # Mix with an image on its Self-Illumination glows by Emission
+    # Strength, here a saw from 0 -- nothing at the frame it starts on,
+    # the image's own glow a second later
+    glow = _real('HALCYON_AnimeShaderNode', 'pb', links={
+        'Self-Illumination': ['tex', 0], 'Emission Strength': ['osc', 0]})
+    graph = mixed(glow, _IMAGE, _CLOCK)
+    check('a glow whose strength is a clock at 0: nothing to bake wrong, '
+          'carried', _reads(graph, clock=(0.0, 1)) is None,
+          str(_reads(graph, clock=(0.0, 1)))[:160])
+    got = _reads(graph, clock=(2.0, 49))
+    check('... two seconds on: refused, for the image',
+          _named(got) == ('an Anime Shader', 'Self-Illumination',
+                          'emission'), str(got)[:160])
+    rig = _ball_job(transparency='NONE')
+    flat = dict(_IMAGE, id='tex', props=dict(_IMAGE['props'], image='flat'))
+    rig[1].textures['flat'] = rig[1].textures['checker'].__class__(
+        np.full((4, 4, 4), 0.5, np.float32)) \
+        if not isinstance(rig[1].textures.get('checker'), np.ndarray) \
+        else np.full((4, 4, 4), 0.5, np.float32)
+    graph = mixed(_real('HALCYON_AnimeShaderNode', 'pb', links={
+        'Self-Illumination': ['tex', 0], 'Emission Strength': ['osc', 0]}),
+        flat, _CLOCK)
+    rig[0].time, rig[0].frame = 0.0, 1
+    _bake, at_start = _probed(rig, graph)
+    rig[0].time, rig[0].frame = 2.0, 49
+    _bake, later = _probed(rig, graph)
+    rig[0].time, rig[0].frame = 0.0, 1
+    check('the probe hands the rule the scene\'s own clock (an image of '
+          'one colour, so the sample has nothing to say)',
+          at_start is None and 'Self-Illumination is linked to' in str(later),
+          f'{at_start} / {str(later)[:120]}')
+    # ... and the mesh's own colour layer (painted ONE colour here, so
+    # the sample has nothing to say; without a layer BI strips the mode)
+    mesh = rig[0].mesh
+    keep = mesh.colors
+    try:
+        mesh.colors = np.ones_like(keep)
+        _bake, painted = _probed(rig, mixed(bi))
+        mesh.colors = None
+        _bake, bare = _probed(rig, mixed(bi))
+    finally:
+        mesh.colors = keep
+    check('the probe hands the rule the mesh\'s own colour layer',
+          'the mesh\'s colour layer' in str(painted) and bare is None,
+          f'{str(painted)[:100]} / {bare}')
+    # ---- the rule is asked ONCE per material for as long as nothing it
+    # reads has changed (shade._socket_verdict): a scene with one
+    # animated material plans again at every frame, and the materials
+    # that read no clock are the same answer in each
+    asked = []
+    real_block = GS._socket_block
+
+    def counted(*a, **k):
+        asked.append(k.get('clock'))
+        return real_block(*a, **k)
+
+    still = mixed(_link(_master('pb', blue), Specular_Level=['val', 0],
+                        Diffuse_Color=['tex', 0]), _VALUE, _IMAGE)
+    timed = mixed(_link(_master('pb', blue), Specular_Level=['osc', 0],
+                        Diffuse_Color=['tex', 0]), _CLOCK, _IMAGE)
+    GS._SOCKET_VERDICTS.clear()
+    GS._socket_block = counted
+    try:
+        for graph in (still, timed):
+            for clock in ((0.0, 1), (0.0, 1), (2.0, 49)):
+                rig[0].time, rig[0].frame = clock
+                _probed(rig, graph)
+        n_before = len(asked)
+        # (the same tree with another number in its Value node)
+        edited = mixed(_link(_master('pb', blue), Specular_Level=['val', 0],
+                             Diffuse_Color=['tex', 0]),
+                       dict(_VALUE, props={'value': 0.9}), _IMAGE)
+        _probed(rig, edited)
+        _probed(rig, edited)
+    finally:
+        GS._socket_block = real_block
+        rig[0].time, rig[0].frame = 0.0, 1
+        GS._SOCKET_VERDICTS.clear()
+    check('a material is asked once while nothing the rule reads changes; '
+          'one that holds a clock, once per frame; an edited one, once '
+          'more',
+          asked[:n_before] == [(0.0, 1), (0.0, 1), (2.0, 49)]
+          and len(asked) == n_before + 1, str(asked))
+    # ---- the flat base colour the refraction blend is handed is the
+    # sample's word too: sixteen fragments that agree on a colour do not
+    # make a linked colour flat
+    never = _tree(_link(_master('pb'), Diffuse_Color=m), *_mask(50.0))
+    bake, why = _probed(rig, never)
+    was, _w = _probed(rig, never, rule=False)
+    check('a colour the tree says can vary is not flat because the sample '
+          'agreed on it (a mask no pixel of the Ball is in)',
+          why is None and 'diffuse_flat' not in bake
+          and 'diffuse_flat' in was, f'{why}: {sorted(k for k in bake if "diffuse" in k)}')
+    for label, graph in (
+            ('a colour nothing is linked to', _lone(_master('pb'))),
+            ('a colour from an RGB node',
+             _tree(_link(_master('pb'), Diffuse_Color=['rgb', 0]), _RGB))):
+        bake, why = _probed(rig, graph)
+        check(f'{label} is flat by the tree, and remembered',
+              why is None and 'diffuse_flat' in bake, str(why))
+    # ---- an evaluator that cannot take the stand-ins is no answer, and
+    # no answer is not a yes
+    graph = mixed(_link(_master('pb', blue), Specular_Level=['val', 0]),
+                  _VALUE, _IMAGE)
+    graph['nodes']['pb'] = _link(graph['nodes']['pb'], Glossiness=['tex', 1])
+    real = GS._unhidden_surface
+    try:
+        GS._unhidden_surface = lambda *a, **k: (None, 'SomeNode: it said no')
+        said_no = _reads(graph)
+
+        def boom(*a, **k):
+            raise RuntimeError('boom')
+        GS._unhidden_surface = boom
+        raised = _reads(graph)
+    finally:
+        GS._unhidden_surface = real
+    check('a tree that cannot be read is refused by name, with what the '
+          'evaluator said',
+          'could not be read from the node tree (SomeNode: it said no)'
+          in str(said_no) and 'could not be read from the node tree '
+          '(RuntimeError: boom)' in str(raised)
+          and str(raised).endswith('this material shades on the CPU exactly'),
+          f'{str(said_no)[:90]} / {str(raised)[:90]}')
+    # ---- the Principled BSDF is read like any other node; its emitter's
+    # own fences (test_p2, test_p3) still speak for a link that is one
+    # value -- a Value node on Roughness is no feed
+    got = _reads(_lone(_principled(Roughness=['tex', 1]), _IMAGE))
+    check('a Principled BSDF whose Roughness is an image\'s alpha: refused '
+          'for the socket',
+          _named(got) == ('a Principled BSDF', 'Roughness', 'glossiness'),
+          str(got)[:160])
+    check('... fed by a Value node the rule has nothing to say (the '
+          'emitter refuses the link from the socket)',
+          _reads(_lone(_principled(Roughness=['val', 0]), _VALUE)) is None)
 
 
 def test_r1_a_principled_scene_navigates_in_real_time():

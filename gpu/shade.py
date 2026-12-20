@@ -219,6 +219,9 @@ UNHIDDEN_VALUES = (0.0, 1.0, 0.5, 0.25, 0.75, 0.125, 0.875, 0.0625,
                    0.375, 0.625, 0.9375, 1.5, 2.0, 3.0, -0.5, 8.0)
 
 
+_STAND_INS = {}
+
+
 def _stand_in(tag, kind, n=UNHIDDEN_POINTS):
     """`n` values for ONE thing that can vary across the surface, named
     by `tag`: UNHIDDEN_VALUES in an order of its own (seeded by the name,
@@ -226,53 +229,71 @@ def _stand_in(tag, kind, n=UNHIDDEN_POINTS):
     channel -- one for a VALUE, three for a VECTOR, four for anything
     else, each in its own order. Two things that vary are never the same
     values at the same points, and one thing is one array for every
-    socket it feeds."""
-    import zlib
-    rng = np.random.default_rng(zlib.crc32(str(tag).encode('utf-8')))
-    base = np.resize(np.asarray(UNHIDDEN_VALUES, np.float32), n)
+    socket it feeds. (Made once per name and handed out as a copy: an
+    evaluator may write into what it is given.)"""
     cols = {'VALUE': 1, 'INT': 1, 'BOOLEAN': 1, 'VECTOR': 3}.get(kind, 4)
-    out = np.stack([rng.permutation(base) for _ in range(cols)], axis=1)
-    return out[:, 0].copy() if cols == 1 else out
+    key = (str(tag), cols, int(n))
+    out = _STAND_INS.get(key)
+    if out is None:
+        import zlib
+        rng = np.random.default_rng(zlib.crc32(key[0].encode('utf-8')))
+        base = np.resize(np.asarray(UNHIDDEN_VALUES, np.float32), n)
+        out = np.stack([rng.permutation(base) for _ in range(cols)], axis=1)
+        out = out[:, 0].copy() if cols == 1 else out
+        if len(_STAND_INS) >= 4096:
+            _STAND_INS.clear()
+        _STAND_INS[key] = out
+    return out.copy()
 
 
-def _unhidden_context(st, paint, frame=True):
+_UNHIDDEN_FRAME = {}
+
+
+def _unhidden_context(st, paint, clock=(0.0, 1), other=()):
     """The shading points _unhidden_surface reads at: no surface at all,
     only what a shader node itself may read of one. The mesh's colour
-    layer in values that hide nothing where the mesh has one (`paint`:
-    False leaves the white a mesh without a layer reads, None holds a
-    layer at one colour); and the normal and the facing a Max Top/Bottom
-    and a Max Double Sided weigh their sides by, at both ends and
-    between, in every combination (`frame`: False holds them at one)."""
+    layer in values that hide nothing where the mesh has one (`paint`),
+    the white a mesh without a layer reads where it has none; and the
+    normal and the facing a Max Top/Bottom and a Max Double Sided weigh
+    their sides by, at both ends and between, in every combination.
+    `clock` is the frame's own (time, frame): what a clock node hands on
+    is one value for the surface, and the one this frame shades with.
+    `other` names what is read at OTHER values than usual: '__paint'
+    (another colour at every point), '__frame' (every normal and every
+    facing turned round)."""
     from ..core.nodeeval import ShadeContext
     n = UNHIDDEN_POINTS
     ctx = ShadeContext(n)
     ctx.settings = st
-    rng = np.random.default_rng(1993)
-    nrm = rng.standard_normal((n, 3))
-    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
-    # straight up and straight down on half of them: a Top/Bottom's
-    # Position is held against 0.5 + 0.5 z, and both sides must show
-    # wherever it stands between 0 and 1
-    nrm[0::4] = (0.0, 0.0, 1.0)
-    nrm[1::4] = (0.0, 0.0, -1.0)
-    side = np.where(rng.permutation(n) % 2 == 0, 1.0, -1.0)
-    if not frame:
-        nrm[:] = (0.0, 0.0, 1.0)
-        side[:] = 1.0
+    ctx.time, ctx.frame = clock
+    frame = _UNHIDDEN_FRAME.get(n)
+    if frame is None:
+        rng = np.random.default_rng(1993)
+        nrm = rng.standard_normal((n, 3))
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+        # straight up and straight down on half of them: a Top/Bottom's
+        # Position is held against 0.5 + 0.5 z, and both sides must show
+        # wherever it stands between 0 and 1
+        nrm[0::4] = (0.0, 0.0, 1.0)
+        nrm[1::4] = (0.0, 0.0, -1.0)
+        side = np.where(rng.permutation(n) % 2 == 0, 1.0, -1.0)
+        frame = _UNHIDDEN_FRAME[n] = (nrm, side)
+    nrm, side = frame
+    if '__frame' in other:
+        nrm, side = -nrm, -side
     ctx.N = nrm.astype(np.float32)
     ctx.Ng = ctx.N.copy()
     # (a face is toward the eye when its normal points against I)
     ctx.I = (-nrm * side[:, None]).astype(np.float32)
-    ctx.has_vcol = paint is not False
+    ctx.has_vcol = bool(paint)
     if paint:
-        ctx.vcol = _stand_in('the colour layer', 'RGBA')
-    elif paint is None:
-        ctx.vcol = np.repeat(_stand_in('the colour layer', 'RGBA')[:1], n,
-                             axis=0)
+        ctx.vcol = _stand_in('the colour layer' + (
+            '\x00again' if '__paint' in other else ''), 'RGBA')
     return ctx
 
 
-def _unhidden_surface(graph, mat, st, textures, feeds, has_vcol, only=None):
+def _unhidden_surface(graph, mat, st, textures, feeds, has_vcol, other=(),
+                      clock=(0.0, 1)):
     """The surface the CPU would shade for `graph` where NOTHING is
     hidden: closure_to_surface of the graph's own closure, read at
     UNHIDDEN_POINTS points at which every feed of its shader nodes
@@ -289,25 +310,33 @@ def _unhidden_surface(graph, mat, st, textures, feeds, has_vcol, only=None):
     lands in, under the node's own properties, for every node type at
     once. No table restates them.
 
-    `only` reads the surface with ONE thing varying and every other at
-    one value: a feed's source, '__paint' (the colour layer) or
-    '__frame' (the normal and the facing). That is how a refusal finds
-    the socket to name."""
+    `other` names the things read at OTHER values than in the plain
+    reading, in another order: feeds by their source, '__paint' (the
+    colour layer), '__frame' (the normal and the facing); None is all
+    of the feeds. Two readings that differ in one thing say whether
+    that thing moves a field, whatever else does; two that differ in
+    every feed catch the node that takes ONE number from a socket for
+    the whole batch (a cel key's Light Azimuth is its first fragment's,
+    a Max control its mean): one value at every point of either
+    reading, and another in each."""
     from ..core.nodeeval import GraphEvaluator, SHADER
     from ..core.render import closure_to_surface
-    ctx = _unhidden_context(
-        st, False if not has_vcol else
-        (True if only in (None, '__paint') else None),
-        frame=only in (None, '__frame'))
+    every = other is None
+    other = () if every else other
+    ctx = _unhidden_context(st, has_vcol, clock, other)
     ev = GraphEvaluator(graph, ctx, textures,
                         getattr(mat, 'programs', None))
     for key in dict.fromkeys(f[0] for f in feeds):
         outs = (ev.nodes.get(key[0]) or {}).get('outputs') or ()
         kind = str(outs[key[1]].get('type', 'RGBA')) \
             if 0 <= key[1] < len(outs) else 'RGBA'
-        v = _stand_in(f'{key[0]}\x00{key[1]}', kind)
-        if only is not None and key != only:
-            v = np.repeat(v[:1], v.shape[0], axis=0)
+        tag = f'{key[0]}\x00{key[1]}'
+        if every or key in other:
+            # (halved and moved by a 64th: no value of the plain reading)
+            v = _stand_in(tag + '\x00again', kind) * np.float32(0.5) \
+                + np.float32(0.015625)
+        else:
+            v = _stand_in(tag, kind)
         ev.cache[key] = v
     cl = ev.input(ev.nodes.get((graph or {}).get('output')) or {},
                   'Surface', SHADER)
@@ -331,6 +360,76 @@ def _one_value(field):
     return spread <= 1e-5 * max(1.0, float(np.abs(a).max()))
 
 
+def _same_field(a, b):
+    """Whether two readings of one surface field are the same at every
+    point, to _one_value's bar."""
+    a, b = np.asarray(a, np.float32), np.asarray(b, np.float32)
+    if a.shape != b.shape:
+        return False
+    if a.size == 0:
+        return True
+    bar = 1e-5 * max(1.0, float(np.abs(a).max()), float(np.abs(b).max()))
+    return bool(np.all(np.abs(a - b) <= bar))
+
+
+def _moves(readings, name):
+    """Whether field `name` is NOT one value over two readings of the
+    surface that hides nothing: it differs between two points of one, or
+    between the two."""
+    a, b = (getattr(surf, name, None) for surf in readings)
+    if a is None or b is None:
+        return False
+    a, b = np.asarray(a, np.float32), np.asarray(b, np.float32)
+    if not (_one_value(a) and _one_value(b)):
+        return True
+    return a.size > 0 and b.size > 0 and a.shape[1:] == b.shape[1:] and \
+        not _one_value(np.concatenate([a[:1], b[:1]]))
+
+
+def _first_moved(readings, names):
+    """The first of `names` that _moves over two readings, or None: every
+    field of both laid side by side and compared once (a material has
+    over a hundred baked fields, and a frame may probe forty materials).
+    Column by column, so a colour moves when one of its channels does."""
+    blocks = []
+    spans = []
+    for surf in readings:
+        cols = []
+        at = 0
+        spans = []
+        for name in names:
+            a = getattr(surf, name, None)
+            if a is None:
+                spans.append(None)
+                continue
+            a = np.asarray(a, np.float32)
+            if a.ndim == 0 or a.shape[0] != surf.n:
+                return next((nm for nm in names if _moves(readings, nm)),
+                            None)      # (no field is, today: the long way)
+            a = a.reshape(a.shape[0], -1)
+            cols.append(a)
+            spans.append((at, at + a.shape[1]))
+            at += a.shape[1]
+        if not cols:
+            return None
+        blocks.append(np.concatenate(cols, axis=1))
+    a, b = blocks
+    if a.shape != b.shape or not a.size:
+        return next((nm for nm in names if _moves(readings, nm)), None)
+    bar = np.float32(1e-5) * np.maximum(
+        np.float32(1.0), np.maximum(np.abs(a).max(axis=0),
+                                    np.abs(b).max(axis=0)))
+    # (written so that a NaN moves)
+    still = (np.ptp(a, axis=0) <= bar) & (np.ptp(b, axis=0) <= bar) \
+        & (np.abs(a[0] - b[0]) <= bar)
+    if bool(still.all()):
+        return None
+    for name, span in zip(names, spans):
+        if span is not None and not bool(still[span[0]:span[1]].all()):
+            return name
+    return None
+
+
 def _baked_names(perpix, route_slot):
     """The surface fields the frame pass holds as ONE value for a
     material, in the order _probe_material checks them: its three lists
@@ -348,10 +447,10 @@ def _baked_names(perpix, route_slot):
 
 
 def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
-                  route_slot):
+                  route_slot, clock=(0.0, 1)):
     """(why, plain): `why` is None when no field the frame pass bakes is
     fed, through a shader node of `graph`, by something that can vary
-    across the surface -- else the field, the node and the socket.
+    across the surface -- else the node, the socket and the field.
     `plain` is whether the tree says the base colour is ONE colour.
     R255 (third reading).
 
@@ -367,19 +466,20 @@ def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
     which holds no camera -- served every later view:
 
     * a Specular BSDF whose Specular colour is a mask, planned from the
-      side the mask does not show: 1.7 from the CPU's frame on the
-      Ball's highlight from the other side;
+      side the mask does not show: 1.705 from the CPU's frame on 56
+      pixels of the Ball's highlight from the other side;
     * Mix Shader at 0.5 of two Halcyon Shaders, one with a mask on its
       Specular Level: 0.82 on 46 pixels from the second view, and right
       alone only where the sample met the mask.
 
     Read from the tree: a socket can vary when it is linked to anything
-    but a Value or an RGB node (material._can_vary, the idiom of
-    _held_constant). Which FIELD it lands in is not restated here -- it
+    but a chain that reads nothing of the surface -- a Value or an RGB
+    node, a clock, arithmetic over them (material._can_vary, the idiom
+    of _held_constant). Which FIELD it lands in is not restated here -- it
     is asked of the two functions that decide it, each node's own
     evaluator and closure_to_surface, on a surface where nothing is
     hidden (_unhidden_surface). So a socket its node does not read
-    under its properties (a BI Material's Opacity with the transparency
+    under its properties (a BI Material's Alpha with the transparency
     panel off, an Anime Shader's Game Texture in Generic mode) refuses
     nothing; a field the pass computes per pixel (`perpix`, the routed
     chain, the colour) refuses nothing; and what the pass bakes and a
@@ -391,57 +491,120 @@ def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
 
     Runs last in _probe_material: what the sample does show keeps the
     words it had."""
-    from .material import varying_feeds
+    from .material import (SHADER_COMPOSITORS, SHADER_NODE_LABELS,
+                           varying_feeds)
     feeds, blends = varying_feeds(graph, values)
     if not (feeds or blends or has_vcol):
         return None, True             # one shader node, nothing linked
     tail = ' -- this material shades on the CPU exactly'
-    surf, bad = _unhidden_surface(graph, mat, st, textures, feeds, has_vcol)
-    if surf is None:
+
+    def called(node):
+        idname = str(node.get('bl_idname', '?'))
+        return SHADER_NODE_LABELS.get(idname) or \
+            SHADER_COMPOSITORS.get(idname, (idname,))[0]
+
+    def read(other=()):
+        surf, bad = _unhidden_surface(graph, mat, st, textures, feeds,
+                                      has_vcol, other=other, clock=clock)
+        if surf is None:
+            raise ValueError(bad)
+        return surf
+
+    try:
+        # everything at its own values, then every feed at others (with
+        # no feed there is no other reading to take)
+        plain_reading = read()
+        pair = (plain_reading, read(None) if feeds else plain_reading)
+    except Exception as exc:                                    # noqa: BLE001
+        bad = str(exc) if isinstance(exc, ValueError) \
+            else f'{type(exc).__name__}: {exc}'
         return (f'what its shader nodes are linked to could not be read '
-                f'from the node tree ({bad}): the frame pass bakes one '
-                f'value per field from sixteen probed fragments, which '
-                f'cannot answer for the rest of the surface' + tail), False
-    plain = _one_value(surf.diffuse)
-    names = _baked_names(perpix, route_slot)
-    field = next((name for name in names
-                  if getattr(surf, name, None) is not None
-                  and not _one_value(getattr(surf, name))), None)
+                f'from the node tree ({bad[:160]}): the frame pass bakes '
+                f'one value per field from sixteen probed fragments, '
+                f'which cannot answer for the rest of the surface'
+                + tail), False
+    plain = not _moves(pair, 'diffuse')
+    field = _first_moved(pair, _baked_names(perpix, route_slot))
     if field is None:
         return None, plain
     bakes = (f'the frame pass bakes {field} as one value for the '
              f'material')
-    # which one: each thing that can vary, alone
+
+    def moved_by(what):
+        """Whether `field` is another value anywhere once `what` alone
+        is read at other values."""
+        try:
+            return not _same_field(getattr(plain_reading, field),
+                                   getattr(read((what,)), field))
+        except Exception:                                       # noqa: BLE001
+            return False
+
+    # which one: each thing that can vary, changed alone
     for key in dict.fromkeys(f[0] for f in feeds):
-        alone, _bad = _unhidden_surface(graph, mat, st, textures, feeds,
-                                        has_vcol, only=key)
-        if alone is None or _one_value(getattr(alone, field)):
+        if not moved_by(key):
             continue
         _k, node, sock = next(f for f in feeds if f[0] == key)
         src = str((graph.get('nodes', {}).get(key[0]) or {})
                   .get('bl_idname', '?'))
-        return (f"{node.get('bl_idname', '?')}'s "
-                f"{sock.get('name') or sock.get('identifier')} is linked "
-                f'to {src}, which can vary across the surface, and '
+        name = sock.get('name') or sock.get('identifier')
+        hint = ''
+        if not blends:
+            # one of Blender's own nodes alone: the converter moves this
+            # socket's link to a Halcyon Shader socket (its own table),
+            # and that node alone carries it per pixel
+            from ..core.convert import SOURCES as _moved
+            if any(name in aliases for _to, aliases in
+                   _moved.get(str(node.get('bl_idname', '')), ())):
+                hint = (' (Convert to Halcyon Shader carries the socket '
+                        'per pixel)')
+        return (f"{called(node)}'s {name} is linked to {src}, which can "
+                f'vary across the surface, and ' + bakes + tail + hint), \
+            plain
+    if has_vcol and moved_by('__paint'):
+        return ("the mesh's colour layer, which a shader node of this "
+                'material reads, can vary across the surface, and '
                 + bakes + tail), plain
-    for only, what in (('__paint', "the mesh's colour layer, which a "
-                                   'shader node of this material reads, '
-                                   'can vary across the surface, and '),
-                       ('__frame', 'the weights of its blend move '
-                                   f'{field} across the surface, and ')):
-        if only == '__paint' and not has_vcol:
-            continue
-        alone, _bad = _unhidden_surface(graph, mat, st, textures, feeds,
-                                        has_vcol, only=only)
-        if alone is not None and not _one_value(getattr(alone, field)):
-            return what + bakes + tail, plain
-    # (no one of them alone: two that only move it together)
-    return ('what its shader nodes are linked to ('
-            + ', '.join(dict.fromkeys(
-                f"{n_.get('bl_idname', '?')}'s "
-                f"{s_.get('name') or s_.get('identifier')}"
-                for _key, n_, s_ in feeds[:4]))
-            + ') can vary across the surface, and ' + bakes + tail), plain
+    # (what is left is the weights of a blend over sides that differ:
+    # lobe_route_block names that first wherever it is asked first)
+    return (f'the weights of its blend move {field} across the surface, '
+            f'and ' + bakes + tail), plain
+
+
+#: R255 (third reading): what _socket_block answered, by all it reads
+_SOCKET_VERDICTS = {}
+SOCKET_VERDICTS_MAX = 512
+
+
+def _socket_verdict(graph, values, mat, st, textures, has_vcol, perpix,
+                    route_slot, clock):
+    """_socket_block, asked once per material for as long as nothing it
+    reads has changed: the material (its tree by content, its own
+    constants -- _mat_sig), whether the mesh has a colour layer, what
+    the pass carries per pixel, the routed chain; and the clock, for a
+    tree that holds a node which reads it. A scene with ONE animated
+    material plans again at every frame (_scene_time_dependent), and
+    the forty materials that read no clock are the same answer in each.
+    A tree that could not be read is asked again every time."""
+    clocked = False
+    for nd in ((graph or {}).get('nodes') or {}).values():
+        bid = str((nd or {}).get('bl_idname', ''))
+        if bid in _TIME_NODES or (bid in _TIME_NODES_ANIMATE and (
+                (nd.get('props') or {}).get('animate', True))):
+            clocked = True
+            break
+    key = (_mat_sig(mat), bool(has_vcol), tuple(sorted(perpix)), route_slot,
+           (float(clock[0]), float(clock[1])) if clocked else None)
+    hit = _SOCKET_VERDICTS.get(key)
+    if hit is None:
+        hit = _socket_block(graph, values, mat, st, textures, has_vcol,
+                            perpix, route_slot, clock=clock)
+        if hit[0] is not None and 'could not be read from the node ' \
+                'tree' in hit[0]:
+            return hit
+        if len(_SOCKET_VERDICTS) >= SOCKET_VERDICTS_MAX:
+            _SOCKET_VERDICTS.clear()
+        _SOCKET_VERDICTS[key] = hit
+    return hit
 
 
 def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
@@ -940,12 +1103,15 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
         # say. Every check above read the fields off the probed sample;
         # a field a shader node's own socket can move is one value THERE
         # and another where the sample did not look, or where the next
-        # view of this plan does. Read from the tree (_socket_block),
-        # last, so what the sample does show keeps the words it had
+        # view of this plan does. Read from the tree (_socket_block,
+        # through _socket_verdict), last, so what the sample does show
+        # keeps the words it had
         _mesh = getattr(job.scene, 'mesh', None)
-        _blk, _plain = _socket_block(
+        _blk, _plain = _socket_verdict(
             mat.graph, values, mat, st, job.textures,
-            getattr(_mesh, 'colors', None) is not None, perpix, route_slot)
+            getattr(_mesh, 'colors', None) is not None, perpix, route_slot,
+            (getattr(job.scene, 'time', 0.0),
+             getattr(job.scene, 'frame', 1)))
         if _blk is not None:
             return None, None, _blk
         if not _plain:
