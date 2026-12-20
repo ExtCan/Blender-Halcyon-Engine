@@ -995,6 +995,14 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
                                getattr(vp, '_visible_sig', None))
             if kind != 'full' and vis != getattr(vp, '_visible_sig', vis):
                 kind = 'full'
+            # R255 (review): hair is exported as ribbons turned to the
+            # scene camera. A camera that MOVED is in the update list;
+            # the active camera SWITCHED is a bare Scene update, which
+            # reads 'none' above -- the parked ribbons would keep facing
+            # the camera that was
+            if kind != 'full' and export.hair_eye_moved(vp.scene,
+                                                        depsgraph.scene):
+                kind = 'full'
             if kind == 'none':
                 # nothing renderable changed: keep the parked export.
                 # Blender fires view_update for EVERY depsgraph poke --
@@ -1004,7 +1012,22 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
                 # file) followed by a draft+refine cascade; the session
                 # read as 'incredibly laggy' while standing still.
                 # Settings edits still land (the cheap half), and a
-                # same-settings poke costs nothing at all
+                # same-settings poke costs nothing at all.
+                # R255 (review): the CLOCK lands too. A frame step that
+                # carries nothing the classifier counts -- a keyframed
+                # camera (no export since 1.93.0), or no keyframe at
+                # all -- left the parked export on the frame and the
+                # time of its last export, so everything timed froze in
+                # the viewport and rested at the wrong time
+                # (export.export_clock_into: a shallow copy, no mesh)
+                try:
+                    stepped = export.export_clock_into(vp.scene, depsgraph)
+                except Exception:                               # noqa: BLE001
+                    stepped = None
+                if stepped is not None:
+                    vp.set_scene(stepped, settings)
+                    self.tag_redraw()
+                    return
                 vp.set_settings(settings)
                 self.tag_redraw()
                 return

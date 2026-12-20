@@ -2645,14 +2645,14 @@ DESCRIPTIONS = {
                          "(Preview Scale) instead of as coarse drafts: the "
                          "last finished frame's own "
                          "passes are run again under the moving camera. "
-                         "The frame at rest is rendered exactly as before, "
-                         "and replaces the moving picture when the view "
-                         "stops. Frames the hardware cannot redraw (see-"
-                         "through surfaces, ray-traced reflections, a few "
-                         "CPU-only stages) keep the draft road, and the "
-                         "line under this switch names the reason. Glow, "
-                         "lens flares, light shafts, the star filter and "
-                         "depth of field are left out of moving frames. "
+                         "The picture at rest is the engine's own, as "
+                         "before, and replaces the moving picture when the "
+                         "view stops. Frames the hardware cannot redraw "
+                         "(see-through surfaces, ray-traced reflections, a "
+                         "few CPU-only stages) keep the draft road, and "
+                         "the line under this switch names the reason. "
+                         "Glow, the star filter, lens flare, lamp flares "
+                         "and light shafts are left out of moving frames. "
                          "Turn OFF to navigate on drafts as before",
     # R253: the viewport's camera-frame option (the F12 border is
     # Blender's own Render Region, Ctrl+B, in Output > Format)

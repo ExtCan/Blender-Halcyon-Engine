@@ -102,6 +102,13 @@ class MarshalTimeout(RuntimeError):
     """The main thread did not pick the burst up in time."""
 
 
+#: the words every such timeout carries. A stage that turns the exception
+#: into a reason string (gpu/shade: "uploading the G-buffer failed: ...")
+#: keeps them, and whoever reads that reason can still tell a busy main
+#: thread from a verdict on the frame (R255, the second review)
+TIMEOUT_WORDS = 'the main thread did not pick the GPU burst up'
+
+
 class Cancelled(BaseException):
     """The waiting thread's cancel hook went up during a pickup wait.
 
@@ -321,7 +328,7 @@ def run_on_main(fn, timeout=None, what='GPU work'):
         job.abandoned = True
         if not job.started.is_set():
             raise MarshalTimeout(
-                f'{what}: the main thread did not pick the GPU burst up '
+                f'{what}: {TIMEOUT_WORDS} '
                 'in time (is it blocked?); this frame shades on the CPU '
                 'instead')
         # the pickup raced the deadline: the burst is running -- take it

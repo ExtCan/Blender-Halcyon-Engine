@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 14,886-check test suite.
+without Blender for its 16,210-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-14,886-check suite that runs without Blender · about 159,000 lines
-of Python and NumPy (286,000 with the tests), no compiled dependencies.
+16,210-check suite that runs without Blender · about 161,000 lines
+of Python and NumPy (294,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -1694,9 +1694,9 @@ Headless, a moving frame costs the CPU 1.4 to 12 ms from 782 to 246,000
 triangles, the same at 640×360 and at 1920×1080, because nothing in it is per
 pixel; the rest is the card's time. The frame at rest is the engine's picture,
 as it always was: the refine runs the moment the view stops and replaces the
-moving one, which is a preview -- a silhouette pixel may differ, and depth of
-field, light shafts, glow, the star filter, lens flare and lamp flares are
-left out while the view moves. The switch is Render ▸ Performance ▸
+moving one, which is a preview -- a silhouette pixel may differ, and light
+shafts, glow, the star filter, lens flare and lamp flares are left out while
+the view moves. The switch is Render ▸ Performance ▸
 **Real-Time Navigation**, on by default, and the line under it says what the
 road is doing in this session: on and at how many milliseconds a frame, which
 feature keeps this frame on drafts (see *GPU support* for the list), or why it
@@ -1940,8 +1940,9 @@ roads, and its unedited frames against the tree before it. Two modules hold
 1.93. `tests/test_r255_realtime.py` drives the real-time road on the fake
 device -- a recorded refine against the unrecorded one bit for bit, the
 hardware G-buffer against the CPU's, the replay against the standard road at
-another camera, every refusal by name, the first-use trial, the audits and
-the valves -- holds the three device bodies only a real Blender runs to the
+another camera, the twenty-eight refusals a headless frame can produce, each by
+the words the panel shows, the first-use trial, the audits and the valves --
+holds the three device bodies only a real Blender runs to the
 calls Blender's own `gpu` source takes (a strict stand-in: a name, an argument
 order or an enum word outside it raises), and holds each CPU-road economy to
 the statement it replaces.
@@ -2238,12 +2239,34 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   holds a Principled BSDF above Metallic 0. Built from the older nodes, those
   blends engaged before 1.93 and drew another picture than the CPU device,
   0.23 to 2.2 apart on the demo scene's Ball (the table is in
-  `docs-dev/r255/realtime.md`). **Still on the device:** any blend of master
-  shaders alone; a Mix Shader, a Max Blend, Double Sided, Top/Bottom or a
+  `docs-dev/r255/realtime.md`). **Still on the device:** a blend of master
+  shaders alone with every socket linked; a Mix Shader, a Max Blend, Double
+  Sided, Top/Bottom or a
   Composite Mix layer whose Blender BSDF leaves are one kind of lobe at full
   weight (Diffuse, Specular and Principled at Metallic 0 with one another and
-  with master shaders, or Glossy with Metallic); a Mix Shader whose Fac is
-  pinned at 0 or 1; one node alone under a Max compound.
+  with master shaders, or Glossy with Metallic); an amount held at an end,
+  which is no blend but the side it keeps (a Fac or Mix Amount at 0 or 1, a
+  Color Blend at 0, a Composite layer at Amount 0 or a Mix layer at Amount 1,
+  unlinked or fed by a Value node); one node alone under a Max Blend, Shellac
+  or Composite layer whose amount is not linked. **An empty socket** beside
+  other shader nodes shades on the CPU, by name, and so does one that scales
+  the node it is alone with (a Max Shellac's empty Base above Color Blend 1,
+  a Max Composite's lone Add layer off Amount 1, a Mix or Add Shader): the
+  CPU weighs an empty side's share, and the frame pass would blend as if it
+  took none. **A blend weighed per
+  pixel** -- a linked Fac or amount, a Max Top/Bottom (the normal), a Max
+  Double Sided (the facing) -- stays there only where the shader nodes under
+  it are the same lobes but for their colour (two Principled BSDFs in
+  different Base Colors by a mask; two master shaders that differ in colour,
+  and in shading model too where the models are of one shading rate and one
+  combine): the pass bakes every other field as one number per material, so
+  nodes that differ in Roughness or Specular under a mask, an empty side
+  under a per-pixel weight, and a compound with nothing wired into it shade
+  on the CPU, by name. One Halcyon Shader with the mask on its own sockets
+  shades on the device. Under a weight by the view -- a Max Double Sided, a
+  Layer Weight or Fresnel factor -- two sides of different shading models
+  are planned once for each side of the flip: both shade on the device, and
+  a real-time move across the flip takes the draft road for that motion.
 - **Real-Time Navigation** (1.93). While the view of the rendered viewport
   moves, the device replays the last finished frame under the new camera
   (`gpu/realtime.py`). The refine at rest is recorded at the device boundary
@@ -2256,16 +2279,21 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   frame has executed. **Frames the hardware does not redraw keep the draft
   road, by name:** see-through surfaces, Screen Door transparency and a
   transparent film; ray-traced reflections and the CPU's environment and fog
-  composites; a render region, Camera Frame Only, supersampling; Near Clip:
-  Reject, the ordering table's size limit, jittered samples, N64 coverage,
-  the backdrop depth clear and the non-linear depth encodings; a cel field,
-  an ink outline, a wireframe; CPU-side texture filtering, LOD, REYES and
-  bump heights; any CPU post stage that shapes the look (the error-diffusion
-  dithers, NTSC, interlace, JPEG); and a frame one of whose materials shaded
-  on the CPU, with that material and the planner's reason in the line. Six
+  composites; a render region and Camera Frame Only; Near Clip: Reject, the
+  ordering table's size limit, jittered samples, N64 coverage, the backdrop
+  depth clear, the non-linear depth encodings and a raised near-clip margin;
+  a cel field, an ink outline, a wireframe; BI subsurface scattering;
+  CPU-side texture filtering, LOD, REYES and bump heights; any CPU post
+  stage that shapes the look, wherever it stands in the chain (the
+  error-diffusion dithers, interlace, JPEG, a signal stage the chain itself
+  sends to the CPU); a frame one of whose materials shaded on the CPU, with
+  that material and the planner's reason in the line; and a view that could
+  show a material the plan gave no pass, or that shows nothing at all. Five
   additive glare stages are left out of moving frames instead, and said once:
-  depth of field, light shafts, glow, the star filter, lens flare, lamp
-  flares. On the demo scene 57 of the 121 presets arm (DEFAULT, DREAMCAST,
+  light shafts, glow, the star filter, lens flare, lamp flares (the rendered
+  viewport draws no depth of field, moving or at rest, on either device). A
+  scene state refused for its settings or materials is recorded once, not at
+  every rest. On the demo scene 57 of the 121 presets arm (DEFAULT, DREAMCAST,
   SATURN, PSP, SNES, DOOM, QUAKE_SW, NAOMI, WIN95 among them); the
   PlayStation family, the depth-encoding consoles, the painted-line cel
   presets and RENDERMAN refuse by name. **This road has never drawn on a
@@ -2275,11 +2303,14 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   picture (2 % of pixels may name another triangle or differ by more than
   0.03); the winding and the Y direction are found by trying the four
   combinations; the two rests after a kit's first motion audit it against the
-  refines that follow. A failure is a verdict on what it is about -- the
-  session only when the geometry pass itself fails on the driver, otherwise
-  the frame structure, the triangle count (more than 25 ms of CPU work per
-  frame) or the pixel count (three frames in a row over 200 ms) -- and the
-  fallback is the draft road 1.92 had.
+  refines that follow. A failure is a verdict on what it is about: the
+  session's when the driver refuses to compile the geometry pass or the
+  present pass, when the geometry pass fails as it draws, or when three frame
+  structures drew differently and none ever agreed; otherwise the frame
+  structure's, the triangle count's (more than 25 ms of CPU work a frame, or
+  a triangle batch that cannot be built) or the pixel count's (three frames
+  in a row over 200 ms). A main thread that was busy is nobody's verdict and
+  is asked again. The fallback is the draft road 1.92 had.
 
 **What a driver has run, and what it has not.** Both waves of 1.90's
 features ran on the release hardware (RTX 5060 Ti, Vulkan, Blender 5.2.0)
@@ -2389,9 +2420,14 @@ lines over arithmetic the Specular BSDF already runs on drivers. The
 real-time road is new ground: a vertex stage, a written depth and
 `no_perspective` interpolants, which no Halcyon pass used before. Every call
 it makes into Blender's `gpu` module was read against Blender's own source,
-and the suite holds its three device bodies to that reading; that rules out a
-call Blender would refuse, not a driver that draws differently. What a card
-can still say there is under *Known limitations*.
+and the suite holds its three device bodies to that reading. Its shader texts
+were compiled by the Khronos reference compiler (glslangValidator, a
+front-end, no driver): the four geometry programs compile and link under
+OpenGL 4.30 and Vulkan 4.50 rules, and all 185 pass texts the 121 presets
+generate on the demo scene compile; the suite repeats that wherever the
+compiler is installed. That rules out a call Blender would refuse and a text
+a compiler would refuse, not a driver that draws differently. What a card can
+still say there is under *Known limitations*.
 
 The whole matrix — 313 feature rows — is compared against the CPU picture by
 **Run Self Test** on your own driver. A row that cannot yet run on the GPU is
@@ -2651,8 +2687,10 @@ is the fastest way to tell me what happened.
 (1.93).**
 
 - **No driver has drawn the real-time road.** What a card can still say: its
-  fill rule against the CPU's on shared edges, the depth precision left after
-  the far-plane halving, whether every backend honours a written depth and
+  fill rule against the CPU's on shared edges, the depth it writes (scaled by
+  a power of two so that the far side beats the clear: exact in the float
+  depth buffer a Blender offscreen has), whether every backend honours a
+  written depth and
   `no_perspective`, what forty full-screen passes cost at 1920×1080, and
   whether the zero-delay timer runs before the redraw it feeds (if not, the
   moving picture is one redraw late). The trial, the audits and the 200 ms
@@ -2669,18 +2707,27 @@ is the fastest way to tell me what happened.
   for that scene until the material is converted (Convert to Halcyon Shader,
   Convert to Anime / Cartoon / Game). The Principled emitter itself has run
   on the simulator only.
-- **A Max Composite with an empty Base draws another picture on Device: GPU,
-  master shaders included.** Found in 1.93's testing and not changed: two Mix
-  layers of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from
-  the CPU's frame, and one Add layer at Amount 0.5 is 1.2 from it (the CPU
-  normalises what the chain scales). With a Blender BSDF node under it the
-  blend is refused by name; with master shaders alone it still engages. Link
-  the Base, or render that material on Device: CPU.
-- **Vertex-rate, face-rate and Painter's looks arm on light scenes only**
-  (their per-frame CPU part passes 25 ms at 15,600 triangles), and the
-  PlayStation presets need the hardware to reject whole triangles at the near
-  plane, then their framebuffer format and ordering-table limit, before they
-  arm.
+- **A shader node's own linked socket is judged on sixteen fragments.**
+  Blends are read from the node tree, but a single Diffuse or Specular BSDF
+  whose Roughness or Specular colour is linked, and a master shader's linked
+  socket inside a blend, are held to the frame probe's sample: where the
+  sixteen fragments see one value the frame shades on the device with it,
+  and keeps that plan when the view moves. If a material's highlight looks
+  uniform on Device: GPU and patterned on Device: CPU, that is this; Convert
+  to Halcyon Shader carries such a socket per pixel.
+- **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
+  at any rate under a console shading model** (their combine runs on the
+  same corner road), on either device: that road takes its alpha from the
+  albedo pass, which has no hard cutoff. Older than 1.93; no preset sets a
+  threshold.
+- **Vertex-rate, face-rate and Painter's looks arm on light scenes only.**
+  The corner light of a vertex- or face-rate material is the CPU's own
+  lighting and is relit for every moving frame: about 2 ms a material plus
+  1.4 microseconds a triangle (2.3 at face rate), so those looks navigate in
+  real time up to about ten materials or 15,000 triangles and take drafts,
+  by name, above that. The PlayStation presets need the hardware to reject
+  whole triangles at the near plane, then their framebuffer format and
+  ordering-table limit, before they arm.
 - **The CPU device does not reach real time at full size.** A 1920×1080
   refine takes 2.6 to 4.4 s and what remains is per pixel in NumPy; the busy
   test scene's drafts run at about 5 a second where they ran at 1.4. The
@@ -3177,12 +3224,14 @@ a frame on the CPU road, 1.92 against 1.93, alternating runs on a four-core
 machine shared with other jobs: a 1280×720 region's draft at Preview Scale 8
 669 / 707 and 181 / 216; its full-size refine 3183 / 3565 and 1944 / 2069; a
 1920×1080 refine 6639 / 6931 and 4210 / 4362. Every frame is the same bits as
-before (34 of 34 parked viewport frames, drafts and refines, on both scenes),
-and each economy sits behind a module switch a test turns off and on. Around
-the frame: with Lock Camera to View an orbit no longer re-exports the scene at
-every step, a finished frame reaches the screen within 2 ms instead of up to
-30, and the black-frame guard's look at a 1920×1080 frame fell from 99 ms to
-2.2. What remains on the CPU device is per pixel in NumPy and is **not** real
+before (34 of 34 parked viewport frames, drafts and refines, on both scenes);
+six of the economies sit behind a module switch a test turns off and on, and
+the caches are held by tests of their own. Around the frame: with Lock Camera
+to View an orbit no longer re-exports the scene at every step (a scene with
+hair, or a material that projects from a camera, still does), a finished
+frame reaches the screen within 2 ms instead of up to 30, and the black-frame
+guard's look at a 1920×1080 frame fell from 98 ms to 3, every pixel still
+read. What remains on the CPU device is per pixel in NumPy and is **not** real
 time at full size. Real time at full size is the GPU device's:
 **Real-Time Navigation** redraws a moving view on the card at the resting
 frame's own resolution, for 1.4 to 12 ms of CPU time a frame at any size (see

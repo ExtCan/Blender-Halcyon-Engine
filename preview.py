@@ -40,6 +40,7 @@ Rules the class keeps:
 import math
 import threading
 import time
+import weakref
 
 import numpy as np
 
@@ -68,11 +69,6 @@ SHAFT_PROXY_PX = 48_000
 #: how far past the window's lapse the armed recheck fires -- enough that
 #: the clock has definitely crossed it, small enough to feel instant
 RECHECK_SLACK = 0.05
-
-#: R255: the black guard samples a larger frame down to no fewer than
-#: this many pixels before it measures (see _black_measure); a frame up
-#: to 640x360 is measured whole, exactly as before
-MEASURE_PX = 200_000
 
 #: R255: real-time slices holding the pipeline right now (the main
 #: thread runs one at a time; a list so workers read it without a lock),
@@ -154,7 +150,7 @@ def ensure_redraw_timer():
         _REDRAW['timer'] = False
 
 
-def _black_measure(img, tile=24):
+def _black_measure(img, tile=24, band=48):
     """(black fraction, per-tile black map) of a frame -- the guard's eyes.
 
     The whole-frame fraction catches full blackouts; the TILE map catches
@@ -164,30 +160,41 @@ def _black_measure(img, tile=24):
     a = np.asarray(img, np.float32)
     # R255: the guard looked at every pixel of every parked frame through
     # a reduction over the 3-long channel axis -- 44-59 ms of a 1280x720
-    # frame and 99-129 ms of a 1920x1080 one, more than the whole budget
-    # of a real-time frame, for a number compared against 20% and 50%.
-    # The channel maximum is taken slice against slice (the same bits,
-    # an order of magnitude sooner), and a frame past MEASURE_PX is
-    # sampled on a stride that divides the tile, so the tile map keeps
-    # its meaning: a tile is still `tile` picture pixels on a side
-    step = 1
-    for cand in (2, 3, 4, 6):
-        if tile % cand == 0 and \
-                (a.shape[0] // cand) * (a.shape[1] // cand) >= MEASURE_PX:
-            step = cand
-    if step > 1:
-        a = a[::step, ::step]
-        tile = max(tile // step, 1)
-    bk = np.maximum(np.maximum(a[..., 0], a[..., 1]), a[..., 2]) \
-        <= (1.0 / 255.0)
-    frac = float(bk.mean())
-    h, w = bk.shape
+    # frame and 99-129 ms of a 1920x1080 one, for a number compared
+    # against 20% and 50%. EVERY pixel is still read, sooner: the channel
+    # maximum is taken slice against slice, a band of rows at a time
+    # through one reused buffer, and the flags are counted in integers.
+    # The same bits out (the fraction and every tile): 1.5 ms at
+    # 1280x720, 3 ms at 1920x1080.
+    # (Review: the first form of this round also SAMPLED a large frame on
+    # a stride of 2, 3, 4 or 6 from row and column 0, and an even stride
+    # reads ONE phase of a picture whose black has a period: CRT
+    # scanlines at full strength black every other row, an ordered
+    # dither every other pixel. A 1280x720 refine of the HERCULES preset
+    # measured 98% black where its draft, small enough to be measured
+    # whole, measured 44% -- a "blackout", so every such refine was
+    # shaded again on the CPU and no real-time kit was ever armed at
+    # that size.)
+    h, w = a.shape[:2]
+    bk = np.empty((h, w), np.bool_)
+    buf = np.empty((min(band, h), w), np.float32)
+    for y in range(0, h, band):
+        s = a[y:y + band]
+        b = buf[:s.shape[0]]
+        np.maximum(s[..., 0], s[..., 1], out=b)
+        np.maximum(b, s[..., 2], out=b)
+        np.less_equal(b, 1.0 / 255.0, out=bk[y:y + band])
+    frac = float(np.float64(np.count_nonzero(bk)) / np.float64(h * w)) \
+        if h * w else float('nan')
     th, tw = h // tile, w // tile
     if th < 1 or tw < 1:
         return frac, None
-    tiles = bk[:th * tile, :tw * tile].reshape(
-        th, tile, tw, tile).mean(axis=(1, 3))
-    return frac, tiles.astype(np.float32)
+    rows = np.add.reduce(
+        bk[:th * tile, :tw * tile].reshape(th, tile, tw * tile),
+        axis=1, dtype=np.uint16)
+    cells = np.add.reduce(rows.reshape(th, tw, tile), axis=2,
+                          dtype=np.uint32)
+    return frac, (cells / np.float64(tile * tile)).astype(np.float32)
 
 
 def _scrubbed(img):
@@ -342,6 +349,29 @@ def crop_shaft_sources(shafts, full_size, rect):
     return moved
 
 
+
+def _frame_ref(frame):
+    """What Viewport.texture() remembers of the parked frame its texture
+    was made from: a reference that only THAT array answers.
+
+    R255 (second review). The key was id(frame), sound for as long as
+    every parked frame was uploaded before the next one parked: the
+    frame behind the key was then alive, and nothing else could sit at
+    its address. A hardware frame on the screen ends that -- a frame of
+    another view can park and be replaced without ever being asked for
+    (the view went away and came back inside the motion window) -- and
+    the frame behind the key is then garbage whose address the next
+    refine may be given: the screen kept the texture of a frame that no
+    longer existed, at rest, until another frame parked (3 of 67 such
+    round trips in the review's run; 2,283 of 4,800 pixels). A weak
+    reference dies with its array, so a recycled address answers
+    nothing; and it holds no frame alive (a strong one would keep a
+    whole extra frame for as long as the hardware's is shown)."""
+    try:
+        return weakref.ref(frame)
+    except TypeError:
+        return lambda: frame
+
 class Viewport:
     """Per-engine viewport state: one worker, one newest frame, one texture."""
 
@@ -362,13 +392,15 @@ class Viewport:
         self._inflight_draft = False
         self._last_change = -1e9  # when the wanted view or scene last moved
         self._tex = None
-        self._tex_id = None
+        self._tex_of = None       # the parked frame _tex was made from
         self._said = set()
         self.last_engaged = None  # 'GPU'/'CPU': what the last frame used
         self._recheck_armed = False   # one pending window-lapse redraw, max
         self._black_prev = None   # black fraction of the last parked frame
         self._black_tiles_prev = None  # per-tile black map of the same
         self._black_key = None    # the view key those stats belong to
+        self._black_moved = False  # real-time frames ran since they were taken
+        self._rt_stand = None     # (version, why): refused whatever the view
         self.guard_count = 0      # GPU frames the black guard re-shaded
         self._split_said = False  # first refine prints its split once
         # R255: real-time navigation (gpu/realtime.py). `_rt_kit` is the
@@ -609,7 +641,10 @@ class Viewport:
             done = self.done_key
             if done is not None and done[0] == key and done[1] == self.version:
                 if not done[2]:
-                    return False     # parked full frame of this very view
+                    # parked full frame of this very view (and the draw
+                    # side shows it whatever the hardware drew since:
+                    # texture(), _parked_is_wanted)
+                    return False
                 if moving:
                     # parked draft is enough while moving -- but Blender
                     # only redraws on EVENTS, and a GPU draft finishes in
@@ -638,11 +673,26 @@ class Viewport:
             if kit is not None and not standard and rect is None:
                 if self._rt_key == (key, self.version):
                     if moving:
-                        # this very view is on screen already, drawn by
-                        # the hardware: the refine invites itself at rest
+                        # this very view is in the target, drawn by the
+                        # hardware: it is the picture, and the refine
+                        # invites itself at rest. (Review: said again
+                        # here, because a frame of another view may have
+                        # been parked or shown since -- the view went
+                        # away and came back inside the motion window)
+                        if self._rt_tex is not None:
+                            self._rt_show = True
                         self._arm_recheck(engine)
                         return False
-                    # at rest: the refine below replaces it
+                    # at rest: the refine below replaces it -- and until
+                    # it parks, this hardware frame is the picture.
+                    # (Second review: the first kick after the view
+                    # came back can be this one -- a worker was still
+                    # busy inside the motion window -- and the screen
+                    # kept the OTHER view's parked draft for as long as
+                    # the refine took, with this very view sitting in
+                    # the target)
+                    if self._rt_tex is not None:
+                        self._rt_show = True
                 elif moving:
                     self._rt_pending = True
                     slice_due = True
@@ -798,11 +848,23 @@ class Viewport:
                 # along the orbit. These frames are never read back, so
                 # the refine this motion ends in has no neighbour to be
                 # compared with: a view that turned to face an empty
-                # backdrop is not a blackout
-                self._black_prev = None
+                # backdrop is not a blackout.
+                # (Review: the JUMP and the tile comparison are what is
+                # switched off, for that one refine. Forgetting the
+                # previous measure altogether made every refine after a
+                # move a "very first GPU frame" again, and a view that
+                # is rightly 97% black -- a space scene turned to its
+                # backdrop -- was shaded twice and raised that alarm at
+                # every rest.)
+                self._black_moved = True
                 self._black_tiles_prev = None
                 self._black_key = None
             self.last_engaged = 'GPU (real-time)'
+            if _rt.LAST.get('status') != 'armed':
+                # (review) the kit drew: whatever the last refine said
+                # (a render region that has gone since), the road is on
+                _rt.LAST.update(status='armed', why='',
+                                passes=len(kit.steps), skipped=kit.skipped)
             if kit.slow >= _rt.SLOW_FRAMES:
                 # the hardware is not keeping up at this size, and every
                 # frame holds the interface: this picture stays, drafts
@@ -878,6 +940,14 @@ class Viewport:
                 if kit is not None and version == self.version:
                     self._rt_kit, self._rt_version = kit, version
                     kit = None
+                elif kit is None and _rt.standing(_why):
+                    # R255 (review): refused for what the scene state IS
+                    # (a transparent film, Near Clip: Reject, glass).
+                    # Every refine of this version would be recorded --
+                    # each hidden material's pass drawn -- to hear the
+                    # same answer: not recorded again until the scene or
+                    # a setting changes (_render)
+                    self._rt_stand = (version, str(_why))
             self._rt_drop(kit)        # armed for a scene that moved on
         except Exception:                                       # noqa: BLE001
             import traceback
@@ -1093,11 +1163,27 @@ class Viewport:
                 try:
                     from .gpu import device as _rdev
                     from .gpu import realtime as _rt
-                    if _rt.enabled(settings):
+                    stand = self._rt_stand
+                    if stand is not None and stand[0] != version:
+                        stand = self._rt_stand = None
+                    if stand is not None:
+                        # this scene state is refused whatever the view
+                        # (_rt_arm): the frame is the unrecorded one,
+                        # and the panel keeps the reason
+                        _rt.said_standing(stand[1], settings)
+                    elif _rt.enabled(settings):
                         post.LAST_CHAIN.clear()
                         rec = _rdev.record_begin()
                 except Exception:                               # noqa: BLE001
                     rec = None
+            elif not draft and rect is not None and holding and \
+                    self.last_engaged == 'GPU':
+                try:
+                    # R255 (review): not recorded, and said
+                    from .gpu import realtime as _rt
+                    _rt.said_region(frame_only, settings)
+                except Exception:                               # noqa: BLE001
+                    pass
             try:
                 img = core_render.render(scene, settings, progress=tick)
                 try:
@@ -1168,7 +1254,12 @@ class Viewport:
                     # flip legitimately as content crosses the frame, and
                     # an ungated tile guard would misfire on every orbit
                     flips = int(((ptiles < 0.5) & (tiles > 0.9)).sum())
-                jumped = prev is not None and blk - prev > 0.20
+                # R255 (review): real-time frames ran since `prev` was
+                # measured (see _rt_step) -- it is no neighbour of this one
+                moved = self._black_moved
+                self._black_moved = False
+                jumped = prev is not None and not moved \
+                    and blk - prev > 0.20
                 # THE FIRST-FRAME HOLE, closed: with no previous frame to
                 # compare against, a 100%-black first GPU frame parked
                 # unchallenged -- and a session that crashes or is closed
@@ -1210,6 +1301,7 @@ class Viewport:
                 self._black_prev, self._black_tiles_prev = \
                     _measure(img, settings)
                 self._black_key = key
+                self._black_moved = False
             stats_on = getattr(settings, '_viewport_stats', False)
             if not draft and (stats_on or not self._split_said):
                 # the split prints for the FIRST refine of a session
@@ -1380,16 +1472,17 @@ class Viewport:
         """
         from .gpu import device as _dev
         with self.lock:
-            if self._rt_show and self._rt_tex is not None:
+            if self._rt_show and self._rt_tex is not None \
+                    and not self._parked_is_wanted():
                 # R255: the newest picture is a real-time frame, and it
                 # never left the GPU -- the blit reads the target the
                 # hardware drew it into
                 self._blit = None
                 return self._rt_tex
             frame = self.frame
-            fid = id(frame)
             self._blit = self.frame_rect
-        if self._tex is not None and self._tex_id == fid:
+        of = self._tex_of
+        if self._tex is not None and of is not None and of() is frame:
             return self._tex
         ih, iw = frame.shape[:2]
         flat = np.ascontiguousarray(frame.ravel())
@@ -1399,13 +1492,38 @@ class Viewport:
             buf = gpu.types.Buffer('FLOAT', flat.shape[0], flat.tolist())
         _dev.bury_screen(self._tex)
         self._tex = gpu.types.GPUTexture((iw, ih), format='RGBA32F', data=buf)
-        self._tex_id = fid
+        self._tex_of = _frame_ref(frame)
         # the upload's SOURCE rides the same redraw clock as the texture:
         # Vulkan records, and if the backend consumes staging data at
         # flush, `flat`/`buf` dying at return would hand the deferred
         # upload freed pages
         _dev.bury_screen((flat, buf))
         return self._tex
+
+    def _parked_is_wanted(self):
+        """Called under the lock, with a real-time frame newer than the
+        parked one: True when the PARKED frame is still the picture to
+        show.
+
+        R255 (review). kick() starts nothing on a view whose full frame
+        is parked, and that is every view that comes back to where it
+        rested -- a numpad view toggled away and back, a fly cancelled,
+        Esc after playback. The hardware frame of the view it came back
+        FROM stayed on the screen, at rest, until something else changed
+        (2,113 of 4,800 pixels in the review's run), and it stayed while
+        a worker was busy too, where kick() is not even asked. So the
+        draw side says which picture is this view's: a parked refine of
+        the wanted view at this scene version always; any other parked
+        frame of the wanted view (a draft, a frame from before an edit)
+        unless the hardware frame is of this very view, which is the
+        same view at the full size."""
+        done, wanted = self.done_key, self.wanted
+        if done is None or wanted is None or done[0] != wanted[0]:
+            return False
+        if not done[2] and done[1] == self.version:
+            return True
+        rk = self._rt_key
+        return rk is None or rk[0] != done[0]
 
     def blit_rect(self):
         """Where the picture texture() JUST returned goes on the region:

@@ -1747,6 +1747,19 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     bh_px = bymax - bymin + 1
 
     big = live & ((bw_px * bh_px) > LARGE_TRI_PX)
+    # R255 (review): how many small triangles the batch holds BEFORE the
+    # reject below -- the count that chooses between the loop and the
+    # sweep further down, as it did before the reject existed. The
+    # reject's own claim is about fragments (a dropped triangle owns
+    # none, on either road); it said nothing of the ROAD, and the first
+    # form of this let it choose one: a dense mesh seen small was left
+    # with fewer than BATCH_MIN_TRIS triangles and took the loop where
+    # 1.92.0 ran the sweep. The two are not one statement (the loop is
+    # not handed the Painter's key, and settles a depth tie against the
+    # buffer by another rule), so the frame changed with the switch --
+    # 540 of 4,800 pixels of a Painter's frame, a decal lying on a floor
+    # in 112 of the 121 presets
+    n_small = int(np.count_nonzero(live & ~big))
     if EMPTY_BOX_REJECT and JX is None and n >= EMPTY_BOX_MIN_TRIS:
         # R255: see _covers_no_centre -- the small
         # triangles that cannot own a fragment never reach the sweep
@@ -1765,9 +1778,10 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     idx_all = np.nonzero(live & ~big)[0]
     if idx_all.size == 0:
         return written
-    if idx_all.size < BATCH_MIN_TRIS:
+    if n_small < BATCH_MIN_TRIS:
         # too few small triangles to pay for bucketing -- this is the common
         # case at high supersampling, where everything is large in pixels
+        # (counted before the empty-box reject: see n_small)
         return written + fill(
             gbuf, sx[idx_all], sy[idx_all], iw[idx_all], z[idx_all],
             bw[idx_all], src[idx_all], cull=cull, frags=frags,

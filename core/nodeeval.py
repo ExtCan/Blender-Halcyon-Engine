@@ -4164,8 +4164,15 @@ def _anime_ramp_sig(graph, images, programs=None):
                     px = images[v]
                 try:
                     a = np.asarray(px)
+                    # R255 (second review): beside the sum of every 13th
+                    # row -- rows 0 and 13 of a 16-row ramp image, so a
+                    # ramp repainted in any other row kept the signature
+                    # and both devices kept the old bake (1,024 of 4,096
+                    # LUT texels) -- the exact digest of the image, taken
+                    # once per prepared texture (mathx.held_digest)
                     props.append(('px', a.shape,
-                                  round(float(a[::13].sum()), 3)))
+                                  round(float(a[::13].sum()), 3),
+                                  M.held_digest(images[v], a)))
                 except Exception:                               # noqa: BLE001
                     pass
         ins = tuple((s.get('name'), str(s.get('default')),

@@ -1369,7 +1369,8 @@ def mesh_batch(shader, key, build):
 def draw_mesh(shader, batch, uniforms, samplers, target, state=None):
     """Rasterise a triangle batch into `target` under its own depth
     buffer. No readback: the target's colour texture is what the next
-    pass samples.
+    pass samples. The textures in `samplers` are parked for the next
+    readback (the pass is only queued when this returns).
 
     `state`: 'cull' ('NONE' | 'BACK' | 'FRONT'), 'front_cw' (True when
     clockwise triangles are the front ones), 'clear' (the colour every
@@ -1386,6 +1387,14 @@ def draw_mesh(shader, batch, uniforms, samplers, target, state=None):
 def _draw_mesh_impl(shader, batch, uniforms, samplers, target, state):
     import gpu
 
+    if samplers:
+        # R255 (review): this door reads nothing back, so the pass is
+        # only QUEUED when it returns, and a texture it samples must
+        # outlive the read that proves the pass ran. The caller holds
+        # what it uploaded until its frame's readback (Kit._draw); the
+        # door parks it as well, so that holds on every exit and for
+        # every caller -- the frame's own read is the burial's proof
+        bury(tuple(samplers.values()))
     with target.offscreen.bind():
         try:
             prev_mask = bool(gpu.state.depth_mask_get())
@@ -1494,6 +1503,7 @@ class Recording:
         self.slots = []               # slot -> (width, height)
         self.notes = {}               # id(texture) -> (texture, kind, payload)
         self.meta = {}
+        self.owner = None             # the thread whose frame this records
         self.uploads = 0
         self.names = {}               # id(shader) -> (shader, compile name)
         self._slot = {}               # id(target) -> (target, slot)
@@ -1559,7 +1569,9 @@ def record_begin():
     The caller closes it with record_end() in a `finally`."""
     if _RECORD[0] is not None:
         return None
+    import threading
     rec = Recording()
+    rec.owner = threading.get_ident()
     g = globals()
     saved = {n: g[n] for n in RECORD_NAMES}
     rec._saved = saved
@@ -1648,24 +1660,51 @@ def record_end():
     return rec
 
 
+def _mine():
+    """The open record when the CALLING thread is the one whose frame it
+    records, else None.
+
+    R255 (review). The doors a record wraps are fenced by the pipeline
+    lock: nobody else issues a draw while the recording frame holds it.
+    What a frame SAYS about itself is not -- core/render marks the raster
+    facts from every render on every thread, and renders that hold no
+    lock run exactly while a record is open: a material thumbnail, a
+    second viewport that found the driver busy and shades on the CPU, an
+    F12 on the CPU device. Their marks landed on the recording viewport's
+    record: a frame half the size ("the raster and the shading disagree
+    on the frame size" for a kit that had nothing wrong with it), or the
+    opaque subset of another scene state, from which a kit was built
+    that drew other triangles. Every legitimate word about the recorded
+    frame comes from the thread that renders it (the raster stage,
+    gpu/shade, the post chain), and that is the thread that opened the
+    record."""
+    rec = _RECORD[0]
+    if rec is None:
+        return None
+    import threading
+    return rec if rec.owner == threading.get_ident() else None
+
+
 def recording():
-    """True while a frame record is open (gpu/shade asks: a recorded
-    frame draws every planned pass, on screen or not)."""
-    return _RECORD[0] is not None
+    """True while a frame record is open FOR THE CALLING THREAD'S frame
+    (gpu/shade asks: a recorded frame draws every planned pass, on screen
+    or not)."""
+    return _mine() is not None
 
 
 def note(tex, kind, payload=None):
     """Tell the open record what a texture IS ('ids', 'vlight', ...): the
     caller knows, the device boundary cannot. Nothing when no record is
-    open -- one dictionary read."""
-    rec = _RECORD[0]
+    open, or when it is another thread's -- one dictionary read."""
+    rec = _mine()
     if rec is not None and tex is not None:
         rec.notes[id(tex)] = (tex, str(kind), payload)
 
 
 def mark(key, value):
     """Tell the open record something about the frame (its shading job,
-    its plan). Nothing when no record is open."""
-    rec = _RECORD[0]
+    its plan). Nothing when no record is open, or when it is another
+    thread's."""
+    rec = _mine()
     if rec is not None:
         rec.meta[str(key)] = value

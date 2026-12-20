@@ -35,6 +35,37 @@ def content_digest(a):
     return zlib.crc32(np.ascontiguousarray(a)) & 0xffffffff
 
 
+def held_digest(holder, a):
+    """content_digest(a), taken ONCE for the array and remembered on the
+    object that holds it (`holder._digest`): a prepared Texture and its
+    pixels, an ImageBuffer and its pixels.
+
+    R255 (second review). The driver's texture uploads, the anime ramp
+    bake and the two sky maps were keyed on sums (or adlers) of every
+    7th, 11th or 13th ROW of an image: rows 0 and 13 of a 16-row ramp, 5
+    of a 64-pixel texture's 64. A repaint that lay between the sampled
+    rows kept the key, and the device drew the upload made before the
+    stroke (341 of 4,800 px against the CPU, which showed it). Reading
+    every byte closes that, and a texture is megabytes (about 0.3 ms per
+    megabyte), so it is read once and not on every frame: the memo
+    answers for the very array it digested (held beside the digest and
+    compared with `is`, so an address reused by another array can never
+    answer) and is taken again for any other. An edit made IN PLACE to
+    that array keeps the memo -- the callers keep their old sampled sums
+    in the key beside it, which still catch such an edit exactly as far
+    as they always did, no further. A holder that takes no attribute
+    pays the pass on every call: slower, never stale."""
+    memo = getattr(holder, '_digest', None)
+    if memo is not None and memo[0] is a:
+        return memo[1]
+    d = content_digest(a)
+    try:
+        holder._digest = (a, d)
+    except Exception:                                           # noqa: BLE001
+        pass
+    return d
+
+
 #: R255: the last arrays `extent` measured --
 #: (weak reference to the array, digest, lo, hi), newest last
 _EXTENT_MEMO = []

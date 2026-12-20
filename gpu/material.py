@@ -4547,6 +4547,16 @@ PER_PIXEL_SOCKETS = {
 }
 
 
+#: the nodes that hand on a master lobe
+MASTER_NODES = (
+    'HALCYON_ShaderNode', 'HALCYON_AnimeShaderNode',
+    'HALCYON_CartoonNode', 'HALCYON_BIMaterialNode',
+    # R243: Max's Standard and Raytrace materials, the BI idiom
+    'HALCYON_MaxStandardNode', 'HALCYON_MaxRaytraceNode',
+    # R252: the Console Emulation Shader (the master's vocabulary)
+    'HALCYON_ConsoleShaderNode')
+
+
 def master_node(graph):
     """The master node feeding the output, if that is what feeds it.
 
@@ -4557,13 +4567,7 @@ def master_node(graph):
     if link is None:
         return None
     node = (graph or {}).get('nodes', {}).get(link[0])
-    if node is not None and node.get('bl_idname') in (
-            'HALCYON_ShaderNode', 'HALCYON_AnimeShaderNode',
-            'HALCYON_CartoonNode', 'HALCYON_BIMaterialNode',
-            # R243: Max's Standard and Raytrace materials, the BI idiom
-            'HALCYON_MaxStandardNode', 'HALCYON_MaxRaytraceNode',
-            # R252: the Console Emulation Shader (the master's vocabulary)
-            'HALCYON_ConsoleShaderNode'):
+    if node is not None and node.get('bl_idname') in MASTER_NODES:
         return node
     return None
 
@@ -4648,11 +4652,58 @@ SHADER_COMPOSITORS = {
 ADDING_COMPOSITORS = ('ShaderNodeAddShader', 'HALCYON_MaxShellacNode')
 
 
-def _shader_sides(node, idname, values):
-    """(links, adds, lone_ok) of one compositor node: the link of each of
-    its shader sockets (None where the socket is bare), whether it sums
-    what it is given, and whether a single linked side passes through its
-    emitter unchanged."""
+def _held_constant(nodes, sock):
+    """(constant, number) of an amount socket: whether what it holds is
+    ONE number for the whole surface, and that number when it can be
+    read. Decided from the tree, never from the probed fragments.
+
+    Unlinked, it is the socket's own default. Fed by a Value node
+    (through Reroutes), it is that node's number: a constant by the
+    node's type, on both roads (nodeeval.n_value, emit.e_value).
+    Anything else linked is taken to vary per pixel -- an image, a mask,
+    arithmetic over them, and equally a chain that happens to compute a
+    constant, which only sampling could tell (R255 review)."""
+    link = (sock or {}).get('link')
+    hops = 0
+    while link:
+        src = (nodes or {}).get(link[0]) or {}
+        kind = str(src.get('bl_idname', ''))
+        if kind == 'NodeReroute' and hops < 64:
+            hops += 1
+            link = ((src.get('inputs') or [{}])[0] or {}).get('link')
+            if not link:
+                return False, None        # a Reroute fed by nothing
+            continue
+        if kind == 'ShaderNodeValue':
+            try:
+                return True, float((src.get('props') or {}).get('value',
+                                                                0.5))
+            except (TypeError, ValueError):
+                return True, None
+        return False, None
+    try:
+        return True, float((sock or {}).get('default'))
+    except (TypeError, ValueError):
+        return True, None
+
+
+def _shader_sides(node, idname, values, nodes=None):
+    """(links, adds, lone_ok, varies) of one compositor node: the link of
+    each of its shader sockets that carries weight (None where the socket
+    is bare), whether it sums what it is given, whether a single linked
+    side passes through its emitter unchanged, and whether it weighs its
+    sides PER PIXEL.
+
+    R255 (review). `varies` is read from the tree: a Mix Shader's Fac, a
+    Max Blend's Mix Amount, a Max Shellac's Color Blend or a live Max
+    Composite layer's Amount that is linked to anything but a Value node
+    (_held_constant); a Max Top/Bottom always (the normal) and a Max
+    Double Sided always (the facing). And an amount held at an END is no
+    blend at all, for every compound and not for the Mix Shader alone:
+    mix(a, b, 0) IS a and a + b * 0 IS a on the driver, and the dropped
+    side carries no weight on the CPU -- so the side it keeps is the only
+    one handed on. (`nodes` is the graph's node table, for the Value
+    node behind a link; without it a linked amount varies.)"""
     from ..core.nodeeval import Closure
     ins = node.get('inputs', ())
 
@@ -4667,34 +4718,91 @@ def _shader_sides(node, idname, values):
         links = [sk.get('link') for sk in ins if sk.get('link')
                  and isinstance(values.get((sk['link'][0],
                                             int(sk['link'][1]))), Closure)]
-        return links + [None], True, False
+        # (its weights are whatever its emitter writes: a tree of master
+        # shaders under it is left to that emitter, as before)
+        return links + [None], True, False, False
     _label, names, lone_ok = known
+    props = node.get('props', {}) or {}
     if idname == 'ShaderNodeMixShader':
-        fac = _socket(node, 'Fac') or {}
+        const, pinned = _held_constant(nodes, _socket(node, 'Fac'))
         sides = [sk.get('link') or None for sk in named('Shader')]
-        try:
-            pinned = None if fac.get('link') else float(fac.get('default'))
-        except (TypeError, ValueError):
-            pinned = None
-        if pinned is not None and len(sides) == 2 and \
-                not 0.0 < pinned < 1.0:
-            # a Fac pinned at an end is no blend: mix(a, b, 0) IS a on the
-            # driver, and the other side carries no weight on the CPU
-            return [sides[1] if pinned >= 1.0 else sides[0]], False, True
-    if idname == 'HALCYON_MaxCompositeNode':
-        props = node.get('props', {}) or {}
+        if const and pinned is not None and len(sides) == 2 and \
+                all(sides) and not 0.0 < pinned < 1.0:
+            # a Fac held at an end is no blend: mix(a, b, 0) IS a on the
+            # driver, and the other side carries no weight on the CPU.
+            # (Second review: BOTH sockets linked -- e_mix_shader writes
+            # both sides whatever the Fac holds, and a bare one has no
+            # chain. With a Value node at the end that kept the linked
+            # side, the material fell back with a Python error text
+            # where the rules below name it)
+            return ([sides[1] if pinned >= 1.0 else sides[0]], False, True,
+                    False)
+        varies = not const
+    elif idname == 'HALCYON_MaxBlendNode':
+        const, pinned = _held_constant(nodes, _socket(node, 'Mix Amount'))
+        a = (named(names[0]) or [{}])[0].get('link') or None
+        b = (named(names[1]) or [{}])[0].get('link') or None
+        kept = None
+        if const and pinned is not None and not props.get('use_curve') \
+                and not 0.0 < pinned < 1.0:
+            # (with the mixing curve an amount of 0 is not a factor of 0
+            # once Lower is below it: the curve keeps the blend's rules)
+            kept = b if pinned >= 1.0 else a
+        if kept:
+            # ... the side it keeps, when there is one. An EMPTY kept
+            # side is a side like any other empty one: alone at the end
+            # of a chain the probe bakes its level (none), and beside
+            # other shader nodes lobe_route_block refuses it by name
+            return [kept], False, True, False
+        # a constant amount through the curve is still one constant
+        varies = not const
+    elif idname == 'HALCYON_MaxShellacNode':
+        const, pinned = _held_constant(nodes, _socket(node, 'Color Blend'))
+        a = (named(names[0]) or [{}])[0].get('link') or None
+        top = (named(names[1]) or [{}])[0].get('link') or None
+        if a and (not top or (const and pinned is not None
+                              and pinned <= 0.0)):
+            # the Base, and nothing on it: an EMPTY Shellac socket takes
+            # no share of anything (the weights are 1 and Color Blend,
+            # not two parts of one), whatever Color Blend holds
+            return [a], False, True, False
+        varies = not const
+    elif idname == 'HALCYON_MaxCompositeNode':
         base = (named('Base') or [{}])[0].get('link')
         links = [base or None]
         adds = False
+        varies = False
         for i in (1, 2, 3, 4):
             layer = (named(f'Material {i}') or [{}])[0].get('link')
             if not layer:
                 continue               # an unused layer is no side at all
+            add = str(props.get(f'mode{i}', 'MIX')) == 'ADD'
+            const, amt = _held_constant(nodes, _socket(node, f'Amount {i}'))
+            if const and amt is not None:
+                if amt <= 0.0:
+                    continue           # a layer at Amount 0: no weight
+                if not add and amt >= 1.0:
+                    # a Mix layer at full Amount: everything under it is
+                    # weighed by 1 - 1 on the CPU, and mix(under, layer,
+                    # 1) IS the layer on the driver
+                    links, adds, varies = [layer], False, False
+                    lone_ok = known[2]
+                    continue
             links.append(layer)
-            if str(props.get(f'mode{i}', 'MIX')) == 'ADD':
-                # an ADD layer is scaled by its Amount even alone
-                adds, lone_ok = True, False
-        return links, adds, lone_ok
+            varies = varies or not const
+            if add:
+                adds = True
+                if not (const and amt == 1.0):
+                    # an ADD layer is scaled by its Amount even alone
+                    # (at exactly 1 it is the layer as it stands)
+                    lone_ok = False
+        return links, adds, lone_ok, varies
+    else:
+        # Max Top/Bottom weighs by the normal, Max Double Sided by the
+        # facing: per pixel whatever their sockets hold. An Add Shader
+        # weighs nothing
+        varies = idname in ('HALCYON_MaxTopBottomNode',
+                            'HALCYON_MaxDoubleSidedNode')
     links = []
     seen = {}
     for name in names:
@@ -4703,7 +4811,100 @@ def _shader_sides(node, idname, values):
         seen[name] = k + 1
         links.append((socks[k].get('link') or None) if k < len(socks)
                      else None)
-    return links, idname in ADDING_COMPOSITORS, lone_ok
+    return links, idname in ADDING_COMPOSITORS, lone_ok, varies
+
+
+#: R255 (review): the closure parameters render.closure_to_surface never
+#: blends by weight -- a master's are named by the HEAVIEST lobe of the
+#: material's own vote, a plain lobe's by the last lobe of its kind,
+#: whatever either weighs at a pixel. One answer per material, so two
+#: shader nodes may differ in them under a per-pixel weight. If a field
+#: moves from "heaviest / last wins" to "blended", it leaves these sets:
+#: tests/test_r255_principled.py test_q11 checks that no field
+#: closure_to_surface blends by weight is among the master's, and it and
+#: test_q4 hold with frames what the sets decide -- a master's model and
+#: its Faceted flag on the lighter side, a plain lobe's model, metallic,
+#: anisotropy and rotation. (The rest is listed for what it is and
+#: decides nothing a frame reaches: a normal bent outside the master's
+#: own socket is refused by the probe before these sets are asked, a
+#: plain lobe's ior sits behind the slot rule's refusal of glass, and
+#: the two python extras have no frame in the suite.)
+#:
+#: A master's are one answer per material PER VIEW where the weights
+#: read the eye. The vote is taken over the material's own surface
+#: THROUGH the frame's camera (ShadeJob.lobe_rank), so under a Max Double
+#: Sided, or a factor that reads the view, the heavier side -- and with
+#: it the model -- changes as the camera moves, while a plan is made
+#: once and holds no camera: a floor whose two sides were a Phong and a
+#: Toon Halcyon Shader, planned from below and then seen from above, was
+#: shaded with the other side's model on all of its 2,671 pixels (1.06
+#: apart). Older than this round. What the vote names is therefore part
+#: of what a cached plan is VALID FOR (gpu/shade._vote_sig, for the
+#: materials lobe_vote_gate names): a view that votes otherwise plans
+#: again, and a moving frame of the real-time road that meets one hands
+#: the view back.
+#: And `model` is free only among models of ONE shading rate and ONE
+#: corner combine: the CPU dispatches both by the tree's first master
+#: shader, which gpu/shade._probe_material holds the vote to
+UNBLENDED_MASTER = frozenset({'model', 'bi_extras', 'anime_extras', 'normal',
+                              'bump_strength', 'faceted'})
+UNBLENDED_PLAIN = frozenset({'model', 'metallic', 'anisotropy', 'rotation',
+                             'normal', 'ior'})
+
+
+def _same_value(a, b, rgb_only=False):
+    """Whether two closure parameters are the same value on every probed
+    fragment (a colour: its rgb, when `rgb_only`)."""
+    import numpy as np
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, (str, bool)) or isinstance(b, (str, bool)):
+        return type(a) is type(b) and a == b
+    try:
+        x, y = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    except (TypeError, ValueError):
+        try:
+            return a is b or bool(a == b)
+        except Exception:                                       # noqa: BLE001
+            return False
+    if rgb_only and x.ndim and y.ndim and x.shape[-1] >= 3 \
+            and y.shape[-1] >= 3:
+        x, y = x[..., :3], y[..., :3]
+    try:
+        x, y = np.broadcast_arrays(x, y)
+    except ValueError:
+        return False
+    return bool(np.array_equal(x, y))
+
+
+def _lobe_mismatch(a, b, slot):
+    """None when two shader nodes hand on the SAME lobes but for the one
+    colour the slot's chain carries, else what differs between them.
+
+    `a` / `b` are the nodes' own closures as the evaluator computed them
+    (the cache lobe_route_block is given). Equal kinds in equal order,
+    equal weights and equal parameters lobe for lobe mean that every
+    blend of the two that weighs to one bakes what either bakes alone,
+    whatever the weights are at a pixel: closure_to_surface turns the
+    weights into the levels and the ambient share, and averages every
+    other parameter by them."""
+    ia = list(getattr(a, 'items', None) or ())
+    ib = list(getattr(b, 'items', None) or ())
+    if [k for k, _w, _p in ia] != [k for k, _w, _p in ib]:
+        return 'the lobes they carry'
+    chain = ('GLOSSY',) if slot == 'specular' else ('DIFFUSE', 'HALCYON')
+    for (kind, wa, pa), (_k, wb, pb) in zip(ia, ib):
+        if not _same_value(wa, wb):
+            return f'the weight of the {kind.lower()} lobe'
+        free = UNBLENDED_PLAIN if kind != 'HALCYON' else UNBLENDED_MASTER
+        for key in sorted(set(pa) | set(pb)):
+            if (key == 'color' and kind in chain) or key in free:
+                continue
+            if not _same_value(pa.get(key), pb.get(key),
+                               rgb_only=(key == 'color')):
+                return (f'{key}' if kind == 'HALCYON'
+                        else f"the {kind.lower()} lobe's {key}")
+    return None
 
 
 def lobe_route_block(graph, values, slot):
@@ -4738,13 +4939,29 @@ def lobe_route_block(graph, values, slot):
       leaves the chain's other sides blended as if it had none.
 
     One leaf alone under compounds that hand a lone side through (the Max
-    ones, a Composite's Add layers excepted) IS the single shader node,
-    whatever weight it arrives at: the probe bakes the level.
+    ones, a Composite's Add layers excepted) IS the single shader node at
+    ONE constant weight: the probe bakes the level.
+
+    R255 (review): ...and every OTHER field of the pass is one number per
+    material, baked from sixteen probed fragments. Where a compositor
+    weighs its sides per pixel (_shader_sides' `varies`: a linked factor,
+    a Max Top/Bottom's normal, a Max Double Sided's facing) the shader
+    nodes under it must be the same lobes but for that one colour, and
+    none of its sides may be empty -- for master shaders too
+    (_lobe_weight_block). Two Principled BSDFs that differ in Roughness
+    or Specular, mixed by a mask on 11 of the object's 152 pixels,
+    engaged with one side's numbers for the whole surface (1.9 from the
+    CPU's frame); so did any such pair once a frame had planned it from
+    the side the mask does not show, for every later view of that plan;
+    and a lone side of a Top/Bottom was painted over the empty one.
+    (Second review: and "by construction" holds for master shaders while
+    every socket is LINKED -- _lobe_empty_block has the rest.)
 
     Structural, like emission_route_block: a factor that happens to be 0
     or 1 at the probed fragments is still a blend elsewhere. `values` is
     the evaluator's output cache for the graph ((node id, output index)
-    -> value), which says which links carry closures.
+    -> value), which says which links carry closures -- and holds the
+    closures the weight rule compares.
     """
     from ..core.nodeeval import Closure
     nodes = (graph or {}).get('nodes', {})
@@ -4757,6 +4974,8 @@ def lobe_route_block(graph, values, slot):
     seen = set()
     leaves = []
     comps = []                    # (label, linked sides, bare, adds, lone)
+    varying = []                  # (label, bare, linked sides): per-pixel
+    empties = []                  # (label, node, idname, lone): a bare side
     uses = 0                      # leaf ARRIVALS: one node on two sides is two
     while stack:
         link = stack.pop()
@@ -4778,16 +4997,219 @@ def lobe_route_block(graph, values, slot):
         if key in seen:
             continue                  # one compound on two sides: walked
         seen.add(key)
-        links, adds, lone_ok = _shader_sides(node, idname, values)
+        links, adds, lone_ok, varies = _shader_sides(node, idname, values,
+                                                     nodes)
         linked = [ln for ln in links if ln]
         comps.append((SHADER_COMPOSITORS.get(idname, (idname,))[0],
                       len(linked), len(linked) < len(links), adds, lone_ok))
+        if varies:
+            varying.append((comps[-1][0], len(linked) < len(links), linked))
+        elif len(linked) < len(links) and idname in SHADER_COMPOSITORS:
+            # (a node nobody listed is left to its emitter, as before)
+            empties.append((comps[-1][0], node, idname, lone_ok))
         stack += linked
     plain = [n for n in leaves
              if str(n.get('bl_idname', '')).startswith('ShaderNode')]
-    if not comps or not plain:
-        # one shader node, or master shaders alone
-        return None
+    if not comps:
+        return None               # one shader node
+    if not leaves:
+        # R255 (review): compounds with NOTHING under them that carries
+        # weight -- a compound node just added and not yet wired. The
+        # CPU shades the material's own fallback surface for an empty
+        # closure; the Max emitters hand the pass a black chain. Every
+        # such material engaged and was 1.9 from the CPU's frame on all
+        # of its pixels (gpu/shade._probe_material asks for an empty
+        # closure too, for this)
+        return (f'{comps[0][0]} with no shader node under it that '
+                f'carries weight: the frame pass has no colour chain for '
+                f'what the CPU draws there -- this material shades on '
+                f'the CPU exactly')
+    if plain:
+        why = _lobe_slot_block(comps, leaves, plain, uses, slot)
+    else:
+        # (master shaders alone: the chain is the slot's colour by
+        # construction WHILE EVERY SOCKET IS LINKED, and then only the
+        # weights are left to ask about)
+        why = _lobe_empty_block(nodes, comps, empties, uses)
+    if why is not None:
+        return why
+    return _lobe_weight_block(nodes, values, varying, slot, closure)
+
+
+def _lobe_empty_block(nodes, comps, empties, uses):
+    """lobe_route_block's rule for master shaders alone under a compound
+    with an EMPTY socket (R255, second review).
+
+    "By construction" holds while every socket is linked: the weights of
+    master lobes then total one or more, closure_to_surface sums their
+    colours un-normalised, and that sum is the emitters' chain term for
+    term. An empty socket breaks it both ways. The CPU gives the empty
+    side its share and NORMALISES what is left (a total below one is
+    weighed back to full strength), or scales the colour by a total
+    above one; the Max emitters hand a lone linked side through as it
+    stands and blend the rest as if the empty side took nothing. So:
+
+    * ONE shader node at the end of a chain of compounds with one linked
+      side each is that node at full strength on both roads -- unless a
+      compound on the way scales it: a Max Shellac's empty Base above
+      Color Blend 1 (the CPU multiplies the colour by that weight, the
+      emitter hands the Shellac side on: 1.08 apart at 1.5), a Max
+      Composite's lone Add layer off Amount 1 (the emitter multiplies,
+      the CPU weighs a total below one back to full: 1.08 at 0.5), and
+      a Mix or Add Shader, whose emitter cannot write a bare side at all
+      (it refused through an exception text: "float() argument ...");
+    * beside OTHER shader nodes an empty side is refused whatever it
+      holds: Mix Shader at 0.5 over (Max Blend at Mix Amount 1 (a,
+      empty), b) is b alone on the CPU and the average of a and b in the
+      chain (0.96 apart on every pixel), and under a factor that varies
+      the same tree engaged from the sample (1.98 on the 11 pixels of a
+      mask) or from an older plan (2.8).
+
+    All of it older than this release, on materials that are not wired
+    up yet; the documents had named only the Max Composite's empty Base.
+    (A compound that weighs per pixel is the weight rule's to name.)"""
+    tail = ' -- this material shades on the CPU exactly'
+    lone = uses == 1 and all(c[1] == 1 for c in comps)
+    for label, node, idname, lone_ok in empties:
+        if idname in ('ShaderNodeMixShader', 'ShaderNodeAddShader'):
+            return (f'{label} with an empty side: the frame pass has no '
+                    f'colour chain for a side that is not linked' + tail)
+        if not lone:
+            return (f'{label} with an empty side beside other shader '
+                    f'nodes: the CPU weighs them against the share its '
+                    f'empty side takes, and the frame pass blends their '
+                    f'colours as if it took none' + tail)
+        if not lone_ok:
+            return (f'{label} with an empty side: the frame pass does '
+                    f'not hand its one linked side through as it '
+                    f'stands' + tail)
+        if idname == 'HALCYON_MaxShellacNode':
+            const, k = _held_constant(nodes, _socket(node, 'Color Blend'))
+            if not (const and k is not None and k <= 1.0):
+                return (f'{label} with an empty Base above Color Blend '
+                        f'1: the CPU scales the colour by that weight, '
+                        f'and the frame pass hands the Shellac side '
+                        f'through as it stands' + tail)
+    return None
+
+
+#: master nodes whose unblendable picks (the model, Faceted) are a
+#: function of the node's PROPERTIES alone, read in core/nodeeval: two of
+#: one type with equal properties and no linked Normal name the same
+#: picks whichever is the heavier
+SAME_PICKS_NODES = ('HALCYON_ShaderNode', 'HALCYON_CartoonNode',
+                    'HALCYON_MaxStandardNode', 'HALCYON_MaxRaytraceNode')
+
+
+def lobe_vote_gate(graph):
+    """Whether what a material's lobe vote NAMES can change with the view
+    and matter to a plan. R255 (second review).
+
+    The vote names what closure_to_surface cannot blend between master
+    lobes (UNBLENDED_MASTER) by the heaviest of them. Three things must
+    hold for that to move under a plan:
+
+    * two or more master nodes -- with one there is nothing to choose;
+    * a node that may weigh shader sides PER PIXEL -- with constant
+      weights the heaviest is the same from every camera. A per-pixel
+      weight may read the eye (a Max Double Sided always does, a linked
+      factor can), and this does not try to tell which; a node nobody
+      listed that takes a shader in counts as one that weighs;
+    * master nodes that are not all the SAME PICKS: one node type whose
+      picks are built from its properties alone (SAME_PICKS_NODES: the
+      model and Faceted; the Anime node bakes its extras from what is
+      LINKED to it, the BI and Console nodes are not claimed), equal
+      properties, and no linked Normal. Two Halcyon Shaders of one model
+      in two colours under a Max Double Sided are the common case, and
+      whichever side is the heavier names the same things: their plan is
+      good from every view, and reading the vote into its signature
+      would plan again at every flip for nothing (and hand a real-time
+      move back to the standard road there).
+
+    Every tree this names has its vote read into the plan's signature
+    (gpu/shade._vote_sig): one evaluation of the graph at 64 points a
+    frame, and a view that votes otherwise plans again."""
+    nodes = (graph or {}).get('nodes') or {}
+    masters = [node for node in nodes.values()
+               if str((node or {}).get('bl_idname', '')) in MASTER_NODES]
+    if len(masters) < 2:
+        return False
+    weighs = False
+    for node in nodes.values():
+        idname = str((node or {}).get('bl_idname', ''))
+        if idname in MASTER_NODES or idname in ('NodeReroute',
+                                                'ShaderNodeOutputMaterial'):
+            continue
+        if idname in SHADER_COMPOSITORS:
+            weighs = bool(_shader_sides(node, idname, {}, nodes)[3])
+        else:
+            weighs = any(str(sk.get('type', '')) == 'SHADER'
+                         and sk.get('link')
+                         for sk in (node or {}).get('inputs', ()))
+        if weighs:
+            break
+    if not weighs:
+        return False
+    picks = set()
+    for node in masters:
+        if str(node.get('bl_idname')) not in SAME_PICKS_NODES or \
+                (_socket(node, 'Normal') or {}).get('link'):
+            return True               # extras, or a carrier, of its own
+        try:
+            props = repr(sorted((node.get('props') or {}).items()))
+        except TypeError:
+            return True
+        picks.add((str(node.get('bl_idname')), props))
+    return len(picks) > 1
+
+
+def _lobe_weight_block(nodes, values, varying, slot, closure):
+    """The part of lobe_route_block that asks about weights that vary PER
+    PIXEL (R255 review): under each such compositor every shader node
+    must be the same lobes but for the slot's colour (_lobe_mismatch),
+    and no side may be empty -- an empty side's share is a per-pixel
+    LEVEL, and the pass bakes one."""
+    tail = ' -- this material shades on the CPU exactly'
+    for label, bare, linked in varying:
+        if bare:
+            return (f'{label} with an empty side weighs its linked side '
+                    f'per pixel: the frame pass bakes one level for the '
+                    f'material' + tail)
+        under = []
+        stack = list(linked)
+        seen = set()
+        while stack:
+            link = stack.pop()
+            if not closure(link):
+                continue
+            key = (link[0], int(link[1]))
+            if key in seen:
+                continue
+            seen.add(key)
+            node = nodes.get(link[0]) or {}
+            idname = str(node.get('bl_idname', '?'))
+            if idname == 'NodeReroute':
+                stack += [sk.get('link') for sk in node.get('inputs', ())[:1]]
+            elif idname not in SHADER_COMPOSITORS and not any(
+                    closure(sk.get('link')) for sk in node.get('inputs', ())):
+                under.append((idname, values.get(key)))
+            else:
+                stack += [ln for ln in _shader_sides(node, idname, values,
+                                                     nodes)[0] if ln]
+        for idname, cl in under[1:]:
+            what = _lobe_mismatch(under[0][1], cl, slot)
+            if what is None:
+                continue
+            return (f'{label} weighs its sides per pixel over shader '
+                    f'nodes that differ in {what} ({under[0][0]}, '
+                    f'{idname}): the frame pass bakes one value for '
+                    f'the material' + tail)
+    return None
+
+
+def _lobe_slot_block(comps, leaves, plain, uses, slot):
+    """lobe_route_block's rules for a tree that holds one of Blender's own
+    BSDF nodes: is the ONE chain the slot's colour."""
     tail = (' -- this material shades on the CPU exactly (Convert to '
             'Halcyon Shader puts it on the driver)')
     if uses == 1 and all(c[1] == 1 for c in comps):
@@ -5221,6 +5643,88 @@ def _layer_blend_lines(lines, consts, mode, var, f_expr, col_expr):
         lines.append(f'    total += {col_expr} * {f_expr};')
 
 
+def _stipple_alpha_lines(consts, bake, perpix_exprs, corner=False):
+    """The Screen Door alpha of a frame pass, as GLSL lines that end with
+    `hal_alpha` holding 1.0 (kept) or 0.0 (dropped): shade_batch's own
+    chain -- clamp, the hard cutoff, the punch-through law, then
+    keep-or-drop against the CPU's threshold map (hal_stipple carries
+    threshold_map(pattern, 64, 64) verbatim; the CPU indexes it py % 64,
+    px % 64). Ray HITS never stipple: the CPU gates on ctx.px, which a
+    hit does not have.
+
+    R255 (review): one helper for two places. The pass's tail writes the
+    bit into the target; a corner-rate DECAL combine reads it before
+    that, because it is what the CPU's albedo pass hands that combine
+    (render._alpha_law).
+
+    `corner`: a vertex- or face-rate pass. The CPU's corner road takes
+    its alpha from the albedo pass (render._shade_interpolated: "alpha
+    comes from the PIXEL pass"), and that pass applies the alpha LAW to
+    the clamped Opacity with no Alpha Threshold before it -- the hard
+    cutoff is a step of the pixel road's own chain (shade_batch). This
+    applied the cutoff at every rate: a material whose Opacity was under
+    the threshold was dropped everywhere by the driver and kept on the
+    stipple's pixels by the CPU (alpha 1.0 apart on 50 pixels of the
+    demo Ball at Opacity 0.3, threshold 0.5; on 1.92 too). The pass
+    draws what the CPU's corner road draws; whether that road should
+    apply the cutoff is a question about the CPU's pictures."""
+    lines = []
+    aexpr = perpix_exprs.get('opacity',
+                             _mv(consts, float(bake.get('opacity', 1.0))))
+    lines.append(f'    float hal_alpha = clamp({aexpr}, 0.0, 1.0);')
+    thr = 0.0 if corner else float(consts.get('alpha_threshold', 0.0))
+    if thr > 0.0:
+        lines.append(f'    hal_alpha = (hal_alpha >= {_f(thr)}) '
+                     '? hal_alpha : 0.0;')
+    ac = float(bake.get('alpha_clip', -1.0))
+    if ac >= 0.0:
+        # (second review) render._alpha_law keeps a Clip+Blend material's
+        # sub-threshold alpha (surf.alpha_soft) and stipples THAT; this
+        # wrote a hard 0 for it, at every rate, though the layer branch
+        # below has had the rule since the mode arrived. A master at
+        # Opacity 0.4 under Clip+Blend at 0.5 was kept on 69 pixels of
+        # the demo Ball by the CPU and on none by the driver, on 1.92 too
+        cb_else = 'hal_alpha' if bake.get('__clip_blend') else '0.0'
+        lines.append(f'    hal_alpha = (hal_alpha >= '
+                     f'{_f(max(ac, 1e-6))}) ? 1.0 : {cb_else};')
+    rw, rh = consts.get('resolution', (1.0, 1.0))
+    if str((consts.get('stipple') or {}).get('pattern')) == 'N64_NOISE':
+        # R251 C015 (N64 RDP dither_alpha_en): hal_stipple is the
+        # CPU's FULL-FRAME 8-bit random map, four pixel columns per
+        # RGBA32F texel (pixel x in texel x >> 2, channel x & 3 --
+        # selected by three compares, never an integer divide: the
+        # simulator's int/int is a float). round(alpha * 255) is
+        # roundEven <-> np.round; 255.0 and the texel values 0..255
+        # are exact, so `>` is the CPU's a8 > r8 bit for bit. One op
+        # per statement where the rounding matters.
+        lines += [
+            f'    float hal_spx = floor(vUV.x * {_f(float(rw))});',
+            f'    float hal_spy = floor(vUV.y * {_f(float(rh))});',
+            '    float hal_sq = floor(hal_spx * 0.25);',
+            '    float hal_sc = hal_spx - hal_sq * 4.0;',
+            '    vec4 hal_st4 = texelFetch(hal_stipple, '
+            'ivec2(int(hal_sq), int(hal_spy)), 0);',
+            '    float hal_sthr = hal_st4.r;',
+            '    hal_sthr = (hal_sc > 0.5) ? hal_st4.g : hal_sthr;',
+            '    hal_sthr = (hal_sc > 1.5) ? hal_st4.b : hal_sthr;',
+            '    hal_sthr = (hal_sc > 2.5) ? hal_st4.a : hal_sthr;',
+            '    float hal_a8 = hal_alpha * 255.0;',
+            '    hal_a8 = roundEven(hal_a8);',
+            '    hal_alpha = (hal_a8 > hal_sthr) ? 1.0 : 0.0;',
+        ]
+    else:
+        lines += [
+            f'    float hal_spx = mod(floor(vUV.x * {_f(float(rw))}), '
+            '64.0);',
+            f'    float hal_spy = mod(floor(vUV.y * {_f(float(rh))}), '
+            '64.0);',
+            '    float hal_sthr = texelFetch(hal_stipple, '
+            'ivec2(int(hal_spx), int(hal_spy)), 0).r;',
+            '    hal_alpha = (hal_alpha > hal_sthr) ? 1.0 : 0.0;',
+        ]
+    return lines
+
+
 def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
                    shadows=None, textures=None, programs=None,
                    secondary=False, layer=False, vertex_rate=None):
@@ -5331,7 +5835,20 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
     emission_slot = str(bake.get('__slot', '')) == 'emission'
     em.bare_shader_zero = emission_slot
     base = None
+    # R252 / R255 (review): what the decal combines read (DS_DECAL,
+    # DECAL_ALPHA, N64_BLENDRGBA) is the albedo pass's fourth channel on
+    # the CPU, and that is the SURFACE's alpha after the alpha law
+    # (render.shade_batch's ALBEDO branch, _alpha_law) -- never the
+    # colour chain's. This took the chain's own `.a`: an image with an
+    # alpha channel on a Base Color, a Color or a master's Diffuse Color
+    # whose Opacity stayed at 1 drew 0.56 to 0.64 from the CPU's frame
+    # under those three combines, on every such texel. In an opaque
+    # corner-rate pass the law has answered 1.0 at every pixel the pass
+    # shades (the opacity is inert, or Transparency None forces it, or
+    # the punch-through z-pass promoted the pixel); under Screen Door it
+    # is the keep / drop the pass computes itself (below)
     base_alpha = '1.0'
+    stipple_done = False
     body = ''
     perpix = {}
     perpix_exprs = {}
@@ -5342,9 +5859,6 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
         try:
             var, vt = em.output(link[0], link[1])
             base = em.cast(var, vt, 'vec3')
-            # R252: the texel's alpha for the decal combines (the albedo
-            # pass's fourth channel on the CPU)
-            base_alpha = f'({var}).a' if vt == 'vec4' else '1.0'
             # linked surface-parameter sockets on the master node: their
             # chains are emitted here, through the same emitter -- shared
             # subexpressions and all -- and assigned per pixel below
@@ -5452,15 +5966,6 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
         # in the CPU-lit corners -- and multiplies them by the constant
         # diffuse
         perpix_exprs['emission'] = base
-    if str(bake.get('__slot', '')) in ('specular', 'emission'):
-        # a ROUTED chain is not the albedo, so its alpha is not the
-        # texel alpha the decal combines read (DS_DECAL, DECAL_ALPHA,
-        # N64_BLENDRGBA): the CPU's albedo pass hands them the constant
-        # diffuse and the surface's own opacity, the opaque 1.0. Left at
-        # the chain's alpha, a lone Glossy BSDF (the specular route,
-        # since it was ported) whose colour carried alpha 0.3 drew 0.48
-        # off the CPU at the corner rates under those three combines
-        base_alpha = '1.0'
 
     # image textures: the CPU samples the *prepared* pixels -- resized,
     # quantised, colourspace-converted -- so those exact pixels travel, and
@@ -6026,7 +6531,14 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
     # corner, so a Bump material refuses by name
     reyes_fns = ''
     reyes_splice = ''
-    if consts.get('reyes') and not secondary and not layer:
+    if consts.get('reyes') and not secondary and not layer \
+            and not vertex_rate:
+        # (R255, second review: not at the corner rates. The CPU snaps
+        # the barycentrics on its pixel-rate road alone; its corner road
+        # interpolates the corner light and samples the albedo at the
+        # pixel's own. A Gouraud, Flat or console-combine material under
+        # a REYES Shading Rate was 0.76 to 1.63 from the CPU's frame on
+        # 591 to 1,854 pixels, on 1.92 too)
         if prepasses:
             from ..core import reyes as _REYES
             return None, _REYES.REFUSE_BUMP
@@ -6338,8 +6850,21 @@ void main()
             '    vec3 hal_vl = hal_vlight_fetch(hal_vt) * f.bary.x',
             '        + hal_vlight_fetch(hal_vt + 1.0) * f.bary.y',
             '        + hal_vlight_fetch(hal_vt + 2.0) * f.bary.z;',
-        ] + GCB.recombine_lines(bake.get('__model'), consts, bake,
-                                alpha=base_alpha)
+        ]
+        from ..core.combine import ALPHA_COMBINES as _ALPHA_COMBINES
+        if consts.get('stipple') and not secondary and not layer and \
+                bake.get('__model') in _ALPHA_COMBINES:
+            # Screen Door: the CPU's albedo pass hands the combine the
+            # stipple's own 0 / 1, so the pass computes the bit BEFORE
+            # the combine and the tail below only writes it. (A Halcyon
+            # Shader at Opacity 0.5 under the DS decal was 0.90 from the
+            # CPU's frame on every dropped pixel)
+            lines += _stipple_alpha_lines(consts, bake, perpix_exprs,
+                                          corner=True)
+            base_alpha = 'hal_alpha'
+            stipple_done = True
+        lines += GCB.recombine_lines(bake.get('__model'), consts, bake,
+                                     alpha=base_alpha)
     elif shadeless:
         # light_surface's early return, verbatim: diffuse x level (+
         # emission, added by the shared block below). No ambient term,
@@ -6830,64 +7355,16 @@ void main()
     elif consts.get('stipple') and not secondary:
         # Screen Door: shade_batch's own chain -- clamp, the hard
         # cutoff, then keep-or-drop against the CPU's threshold map
-        # (hal_stipple carries threshold_map(pattern, 64, 64) verbatim;
-        # the CPU indexes it py % 64, px % 64). The alpha channel
-        # doubles as the target's ownership flag, so the stipple bit
-        # rides ENCODED above the coverage floor: 0.6 = covered but
-        # dropped, 0.9 = covered and kept -- the readback decodes
-        # coverage at > 0.5 and the stipple bit at > 0.75, and rgb
-        # stays the full shaded colour either way, exactly the CPU's
-        # (rgb shaded, alpha 0/1) split. Ray HITS never stipple: the
-        # CPU gates on ctx.px, which a hit does not have.
-        aexpr = perpix_exprs.get('opacity',
-                                 _mv(consts,
-                                     float(bake.get('opacity', 1.0))))
-        lines.append(f'    float hal_alpha = clamp({aexpr}, 0.0, 1.0);')
-        thr = float(consts.get('alpha_threshold', 0.0))
-        if thr > 0.0:
-            lines.append(f'    hal_alpha = (hal_alpha >= {_f(thr)}) '
-                         '? hal_alpha : 0.0;')
-        ac = float(bake.get('alpha_clip', -1.0))
-        if ac >= 0.0:
-            lines.append(f'    hal_alpha = (hal_alpha >= '
-                         f'{_f(max(ac, 1e-6))}) ? 1.0 : 0.0;')
-        rw, rh = consts.get('resolution', (1.0, 1.0))
-        if str((consts.get('stipple') or {}).get('pattern')) == 'N64_NOISE':
-            # R251 C015 (N64 RDP dither_alpha_en): hal_stipple is the
-            # CPU's FULL-FRAME 8-bit random map, four pixel columns per
-            # RGBA32F texel (pixel x in texel x >> 2, channel x & 3 --
-            # selected by three compares, never an integer divide: the
-            # simulator's int/int is a float). round(alpha * 255) is
-            # roundEven <-> np.round; 255.0 and the texel values 0..255
-            # are exact, so `>` is the CPU's a8 > r8 bit for bit. One op
-            # per statement where the rounding matters.
-            lines += [
-                f'    float hal_spx = floor(vUV.x * {_f(float(rw))});',
-                f'    float hal_spy = floor(vUV.y * {_f(float(rh))});',
-                '    float hal_sq = floor(hal_spx * 0.25);',
-                '    float hal_sc = hal_spx - hal_sq * 4.0;',
-                '    vec4 hal_st4 = texelFetch(hal_stipple, '
-                'ivec2(int(hal_sq), int(hal_spy)), 0);',
-                '    float hal_sthr = hal_st4.r;',
-                '    hal_sthr = (hal_sc > 0.5) ? hal_st4.g : hal_sthr;',
-                '    hal_sthr = (hal_sc > 1.5) ? hal_st4.b : hal_sthr;',
-                '    hal_sthr = (hal_sc > 2.5) ? hal_st4.a : hal_sthr;',
-                '    float hal_a8 = hal_alpha * 255.0;',
-                '    hal_a8 = roundEven(hal_a8);',
-                '    hal_alpha = (hal_a8 > hal_sthr) ? 1.0 : 0.0;',
-                '    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;',
-            ]
-        else:
-            lines += [
-                f'    float hal_spx = mod(floor(vUV.x * {_f(float(rw))}), '
-                '64.0);',
-                f'    float hal_spy = mod(floor(vUV.y * {_f(float(rh))}), '
-                '64.0);',
-                '    float hal_sthr = texelFetch(hal_stipple, '
-                'ivec2(int(hal_spx), int(hal_spy)), 0).r;',
-                '    hal_alpha = (hal_alpha > hal_sthr) ? 1.0 : 0.0;',
-                '    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;',
-            ]
+        # (_stipple_alpha_lines). The alpha channel doubles as the
+        # target's ownership flag, so the stipple bit rides ENCODED
+        # above the coverage floor: 0.6 = covered but dropped, 0.9 =
+        # covered and kept -- the readback decodes coverage at > 0.5 and
+        # the stipple bit at > 0.75, and rgb stays the full shaded colour
+        # either way, exactly the CPU's (rgb shaded, alpha 0/1) split
+        if not stipple_done:
+            lines += _stipple_alpha_lines(consts, bake, perpix_exprs,
+                                          corner=bool(vertex_rate))
+        lines.append('    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;')
     else:
         lines.append('    Color = vec4(total, 1.0) * keep;')
     lines.append('}')

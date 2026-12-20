@@ -97,9 +97,9 @@ COVER_MIN = 0.05
 # while none has ever agreed: past this many the driver is the suspect,
 # not the frames, and the road is off for the session.
 CALIBRATION_MISSES = 3
-# The corner-light probe (_settle_vlight) runs on the worker behind a
-# finished refine, and the viewport starts no frame under it: it stops
-# and names itself past this much time.
+# The corner light's cost is measured (_settle_vlight) on the worker
+# behind a finished refine, and the viewport starts no frame under it:
+# the measure stops and names itself past this much time.
 SETTLE_BUDGET_MS = 600.0
 
 #: CPU post stages a motion frame is drawn WITHOUT (the refine brings
@@ -119,6 +119,38 @@ class _Refuse(Exception):
     """A motion frame this kit cannot draw; the reason is the message."""
 
 
+class _Standing(str):
+    """A refusal that is about the scene state itself -- its settings and
+    its materials -- and not about this frame's view or this frame's
+    turn: every refine of the same scene version would say it again.
+
+    R255 (review). A recorded refine draws the pass of every planned
+    material, on screen or not, and a frame the road refuses was recorded
+    again at every rest: a PlayStation preset, a transparent film, a
+    scene with glass paid those hidden passes each time the view stopped
+    and got nothing for them. The viewport stops recording a scene state
+    whose refusal is one of these (preview.py, `_rt_stand`) until the
+    scene or a setting changes. Only what is plainly settings and
+    materials is marked: anything a view or a turn can change (the depth
+    encoding falls back under an orthographic view, the adaptive palette
+    arms from its second frame, a material comes into sight) stays an
+    ordinary refusal and is asked again."""
+    __slots__ = ()
+
+
+def standing(why):
+    """Whether a refusal arm() returned stands for the whole scene state
+    (see _Standing)."""
+    return isinstance(why, _Standing)
+
+
+def said_standing(why, settings):
+    """The panel's line for a refine that was not recorded because its
+    scene state is refused whatever the view: the reason it was given."""
+    if enabled(settings):
+        LAST.update(status='refused', why=str(why), passes=0, skipped=())
+
+
 # ------------------------------------------------------------- the shaders
 #
 # One vertex stage, the CPU projection's own statements (core/raster
@@ -133,11 +165,26 @@ class _Refuse(Exception):
 # the triangle id, flat.
 #
 # The depth is written, not left to the pipeline: ndc z to [0, 1], rounded
-# to the frame's z-buffer steps exactly as core/raster.quantize_depth
-# rounds it, then HALVED -- the CPU rasteriser has no far clip, and a
-# surface past the far plane must still beat the cleared 1.0. For the
-# same reason the position's own z is clamped to w (the near plane clips
-# as the CPU clips it; the far plane clips nothing).
+# to the frame's z-buffer steps by core/raster.quantize_depth's own
+# statement (round half to even: roundEven, as the compute kernel writes
+# it), then SCALED DOWN by a power of two -- the CPU rasteriser has no
+# far clip, and a surface past the far plane must still beat the cleared
+# 1.0. For the same reason the position's own z is clamped to w (the
+# near plane clips as the CPU clips it; the far plane clips nothing).
+#
+# R255 (review). The scale was a fixed half, which reaches ndc z = 3 and
+# no further. A perspective view never passes (f + n) / (f - n); an
+# ORTHOGRAPHIC one is linear in distance and passes 3 at twice its far
+# distance, where the depth written was exactly the cleared 1.0, the
+# LESS test failed and the surface was gone from every motion frame (a
+# camera whose Clip End is under half the way to the farthest geometry).
+# The scale is now the frame's own (depth_scale: the largest power of
+# two, a half at most, that keeps the scene's farthest corner under
+# 1.0) -- a power of two because that multiplication is exact, so the
+# order and the ties of the rounded depths are the CPU's at any distance.
+# And the rounding was floor(x + 0.5), which is not the CPU's rule once
+# x + 0.5 is no longer exact in float32: one z step apart on four
+# depths in ten at 24 bits.
 
 _VERT = """
 void main()
@@ -181,9 +228,9 @@ void main()
 {
     float d = hal_zw.x / hal_zw.y * 0.5 + 0.5;
     if (hal_zq > 0.0) {
-        d = floor(d * hal_zq + 0.5) / hal_zq;
+        d = roundEven(d * hal_zq) / hal_zq;
     }
-    gl_FragDepth = clamp(d * 0.5, 0.0, 1.0);
+    gl_FragDepth = clamp(d * hal_zs, 0.0, 1.0);
     Color = BARY;
 }
 """
@@ -218,6 +265,7 @@ def mesh_program(lin=False, painters=False):
     else:
         iface.append(('smooth', 'VEC2', 'hal_zw'))
         spec['floats'].append('hal_zq')
+        spec['floats'].append('hal_zs')
     spec['interface'] = iface
     vert = _VERT.replace('TAIL', _TAIL_P if painters else _TAIL_Z)
     frag = (_FRAG_P if painters else _FRAG_Z).replace(
@@ -266,6 +314,47 @@ def zq_steps(depth_bits):
     if bits >= 32:
         return 0.0
     return float((1 << max(2, bits)) - 1)
+
+
+#: the depth scale never leaves this much of the buffer's range unused
+#: on purpose: the farthest corner lands under it, so the float32 the
+#: stage computes in and the half step its rounding can add stay under
+#: the cleared 1.0
+DEPTH_CEILING = 0.999
+
+
+def depth_scale(box, vp, steps=0.0):
+    """The power of two the fragment stage multiplies its depth by: 0.5
+    (what it always was) unless the scene's box reaches farther than
+    that keeps under the cleared 1.0 -- an orthographic view of geometry
+    past twice its far distance -- and then the largest that does.
+
+    `box` is the scene's eight corners (homogeneous, world space), `vp`
+    the frame's projection. Depth grows with distance along the view
+    axis, so over a box it peaks at a corner in front of the camera;
+    corners behind it are no part of any frame. `steps` is the frame's
+    z-buffer step count (zq_steps): the stage ROUNDS the depth to them
+    before it scales, which can add half a step -- under 1e-5 at 16
+    bits, 0.033 at 4 (review: the ceiling alone left the farthest pixels
+    of a 4-bit orthographic frame at exactly the cleared depth)."""
+    zs = 0.5
+    if box is None:
+        return zs
+    c = np.asarray(box, np.float64) @ np.asarray(vp, np.float64).T
+    w = c[:, 3]
+    front = w > 1e-9
+    if not front.any():
+        return zs
+    d = float((c[front, 2] / w[front]).max()) * 0.5 + 0.5
+    if not np.isfinite(d):
+        return zs
+    if steps and float(steps) > 0.0:
+        d += 0.5 / float(steps)
+    for _i in range(120):
+        if d * zs < DEPTH_CEILING:
+            break
+        zs *= 0.5
+    return zs
 
 
 def simulate_mesh_pass(name, content, uniforms, textures, width, height,
@@ -322,6 +411,20 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
     out[:] = np.asarray(state.get('clear', (0.0, 0.0, 0.0, -1.0)),
                         np.float32)
     covered = gb.tri >= 0
+    if not painters:
+        # R255 (review): the one thing of the hardware's depth test this
+        # stand-in owes the suite. The fragment stage writes its depth
+        # scaled by hal_zs, the target clears to 1.0 and the test is
+        # LESS: a fragment whose scaled depth reaches 1.0 loses to the
+        # clear and its pixel stays empty. With the scale the kit sends
+        # that never happens; with a wrong one the suite sees the hole
+        zs = float(uniforms['hal_zs'])
+        if not (0.0 < zs <= 0.5) or float(np.frexp(zs)[0]) != 0.5:
+            raise AssertionError(f'{name}: hal_zs is {zs!r}, not a power '
+                                 'of two of a half at most')
+        d = np.asarray(gb.zndc, np.float32) * np.float32(0.5) \
+            + np.float32(0.5)
+        covered = covered & ~(d * np.float32(zs) >= np.float32(1.0))
     if covered.any():
         if lin:
             rgb = gb.bary_lin
@@ -385,6 +488,20 @@ def enabled(settings):
     if str(getattr(settings, 'render_device', 'CPU')).upper() != 'GPU':
         return False
     return _session()['dead'] is None
+
+
+def said_region(frame_only, settings):
+    """A refine with a render region, or of the camera frame alone, is
+    never recorded (the viewport draws it by the standard road and keeps
+    whatever kit it has for when the region goes). R255 (review): it is
+    said, like every other frame the road does not take -- the panel
+    read 'ready' or 'on' over a viewport whose every move was a draft."""
+    if not enabled(settings):
+        return
+    why = 'Camera Frame Only' if frame_only else 'a render region'
+    LAST.update(status='refused', why=why)
+    _say(f'real-time navigation: this frame takes the standard road '
+         f'({why})')
 
 
 def status(settings=None):
@@ -459,6 +576,79 @@ def _akey(entry):
     return (entry[0], entry[2] if len(entry) > 2 else None)
 
 
+def _view_margin(raster, width, height):
+    """How far past the frame's edge, in clip units per axis, a vertex
+    can stand and still be drawn INSIDE the frame: the tenth the box
+    test always allowed, or what the frame's own vertex snap (it moves a
+    vertex by up to half a grid step), pixel-centre shift and one pixel
+    of fill come to at this frame's size.
+
+    R255 (review): the tenth alone is 4 pixels of an 80-pixel frame and
+    a Snap Grid of 16 moves a vertex by 8 -- a material with no pass,
+    wholly past the tenth, was snapped back into the frame and drawn
+    black (6 to 16 pixels at 80 x 60 to 97 x 60)."""
+    px = 0.5 * abs(float((raster or {}).get('snap') or 0.0)) \
+        + abs(float((raster or {}).get('shift') or 0.0)) + 1.0
+    return (max(0.1, 2.0 * px / max(float(width), 1.0)),
+            max(0.1, 2.0 * px / max(float(height), 1.0)))
+
+
+def _box_in_view(box, vp, margin=(0.1, 0.1)):
+    """Whether a world-space box (eight homogeneous corners) can show in
+    the frame `vp` projects. False only when all eight corners lie
+    beyond ONE side of the view volume: the near plane, or one of the
+    four sides pushed out by `margin` (_view_margin: what the vertex
+    snap and the pixel shift can move a vertex by). There is no far
+    side: the CPU's fill has none."""
+    c = np.asarray(box, np.float64) @ np.asarray(vp, np.float64).T
+    x, y, z, w = c[:, 0], c[:, 1], c[:, 2], c[:, 3]
+    lx = w + float(margin[0]) * np.abs(w)
+    ly = w + float(margin[1]) * np.abs(w)
+    return not (bool((x > lx).all()) or bool((x < -lx).all())
+                or bool((y > ly).all()) or bool((y < -ly).all())
+                or bool((z < -w).all()))
+
+
+def _corners(lo, hi):
+    return np.array([[x, y, z, 1.0] for x in (lo[0], hi[0])
+                     for y in (lo[1], hi[1]) for z in (lo[2], hi[2])],
+                    np.float64)
+
+
+def _material_box(mesh, mi, subset=None):
+    """The eight corners of the box around one material's triangles
+    (homogeneous, world space), or None when it has none. `subset` is
+    the raster's own list of the triangles it draws (None: all of them).
+
+    R255 (review): a triangle no raster holds can show in no frame. A
+    material Alpha Clip hides at a constant alpha (the usual way to
+    switch a part off) is in neither device's G-buffer and not in the
+    kit's batch, and a box around it stopped a scene from arming, in
+    words that told the user to convert a material that draws nothing."""
+    tris = np.asarray(mesh.tris)
+    idx = None if mesh.mat_index is None else np.asarray(mesh.mat_index)
+    if subset is not None:
+        sub = np.asarray(subset, np.int64).reshape(-1)
+        tris = tris[sub]
+        idx = None if idx is None else idx[sub]
+    if idx is not None:
+        tris = tris[idx == int(mi)]
+    if not tris.size:
+        return None
+    pts = np.asarray(mesh.verts, np.float64)[np.unique(tris.reshape(-1))]
+    return _corners(pts.min(axis=0), pts.max(axis=0))
+
+
+def _mesh_box(mesh):
+    """The eight corners of the box around the whole mesh, or None."""
+    from ..core import mathx
+    verts = np.asarray(mesh.verts)
+    if not verts.size:
+        return None
+    lo, hi = mathx.extent(verts)
+    return _corners(np.asarray(lo, np.float64), np.asarray(hi, np.float64))
+
+
 def _differ_share(a, b, tol=TRIAL_TOL):
     """The share of pixels where two pictures differ past `tol`."""
     a = np.asarray(a, np.float32)
@@ -508,7 +698,11 @@ class Kit:
         self.pass_sig = ()
         self.sig = None               # the frame's structure, for verdicts
         self.skipped = ()
-        self.vstatic = {}             # material id -> corner-light texture
+        self.box = None               # the scene's eight corners (depth_scale)
+        self.unplanned = []           # (why, box): materials with no pass
+        self.timeout = False          # the last draw never reached the driver
+        self.declined = False         # ... or the kit declined the view itself
+        self.margin = (0.1, 0.1)      # _view_margin of the frame's raster
         self.audits_left = AUDITS
         self.frames = 0
         self.prep_ms = 0.0            # CPU preparation of the last frame
@@ -526,9 +720,8 @@ class Kit:
 
     def release(self):
         """Give back every GPU object the kit owns, by the road a frame
-        without a readback needs: the targets return to the pool (or,
-        past its bound, wait out the SCREEN clock), the corner-light
-        textures wait out the screen clock (device.retire_target)."""
+        without a readback needs: the targets return to the pool or,
+        past its bound, wait out the SCREEN clock (device.retire_target)."""
         for t in list(self.targets) + [self.ids, self.lin]:
             if t is None:
                 continue
@@ -538,9 +731,6 @@ class Kit:
                 pass
         self.targets = []
         self.ids = self.lin = None
-        for tex in self.vstatic.values():
-            device.bury_screen(tex)
-        self.vstatic = {}
         self.steps = []
         self.check = self.cpu_ids = None
         self.dead = self.dead or 'released'
@@ -565,20 +755,34 @@ class Kit:
         calls it and none on the main thread.
         """
         self.at = None
+        self.timeout = False
+        self.declined = False
         try:
             return device._main(
                 'a real-time frame',
                 lambda: self._draw(camera, out, read_after, read_ids))
         except _Refuse as why:
+            # (review) declined while PREPARING the frame, before the
+            # driver was asked anything: a word about this view or this
+            # scene state, never about how the hardware draws
+            self.declined = self.at == 'prep'
             return False, str(why)
         except Exception as exc:                                # noqa: BLE001
             import traceback
+
+            from . import marshal
+            # R255 (review): the main thread did not pick the frame up in
+            # time (a save, an undo, a modal operator held it). That says
+            # nothing about this frame or this driver, so the caller
+            # must not remember it (see trial and audit)
+            self.timeout = isinstance(exc, marshal.MarshalTimeout)
             return False, (f'{type(exc).__name__}: {exc}\n'
                            + traceback.format_exc())
 
-    def _raster(self, job, view, timer):
+    def _raster(self, job, view, timer, fresh):
         """The G-buffer, by the hardware. Returns (ids texture, lin
-        texture or None)."""
+        texture or None). `fresh` is the frame's own table of per-frame
+        uploads (see _draw): what this pass uploads joins it."""
         import time
         ra = self.raster
         vp = np.asarray(job.vp, np.float32)
@@ -593,10 +797,18 @@ class Kit:
         samplers = {}
         if ra['painters'] is not None:
             order, side = self._order(job, view)
-            samplers['hal_order'] = device.upload(order)
+            # R255 (review): the order texture is held with the frame's
+            # other uploads until the frame's readback returns. The mesh
+            # pass that samples it is only QUEUED when this function
+            # returns (device.draw_mesh reads nothing back), and a
+            # texture whose last reference dies under a queued draw is
+            # the crash class gpu/device's burial rules exist for
+            fresh['__order'] = device.upload(order)
+            samplers['hal_order'] = fresh['__order']
             uni['hal_oside'] = float(side)
         else:
             uni['hal_zq'] = zq_steps(ra['depth_bits'])
+            uni['hal_zs'] = depth_scale(self.box, vp, uni['hal_zq'])
         state = {'cull': ra['cull'], 'front_cw': bool(front_cw),
                  'clear': (0.0, 0.0, 0.0, -1.0)}
         t0 = time.perf_counter()
@@ -641,7 +853,6 @@ class Kit:
 
         from ..core import render as R
         from . import shade as GS
-        from . import sky as GSKY
         t_all = time.perf_counter()
         timer = [0.0]                 # seconds spent inside device draws
         self.at = 'prep'
@@ -662,6 +873,9 @@ class Kit:
         job.vp = vp
         job.ss = 1
         job.region = None
+        for why_u, box in self.unplanned:
+            if _box_in_view(box, vp, self.margin):
+                raise _Refuse(why_u)
         passes, why, atlases = GS.plan_frame(job, _Stub(W, H), hit_only=True)
         if passes is None:
             raise _Refuse(f'the frame plan is gone ({why})')
@@ -669,9 +883,7 @@ class Kit:
             raise _Refuse('the frame plan changed')
         cam = {'hal_eye': tuple(float(v) for v in job.eye)}
         cam.update(GS._cam_uniforms(job))
-        reading = read_after is not None or read_ids
-        info = {}
-        fresh = {}
+        fresh = {}                    # this frame's own uploads, by name
 
         def atlas(name, tex):
             entry = (atlases or {}).get(name)
@@ -683,7 +895,33 @@ class Kit:
                 fresh[name] = device.upload(entry[1]())
             return fresh[name]
 
-        ids_tex, lin_tex = self._raster(job, view, timer)
+        try:
+            return self._submit(job, view, scene, st, vp, cam, atlas, fresh,
+                                timer, t_all, out, read_after, read_ids)
+        except BaseException:
+            # R255 (review): a frame that stops after its mesh pass was
+            # queued (the sky pass refused, an atlas left the plan) ends
+            # WITHOUT a readback, so nothing has proved that pass
+            # executed. What it samples does not die with this frame's
+            # locals: it waits out the SCREEN clock, like everything
+            # else this road retires -- no later readback is known to
+            # depend on a pass whose frame was abandoned
+            for tex in fresh.values():
+                device.bury_screen(tex)
+            raise
+
+    def _submit(self, job, view, scene, st, vp, cam, atlas, fresh, timer,
+                t_all, out, read_after, read_ids):
+        """The driver's half of _draw: the hardware G-buffer, every
+        recorded draw, the present pass and the frame's one readback."""
+        import time
+
+        from . import shade as GS
+        from . import sky as GSKY
+        W, H = self.width, self.height
+        reading = read_after is not None or read_ids
+        info = {}
+        ids_tex, lin_tex = self._raster(job, view, timer, fresh)
         if read_ids:
             t0 = time.perf_counter()
             info['ids'] = device.read_target(self.ids)
@@ -698,6 +936,12 @@ class Kit:
                 if sky is None:
                     raise _Refuse(f'the sky pass refused: {plan}')
                 shader, uni, bind = sky
+                # (second review) what the sky step uploads for itself
+                # each frame -- its parameters, a cylinder table, the
+                # Mode 7 rows -- joins the frame's table: an abandoned
+                # frame parks them with the rest (a cached texture in
+                # here costs a reference, nothing more)
+                fresh[('__sky', i)] = tuple(bind.values())
             else:
                 shader = step.shader
                 uni = step.uniforms
@@ -726,15 +970,13 @@ class Kit:
                                 GS._pack_vscreen(job))
                         bind[sname] = fresh['__vscreen']
                     elif kind == 'vlight':
-                        mat = b[1]
-                        tex = self.vstatic.get(mat)
-                        if tex is None:
-                            fk = ('__vlight', mat)
-                            if fk not in fresh:
-                                fresh[fk] = device.upload(
-                                    GS._vlight_image(job, b[2]))
-                            tex = fresh[fk]
-                        bind[sname] = tex
+                        # relit for this camera, every frame: see
+                        # _settle_vlight for why none is kept
+                        fk = ('__vlight', b[1])
+                        if fk not in fresh:
+                            fresh[fk] = device.upload(
+                                GS._vlight_image(job, b[2]))
+                        bind[sname] = fresh[fk]
                     else:
                         raise _Refuse(f'{step.name}: no rule for '
                                       f'{sname}')
@@ -784,7 +1026,7 @@ def _why_not_resident(sh, st):
     if sh.get('sky_why'):
         return f"the sky draws on the CPU ({sh['sky_why']})"
     if str(getattr(st, 'transparency', 'NONE')) == 'STIPPLE':
-        return 'Screen Door transparency decodes on the CPU'
+        return _Standing('Screen Door transparency decodes on the CPU')
     if atl.get('__reflect') is not None:
         return 'ray-traced reflections'
     if (atl.get('__env') or {}).get('primary'):
@@ -816,26 +1058,54 @@ def _frame_refusal(sh, ra, st, frame_last, chain_last):
                     + (', ...' if len(rs) > 3 else '') + ')'
         except Exception:                                       # noqa: BLE001
             pass
-        return ('see-through surfaces' + names + ': their layers are '
-                'sorted on the CPU')
+        return _Standing('see-through surfaces' + names + ': their layers '
+                         'are sorted on the CPU')
     opts = ra.get('opts')
     if opts is not None:
         if bool(getattr(opts, 'reject', False)):
-            return 'Near Clip: Reject (whole-triangle rejection)'
+            return _Standing('Near Clip: Reject (whole-triangle rejection)')
         if getattr(opts, 'size_limit', None) is not None:
-            return "the ordering table's polygon size limit"
+            return _Standing("the ordering table's polygon size limit")
         if getattr(opts, 'jitter', None) is not None:
-            return 'jittered sample positions'
+            return _Standing('jittered sample positions')
         if bool(getattr(opts, 'cvg', False)):
-            return 'N64 coverage anti-aliasing'
+            return _Standing('N64 coverage anti-aliasing')
         if getattr(opts, 'clear', None) is not None:
             return 'the backdrop depth clear'
         if str(getattr(opts, 'enc', 'LINEAR')) != 'LINEAR':
             return f"the {getattr(opts, 'enc')} depth encoding"
     if int(ra.get('subdiv_px', 0)):
         return 'affine subdivision'
+    # R255 (review): the CPU clips where z + w falls under
+    # clip_near_epsilon; the hardware clips at the near plane itself. At
+    # the default (1e-5) the two are one plane to any pixel, and a
+    # lowered margin only moves the CPU's plane toward the hardware's; a
+    # RAISED one (the range ends at 1.0) removes geometry the hardware
+    # would draw. Not an equality test: Blender stores the property in
+    # single precision and hands the default back as 9.99999975e-06
+    eps = ra.get('near_eps')
+    if eps is not None and float(eps) > 1.5e-5:
+        return _Standing(
+            f'a raised near-clip margin (clip_near_epsilon '
+            f"{float(eps):g}): the hardware clips at the camera's own "
+            'near plane')
+    # R255 (review): BI subsurface scattering reads a scatter tree the
+    # CPU builds from each frame's OWN camera (core/render._sss_prepare:
+    # camera-space points, shaded through that camera). A motion frame
+    # has no such pre-pass, and the recorded tree is the resting view's.
+    # The test is _sss_prepare's own: the switch, and a material whose
+    # BI node scatters
+    if getattr(st, 'sss', True):
+        from ..core.render import bi_sss_params
+        for m in getattr(sh['job'].scene, 'materials', None) or ():
+            if bi_sss_params(m) is not None:
+                name = str(getattr(m, 'name', '') or 'a material')
+                return _Standing(
+                    f"subsurface scattering on '{name}' (its scatter "
+                    "tree is built on the CPU from each frame's own "
+                    'camera)')
     if bool(getattr(st, 'film_transparent', False)):
-        return 'a transparent film'
+        return _Standing('a transparent film')
     if 'hal_celfield' in (sh.get('atlases') or {}):
         # the cel materials' screen shadow and depth rim: computed on
         # the CPU from each frame's own G-buffer (core/celfield.py), and
@@ -844,7 +1114,8 @@ def _frame_refusal(sh, ra, st, frame_last, chain_last):
                 "rim are computed on the CPU from each frame's G-buffer)")
     if bool(getattr(st, 'fog', False)) and \
             str(getattr(st, 'fog_color_source', 'FIXED')) == 'BACKDROP':
-        return 'fog coloured from the backdrop (a CPU sky per frame)'
+        return _Standing('fog coloured from the backdrop (a CPU sky per '
+                         'frame)')
     if not sh.get('resident'):
         return _why_not_resident(sh, st)
     left = (frame_last or {}).get('left_gpu')
@@ -854,7 +1125,7 @@ def _frame_refusal(sh, ra, st, frame_last, chain_last):
         return 'the post chain ran on the CPU'
     if not chain_last.get('resident'):
         return 'the post chain started from a CPU picture'
-    for stage, said in chain_last.get('readbacks') or ():
+    for stage, said in _cpu_stages(chain_last):
         if str(stage) not in SKIPPABLE:
             # the chain's own reason when it gave one: "the adaptive
             # palette is built from this frame once (Lock Palette)" says
@@ -866,7 +1137,29 @@ def _frame_refusal(sh, ra, st, frame_last, chain_last):
     return None
 
 
+def _cpu_stages(chain_last):
+    """Every post stage the recorded chain ran on the CPU, in order:
+    [(stage, why)].
+
+    R255 (review). This used to be the chain's `readbacks`, which names
+    a CPU stage only when it found the picture still on the driver. A
+    stage that ran after another had brought the picture down was on no
+    list: Glow, which a moving frame may leave out, followed by an
+    error-diffusion dither, which shapes the whole look, armed a kit
+    whose moving frames were the scene-linear render -- no display
+    transform, no colour depth, no dither (3,921 of 4,800 pixels from
+    the frame at rest) -- and a second glare stage behind the first was
+    left out without being named. The chain now lists every one
+    (core/post, gpu/chain.Frame.cpu); a record from before that list
+    falls back to the readbacks."""
+    if 'cpu' in chain_last:
+        return list(chain_last.get('cpu') or ())
+    return list(chain_last.get('readbacks') or ())
+
+
 _NOTE_REFUSALS = {
+    'ink': ("an ink outline (its depth and edge fields are made on the CPU "
+            "from each frame's G-buffer)"),
     'uvgrad': 'texture filtering by the CPU footprint field',
     'lod': 'CPU-decided texture LOD',
     'reyes': 'the REYES sample field',
@@ -874,36 +1167,36 @@ _NOTE_REFUSALS = {
 }
 
 
-def _perturbed(camera):
-    """A copy of `camera` somewhere else, looking somewhere else: the
-    probe that asks whether a per-frame input reads the camera at all."""
-    import copy
-    cam = copy.copy(camera)
-    mw = np.array(camera.matrix_world, np.float64).reshape(4, 4).copy()
-    a = 0.37
-    rz = np.array([[np.cos(a), -np.sin(a), 0.0, 0.0],
-                   [np.sin(a), np.cos(a), 0.0, 0.0],
-                   [0.0, 0.0, 1.0, 0.0],
-                   [0.0, 0.0, 0.0, 1.0]])
-    mw = rz @ mw
-    mw[:3, 3] += np.array([0.61, -0.43, 0.29]) * max(
-        float(np.abs(mw[:3, 3]).max()), 1.0) * 0.1
-    cam.matrix_world = mw.astype(np.asarray(camera.matrix_world).dtype)
-    return cam
+def _hidden_reason(why):
+    why = ' '.join(str(why).split())
+    if len(why) > 160:
+        why = why[:157].rstrip() + '...'
+    return f'a material out of view has no pass the hardware takes ({why})'
 
 
-def _cpu_shade_reason():
+def _cpu_shade_reason(said=None):
     """Why a Device-GPU refine shaded on the CPU, in the planner's own
-    words (core/render.LAST_GPU_VERDICT keeps them): one material
-    without a GLSL emitter sends the whole frame there, and "the frame
-    did not shade on the GPU" alone names nothing the user can act on."""
+    words: one material without a GLSL emitter sends the whole frame
+    there, and "the frame did not shade on the GPU" alone names nothing
+    the user can act on. `said` is the frame's own word on its record
+    (core/render marks 'gpu_refused'); without one,
+    core/render.LAST_GPU_VERDICT keeps the last render's."""
     base = 'the frame did not shade on the GPU'
-    try:
-        from ..core.render import LAST_GPU_VERDICT as V
-        why = str(V.get('why') or '') if (V.get('wanted')
-                                          and not V.get('engaged')) else ''
-    except Exception:                                           # noqa: BLE001
-        why = ''
+    if said is not None:
+        why = str(said)
+    else:
+        try:
+            from ..core.render import LAST_GPU_VERDICT as V
+            asked = bool(V.get('wanted'))
+            why = str(V.get('why') or '') if (
+                asked and not V.get('engaged')) else ''
+        except Exception:                                       # noqa: BLE001
+            asked, why = True, ''
+        if not asked:
+            # (review) nobody refused anything: the frame reached no
+            # shading stage at all
+            return ('nothing in view was shaded (no pixel of this frame '
+                    'shows a surface)')
     why = ' '.join(why.split())
     if not why:
         return base
@@ -917,28 +1210,74 @@ def build(rec, frame_last=None, chain_last=None):
     (None, why) -- the name of the first thing in the frame the hardware
     road does not reproduce. Runs on the worker that rendered the frame,
     while it still holds the pipeline lock."""
+    from . import marshal
+    made = []
     try:
-        kit, why = _build(rec, dict(frame_last or {}), dict(chain_last or {}))
+        kit, why = _build(rec, dict(frame_last or {}), dict(chain_last or {}),
+                          made)
     except _Refuse as exc:
         kit, why = None, str(exc)
+    except marshal.MarshalTimeout as exc:
+        # R255 (review): a door was not picked up in time (a compile, a
+        # target, the batch). Nothing about the frame or the driver, and
+        # nothing to remember: the next refine asks again
+        kit, why = None, f'the main thread was busy ({exc})'
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         print('[Halcyon viewport] reading the frame back as a real-time '
               'program raised:\n' + traceback.format_exc())
         kit, why = None, f'{type(exc).__name__}: {exc}'
     if kit is None:
+        # R255 (review): a kit that stopped half built gives back what
+        # it had made, by the road everything of a kit goes (the pool,
+        # the screen clock) -- never to the garbage collector of
+        # whichever thread this is
+        for half in made:
+            half.release()
+    if kit is None:
         LAST.update(status='refused', why=str(why), passes=0, skipped=())
     return kit, why
 
 
-def _build(rec, frame_last, chain_last):
+def _build(rec, frame_last, chain_last, made=None):
+    from ..core.mathx import content_digest
+    from . import marshal
     from . import shade as GS
     sh = rec.meta.get('shade')
     ra = rec.meta.get('raster')
     if sh is None:
-        return None, _cpu_shade_reason()
+        said = rec.meta.get('gpu_refused')
+        if said is None and ra is not None \
+                and ra.get('gpu_shading') is False:
+            # (review) the stage toggle is off: nobody refused and
+            # something IS in view
+            return None, _Standing('GPU Shading is switched off (Render > '
+                                   'Performance): the frame shades on the '
+                                   'CPU')
+        return None, _cpu_shade_reason(said)
     if ra is None:
         return None, 'the frame has no camera raster on record'
+    redrawn = rec.meta.get('redrawn')
+    if redrawn:
+        # R255 (second review): the frame's first attempt failed for a
+        # reason that is no verdict on any pass, and it was drawn again
+        # (gpu/shade.shade_frame). Two attempts' events are no draw
+        # list; nothing is remembered and the next refine asks again
+        from . import marshal
+        text = ' '.join(str(redrawn).split())
+        if len(text) > 160:
+            text = text[:157].rstrip() + '...'
+        if marshal.TIMEOUT_WORDS in str(redrawn):
+            return None, f'the main thread was busy ({text})'
+        return None, ('the frame was drawn a second time after its first '
+                      f'attempt failed ({text})')
+    hidden = rec.meta.get('hidden_refused')
+    if hidden:
+        # R255 (review): the frame was drawn twice -- with every planned
+        # pass, which refused, then with the passes on screen
+        # (gpu/shade.shade_frame). What it recorded is no draw list, and
+        # a material the hardware cannot draw may be the next view's
+        return None, _hidden_reason(hidden)
     job = sh['job']
     st = job.settings
     why = _frame_refusal(sh, ra, st, frame_last, chain_last)
@@ -946,15 +1285,39 @@ def _build(rec, frame_last, chain_last):
         return None, why
     W, H = int(sh['width']), int(sh['height'])
     kit = Kit()
+    if made is not None:
+        made.append(kit)
     kit.width, kit.height = W, H
     kit.job, kit.settings = job, st
     kit.ntris = int(np.asarray(job.scene.mesh.tris).shape[0])
+    kit.box = _mesh_box(job.scene.mesh)
     opts = ra.get('opts')
     kit.raster = {'cull': str(ra['cull']), 'snap': float(ra['snap']),
                   'shift': float(getattr(opts, 'pixel_shift', 0.0) or 0.0),
                   'depth_bits': int(ra['depth_bits']),
                   'painters': ra.get('painters'),
                   'subset': ra.get('subset'), 'lin': bool(ra.get('lin'))}
+    # R255 (review): a material the plan could not give a pass (a
+    # shadeless one, a node without an emitter) and that was out of
+    # sight when the frame was planned is left UNPLANNED -- the standard
+    # road re-plans the moment it shows and shades that frame on the
+    # CPU. A replayed draw list has no pass for it at all, so its
+    # triangles would be the cleared target's black. The kit keeps a box
+    # around each such material and hands a view that could show one
+    # back to the standard road, by the planner's own reason; a refine
+    # that already has one inside its view (hidden behind something)
+    # arms nothing, because the next step of the orbit would end it
+    kit.margin = _view_margin(kit.raster, W, H)
+    unp = (sh.get('atlases') or {}).get('__unplanned') or {}
+    for mi in sorted(unp, key=str):
+        box = _material_box(job.scene.mesh, mi, ra.get('subset'))
+        if box is None:
+            continue                   # no raster draws one triangle of it
+        why_u = ('a material with no GPU pass is inside the view ('
+                 + ' '.join(str(unp[mi]).split()) + ')')
+        if _box_in_view(box, job.vp, kit.margin):
+            return None, why_u
+        kit.unplanned.append((why_u, box))
     atl = {n: e for n, e in (sh.get('atlases') or {}).items()
            if not str(n).startswith('__')}
     kit.atlas_keys = {n: _akey(e) for n, e in atl.items()}
@@ -1041,8 +1404,8 @@ def _build(rec, frame_last, chain_last):
     kit.steps = steps
     kit.final = steps[-1].slot
     last_use[kit.final] = len(steps)             # the present pass reads it
-    kit.skipped = tuple(str(s) for s, _w in
-                        (chain_last.get('readbacks') or ()))
+    kit.skipped = tuple(dict.fromkeys(
+        str(s) for s, _w in _cpu_stages(chain_last)))
     kit.sig = (tuple(sig), kit.raster['cull'],
                kit.raster['painters'] is not None, kit.raster['lin'],
                kit.skipped)
@@ -1103,9 +1466,13 @@ def _build(rec, frame_last, chain_last):
     mesh = job.scene.mesh
     subset = kit.raster['subset']
     mkey = GS._mesh_key(mesh)
+    # R255 (review): WHICH triangles the batch holds, exactly. The key
+    # was the subset's size and a strided sum, and an edit that swaps
+    # two small Alpha Clip pieces between the stride's samples kept
+    # both: the new kit was handed the old state's batch (R254 closed
+    # the same hole for the mesh arrays beside it)
     skey = 'all' if subset is None else (
-        int(np.asarray(subset).size),
-        int(np.asarray(subset)[::17].astype(np.int64).sum()))
+        int(np.asarray(subset).size), content_digest(subset))
 
     def _batch_arrays():
         tris = np.asarray(mesh.tris, np.int32)
@@ -1135,29 +1502,42 @@ def _build(rec, frame_last, chain_last):
         try:
             batch = device.mesh_batch(shader, ('rt', pname) + tuple(mkey)
                                       + (skey,), _batch_arrays)
+        except marshal.MarshalTimeout as exc:
+            # R255 (review): the main thread was busy -- nothing about
+            # the driver. The next refine asks again
+            return None, f'the main thread was busy ({exc})'
         except Exception as exc:                                # noqa: BLE001
-            _session()['dead'] = (f'the triangle batch could not be built '
-                                  f'({type(exc).__name__}: {exc})')
-            return None, _session()['dead']
+            # R255 (review): a verdict on THIS scene at this size, not
+            # on the session -- a batch of a few hundred thousand
+            # triangles that the host or the driver has no memory for
+            # says nothing about a lighter scene (it used to switch the
+            # road off until Blender restarted)
+            why = (f'the triangle batch of {kit.ntris} triangles could '
+                   f'not be built ({type(exc).__name__}: {exc})')
+            _session()['heavy'][kit.sig] = (kit.ntris, why)
+            return None, why
         kit.progs[tag] = (shader, batch)
     kit.present, err = device.compile_dynamic('HAL_RT_PRESENT', PRESENT,
                                               _PRESENT_SPEC)
     if kit.present is None:
         _session()['dead'] = f'the driver refused the present pass ({err})'
         return None, _session()['dead']
-    kit.targets = [device.Target(w, h) for w, h in kit.sizes]
+    for w, h in kit.sizes:
+        # one at a time, onto the kit: a door that fails half way leaves
+        # every target made so far where release() finds it
+        kit.targets.append(device.Target(w, h))
     kit.ids = device.Target(W, H)
     if kit.raster['lin']:
         kit.lin = device.Target(W, H)
 
-    # ---- the corner light: static where the eye does not enter it
+    # ---- the corner light: what relighting it for every frame costs
     vl = {}
     for stp in steps:
         for b in stp.binds.values():
             if b[0] == 'vlight':
                 vl[b[1]] = b[2]
     if vl:
-        why, heavy = _settle_vlight(kit, vl, _recorded_vlight(rec))
+        why, heavy = _settle_vlight(kit, vl)
         if why:
             if heavy:
                 _session()['heavy'][kit.sig] = (kit.ntris, why)
@@ -1166,24 +1546,28 @@ def _build(rec, frame_last, chain_last):
     return kit, None
 
 
-def _recorded_vlight(rec):
-    """material id -> the corner-light image the recorded refine
-    uploaded (shade_frame leaves it on the record's note while a frame
-    records): the probe's 'before' picture, already paid for."""
-    out = {}
-    for _tex, kind, payload in rec.notes.values():
-        if kind == 'vlight' and payload is not None and len(payload) > 3 \
-                and payload[3] is not None:
-            out[int(payload[0])] = payload[3]
-    return out
-
-
-def _settle_vlight(kit, specs, recorded=None):
+def _settle_vlight(kit, specs):
     """Vertex- and face-rate passes read a corner-light texture the CPU
-    computes. Where a moved camera gives the SAME texture (no specular,
-    no view-dependent term in the material) it is uploaded once and
-    kept; where it differs it is rebuilt per motion frame, and that
-    costs the main thread what the probe just measured.
+    computes: the full lighting at each corner, the same numbers the
+    CPU's own picture stands on. It is made again for EVERY motion frame
+    (Kit._submit), by the function the full frame calls, and that costs
+    the main thread what this measures.
+
+    R255 (review). The first form of this asked whether the texture
+    follows the camera at all: it compared the refine's own with one
+    made at a camera 0.37 rad away, and kept the texture for the kit's
+    whole life when the two were equal. Equality at two eyes is not
+    independence of the eye. Two-Sided Lighting (on by default) turns a
+    normal that faces away, and a vertex normal near a silhouette faces
+    away from one side only; a highlight is exactly zero for every eye
+    on the dark side of its lobe. Twenty of the twenty-five vertex- and
+    face-rate presets that arm on the demo scene kept a corner light
+    that way and replayed the resting side's light from the far side
+    (6.6 to 10.2 % of the frame), unseen by the audits, which pass at
+    nearby rests. Nothing in the tree can say "this material's light
+    reads no eye" (the list of what does is long: the flip, every
+    model's view term, sheen, rim and Fresnel, the cel family, fog, the
+    material's own graph), so nothing is kept.
 
     Returns (why, heavy): (None, False) when the kit can go to its
     trial; else the reason, and whether it is a verdict on the SCENE'S
@@ -1191,60 +1575,37 @@ def _settle_vlight(kit, specs, recorded=None):
     same structure asks again) rather than on the structure.
 
     Bounded twice, because the viewport starts no frame while a kit is
-    being armed: the per-frame materials stop the probe the moment their
-    measured cost passes the step budget, and the whole probe stops at
-    SETTLE_BUDGET_MS. `recorded` holds the images the refine itself
-    uploaded (the camera is the refine's), so a material costs one
-    lighting run here, not two."""
+    being armed: the measure stops the moment the cost passes the step
+    budget, and altogether at SETTLE_BUDGET_MS."""
     import time
 
-    from ..core import render as R
     from . import shade as GS
-    job0, st = kit.job, kit.settings
-    scene = job0.scene
-    cam0 = scene.camera
-    if cam0 is None:
+    job0 = kit.job
+    if job0.scene.camera is None:
         return None, False
-    recorded = recorded or {}
     t_start = time.perf_counter()
     dyn_ms = 0.0
-    dyn_n = 0
     try:
-        scene.camera = _perturbed(cam0)
-        view, _p, vp, eye = R.view_setup(scene, st, kit.width, kit.height)
-        job1 = R.ShadeJob(scene, st, job0.textures, job0.bvh, view, eye,
-                          kit.width, kit.height)
-        job1.vp, job1.ss = vp, 1
-        for n_done, (mat, spec) in enumerate(specs.items()):
+        for n_done, (_mat, spec) in enumerate(specs.items()):
             spent = (time.perf_counter() - t_start) * 1000.0
             if spent > SETTLE_BUDGET_MS:
-                return (f'asking whether the corner light follows the '
-                        f'camera took {spent:.0f} ms for {n_done} of '
+                return (f'measuring what the corner light costs a moving '
+                        f'frame took {spent:.0f} ms for {n_done} of '
                         f'{len(specs)} vertex-rate materials at '
                         f'{kit.ntris} triangles (the limit is '
                         f'{SETTLE_BUDGET_MS:.0f})'), True
             t0 = time.perf_counter()
-            b = GS._vlight_image(job1, spec)
-            one_ms = (time.perf_counter() - t0) * 1000.0
-            a = recorded.get(int(mat))
-            if a is None:
-                a = GS._vlight_image(job0, spec)
-            if a.shape == b.shape and np.array_equal(a, b):
-                kit.vstatic[mat] = device.upload(a)
-                continue
-            dyn_ms += one_ms
-            dyn_n += 1
+            GS._vlight_image(job0, spec)
+            dyn_ms += (time.perf_counter() - t0) * 1000.0
             if dyn_ms > STEP_BUDGET_MS:
-                return (f'the corner light of {dyn_n} vertex-rate '
-                        f"material{'s' if dyn_n != 1 else ''} follows the "
-                        f'camera and costs {dyn_ms:.0f} ms of CPU work a '
-                        f'frame at {kit.ntris} triangles (the budget is '
-                        f'{STEP_BUDGET_MS:.0f})'), True
+                n = n_done + 1
+                return (f'the corner light of {n} vertex-rate '
+                        f"material{'s' if n != 1 else ''} is relit for "
+                        f'each camera and costs {dyn_ms:.0f} ms of CPU '
+                        f'work a frame at {kit.ntris} triangles (the '
+                        f'budget is {STEP_BUDGET_MS:.0f})'), True
     except Exception as exc:                                    # noqa: BLE001
-        return f'the corner light could not be probed ({exc})', False
-    finally:
-        scene.camera = cam0
-        R.view_setup(scene, st, kit.width, kit.height)
+        return f'the corner light could not be measured ({exc})', False
     return None, False
 
 
@@ -1268,7 +1629,8 @@ def _calibrate(kit, out):
                exception before the driver was asked anything) -- this
                structure's verdict
     'view'     too little of the scene is in view to tell one
-               orientation from another -- nobody's verdict: the next
+               orientation from another, or the main thread did not
+               pick the trial up in time -- nobody's verdict: the next
                refine asks again
     """
     sess = _session()
@@ -1295,6 +1657,10 @@ def _calibrate(kit, out):
             ok, info = kit.draw(None, out, read_ids=True)
             if not ok:
                 line = str(info).splitlines()[0]
+                if kit.timeout:
+                    # R255 (review): a busy main thread is no verdict on
+                    # the frame or on the driver
+                    return 'view', f'the main thread was busy ({line})'
                 if kit.at == 'mesh':
                     return 'door', f'the geometry pass failed ({line})'
                 return 'frame', (f'the frame could not be prepared for '
@@ -1350,11 +1716,13 @@ def trial(kit, out):
         return why
     why = None
     heavy = False
+    busy = False
     if kit.check is not None:
         at, mid, final = kit.check
         ok, info = kit.draw(None, out, read_after=at)
         if not ok:
             why = f'the replay failed ({str(info).splitlines()[0]})'
+            busy = kit.timeout
         else:
             share = _differ_share(info['mid'], mid)
             if share > TRIAL_SHARE:
@@ -1375,7 +1743,14 @@ def trial(kit, out):
                 if ok2:
                     prep = min(prep, kit.prep_ms)
                 kit.slow = 0
-                if prep > STEP_BUDGET_MS:
+                if not ok2 and kit.timeout:
+                    # R255 (review): the second measure never ran (a
+                    # busy main thread), and the cold one alone must
+                    # not become a verdict on the scene's size
+                    busy = True
+                    why = (f'the replay failed '
+                           f'({str(_i2).splitlines()[0]})')
+                elif prep > STEP_BUDGET_MS:
                     heavy = True
                     why = (f'a motion frame needs {prep:.0f} ms of CPU '
                            f'work on the main thread at {kit.ntris} '
@@ -1383,7 +1758,11 @@ def trial(kit, out):
                            f'{STEP_BUDGET_MS:.0f})')
     kit.check = kit.cpu_ids = None
     if why:
-        if heavy:
+        if busy:
+            # R255 (review): the main thread did not pick the replay up
+            # in time. Nobody's verdict: the next refine asks again
+            kit.scope = 'view'
+        elif heavy:
             # a verdict on the scene's size: a lighter scene of the same
             # structure is tried again
             kit.scope = 'size'
@@ -1417,6 +1796,19 @@ def audit(kit, rec, out):
         return None
     ok, info = kit.draw(None, out, read_after=first[0])
     if not ok:
+        if kit.timeout:
+            # R255 (review): the main thread was busy. Nothing was
+            # compared, so nothing is concluded: the kit stays, and the
+            # audit is still owed at the next rest
+            return None
+        if kit.declined:
+            # R255 (second review): the kit itself declined this view
+            # while preparing it (a material with no pass inside it, a
+            # plan that left). Nothing was drawn, so nothing about the
+            # STRUCTURE is known: filed as "the replay failed", a rest
+            # on such a view switched the road off for the session, also
+            # from the views it had armed at
+            return _Declined(str(info).splitlines()[0])
         why = f'the replay failed ({str(info).splitlines()[0]})'
     else:
         share = _differ_share(info['mid'], first[1])
@@ -1428,6 +1820,46 @@ def audit(kit, rec, out):
         _session()['trusted'].discard(kit.sig)
         return why
     kit.audits_left -= 1
+    return None
+
+
+class _Declined(str):
+    """An audit's answer when the kit declined the view itself: the kit
+    goes, by this reason, and nothing is remembered."""
+    __slots__ = ()
+
+
+def _no_longer(kit, rec, frame_last, chain_last):
+    """Why the refine `rec` records is not one `kit` can stand for any
+    more, or None: the GPU refused to shade it, it is a frame no kit is
+    built from, its plan is another one, or its own view could show a
+    material the kit has no pass for."""
+    sh = rec.meta.get('shade')
+    ra = rec.meta.get('raster')
+    if sh is None:
+        # the GPU was asked and REFUSED this view (the frame marked the
+        # planner's reason on its own record) -- or nothing was shaded
+        # at all: a view that turned to the empty backdrop reaches no
+        # shading stage, refuses nothing, and leaves the kit as it was
+        said = rec.meta.get('gpu_refused')
+        return _cpu_shade_reason(said) if said is not None else None
+    if ra is None:
+        return 'the frame has no camera raster on record'
+    if rec.meta.get('hidden_refused'):
+        return _hidden_reason(rec.meta['hidden_refused'])
+    why = _frame_refusal(sh, ra, sh['job'].settings,
+                         dict(frame_last or {}), dict(chain_last or {}))
+    if why:
+        return why
+    if tuple(hash(p[2]) for p in sh['passes']) != kit.pass_sig:
+        return 'the frame plan changed'
+    for why_u, box in kit.unplanned:
+        # (second review) the refine's OWN view holds one of the kit's
+        # boxes -- the material is hidden behind something, or the
+        # refine would not have kept its GPU. The kit would decline
+        # this view, so it is retired here, by the view's name
+        if _box_in_view(box, sh['job'].vp, kit.margin):
+            return why_u
     return None
 
 
@@ -1462,9 +1894,37 @@ def arm(rec, frame_last, chain_last, out, prior=None):
     if _session()['dead']:
         LAST.update(status='refused', why=_session()['dead'])
         return None, _session()['dead']
+    if prior is not None and prior.dead is None \
+            and rec.meta.get('redrawn'):
+        # (second review) a refine drawn twice after a first attempt
+        # that failed for no reason of its own: its record is two
+        # attempts' events, so nothing is audited against it and
+        # nothing is concluded. The kit stays as it was
+        LAST.update(status='armed', why='', passes=len(prior.steps),
+                    skipped=prior.skipped)
+        return prior, None
     if prior is not None and prior.dead is None:
+        # R255 (review): the kit stands only while the refines that
+        # follow its motion are frames the hardware can redraw. One that
+        # shaded on the CPU (a material without a pass came into view,
+        # the driver refused the frame) or that a kit could not be built
+        # from leaves no record to audit against, and keeping the kit
+        # there kept a road the standard one had just refused
+        gone = _no_longer(prior, rec, frame_last, chain_last)
+        if gone:
+            prior.release()
+            _say(f'real-time navigation: this frame takes the standard '
+                 f'road ({gone})')
+            LAST.update(status='refused', why=gone)
+            return None, gone
         if prior.audits_left > 0 and prior.frames > 0:
             why = audit(prior, rec, out)
+            if isinstance(why, _Declined):
+                prior.release()
+                _say(f'real-time navigation: this frame takes the standard '
+                     f'road ({why})')
+                LAST.update(status='refused', why=str(why))
+                return None, str(why)
             if why:
                 prior.release()
                 _say(f'real-time navigation is off for this frame '

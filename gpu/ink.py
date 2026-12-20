@@ -1347,6 +1347,12 @@ def apply(scene, gbuf, img, st, tables, md=None, vp=None, proj=None,
                                            lambda: pack_tri_fn(mesh)[0])
         store['depth'] = device.upload(pack_depth(gbuf, cov, md))
         store['lut'] = device.upload(p['lut'])
+        # R255 (review): a frame being recorded is told what these two
+        # are -- the outline's depth and edge field, made on the CPU from
+        # this frame's own G-buffer -- so the real-time kit refuses an
+        # outlined frame by the feature's name, not by a sampler's
+        device.note(store['depth'], 'ink')
+        device.note(store['lut'], 'ink')
         _frame_tex = None
         if frame is not None and getattr(frame, 'live', False) and \
                 int(frame.width) == W and int(frame.height) == H:
