@@ -4687,6 +4687,118 @@ def _held_constant(nodes, sock):
         return True, None
 
 
+#: R255 (third reading): the nodes whose output is ONE value for the whole
+#: surface by the node's TYPE, on both roads -- the Value node
+#: (nodeeval.n_value, emit.e_value) and its twin for a colour socket, the
+#: RGB node (n_rgb, e_rgb)
+CONSTANT_NODES = ('ShaderNodeValue', 'ShaderNodeRGB')
+
+
+def _fed_from(nodes, sock):
+    """The output an input socket is fed from, behind Reroutes: (node id,
+    output index, that node's bl_idname), or None for a socket that is
+    not linked. A Reroute fed by nothing answers for itself."""
+    link = (sock or {}).get('link')
+    if not link:
+        return None
+    hops = 0
+    while True:
+        src = (nodes or {}).get(link[0]) or {}
+        kind = str(src.get('bl_idname', ''))
+        ahead = ((src.get('inputs') or [{}])[0] or {}).get('link') \
+            if kind == 'NodeReroute' and hops < 64 else None
+        if not ahead:
+            try:
+                return link[0], int(link[1]), kind
+            except (TypeError, ValueError, IndexError):
+                return link[0], 0, kind
+        hops += 1
+        link = ahead
+
+
+def _can_vary(nodes, sock):
+    """Whether what an input socket holds can differ between two points
+    of the surface. Decided from the tree, never from the probed
+    fragments: _held_constant's idiom, for a socket of any kind.
+
+    Unlinked, it is the socket's own default; fed by a Value or an RGB
+    node (through Reroutes), that node's constant. Anything else linked
+    is taken to vary -- an image, a mask, arithmetic over them, and
+    equally a chain that happens to compute a constant, which only
+    sampling could tell."""
+    src = _fed_from(nodes, sock)
+    return src is not None and src[2] not in CONSTANT_NODES
+
+
+def varying_feeds(graph, values):
+    """What can vary across the surface under `graph`'s Surface, read
+    from the tree: (feeds, blends). R255 (third reading).
+
+    `feeds` lists (source, node, socket) for every input socket, of every
+    shader node the Surface is built from, that is linked to something
+    which can vary (_can_vary) -- a Diffuse BSDF's Roughness, a master
+    shader's Specular Level, a Mix Shader's Fac. `source` is the output
+    behind the link, (node id, output index), through Reroutes: two
+    sockets fed by one output hold one value, and are listed under one
+    source. `blends` counts the nodes that take other shader nodes in
+    (Reroutes are not counted): what they weigh their sides by is theirs
+    -- a Max Top/Bottom's normal, a Max Double Sided's facing -- and is
+    in no socket.
+
+    The shader nodes are told from colour chains by the evaluator's own
+    output cache, `values` ((node id, output index) -> value), as in
+    lobe_route_block: an output that evaluated to a closure is a shader
+    node, and is walked through the sockets that take closures in.
+    Everything else linked to one is a feed, or a constant. A colour
+    wired straight into a shader socket (nodeeval.link_closure's implicit
+    Emission) is a feed of the node that holds the socket, the Material
+    Output included."""
+    from ..core.nodeeval import Closure
+    nodes = (graph or {}).get('nodes', {})
+
+    def closure(link):
+        try:
+            return bool(link) and isinstance(
+                values.get((link[0], int(link[1]))), Closure)
+        except (TypeError, ValueError, IndexError):
+            return False
+
+    out = nodes.get((graph or {}).get('output'))
+    feeds = []
+    blends = 0
+    seen = set()
+    stack = []
+    if out is not None:
+        # the one socket evaluate_surface reads: the first called Surface
+        stack += [(out, [sk for sk in out.get('inputs', ())
+                         if sk.get('name') == 'Surface'
+                         or sk.get('identifier') == 'Surface'][:1])]
+    while stack:
+        node, socks = stack.pop()
+        below = []
+        takes = False
+        for sk in socks:
+            link = sk.get('link')
+            if not link:
+                continue
+            if closure(link):
+                takes = True
+                if link[0] not in seen:
+                    seen.add(link[0])
+                    child = nodes.get(link[0]) or {}
+                    below.append((child, list(child.get('inputs', ()))))
+                continue
+            if _can_vary(nodes, sk):
+                src = _fed_from(nodes, sk)
+                feeds.append(((src[0], src[1]), node, sk))
+        if takes and node is not out and \
+                str(node.get('bl_idname', '')) != 'NodeReroute':
+            blends += 1
+        # (depth first, the sockets in their own order)
+        stack += reversed(below)
+    return feeds, blends
+
+
 def _shader_sides(node, idname, values, nodes=None):
     """(links, adds, lone_ok, varies) of one compositor node: the link of
     each of its shader sockets that carries weight (None where the socket
