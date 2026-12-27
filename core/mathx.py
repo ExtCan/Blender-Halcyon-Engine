@@ -5,6 +5,7 @@ renderer testable outside Blender and lets the whole pipeline be exercised
 by the test harness.
 """
 
+import sys
 import zlib
 
 import numpy as np
@@ -64,6 +65,44 @@ def held_digest(holder, a):
     except Exception:                                           # noqa: BLE001
         pass
     return d
+
+
+def refs_beside_the_callers(x):
+    """How many references to `x` there are beside the ONE name the
+    caller holds it by; None where the interpreter cannot say.
+
+    R255 (third review). Two caches ask it of the arrays they hold --
+    the texture cache of a texture that is its own array, the pixel
+    cache of an image the budget would drop -- because "is anybody else
+    holding this?" is what decides whether keeping it costs anything
+    and whether dropping it frees anything, and a weak reference cannot
+    answer for an array the cache itself holds."""
+    if _REFS_OF_ONE_NAME is None:
+        return None
+    return sys.getrefcount(x) - _REFS_OF_ONE_NAME
+
+
+def _refs_of_one_name():
+    """What sys.getrefcount reads, through refs_beside_the_callers, for
+    an object held by one name of the caller and nothing else: measured,
+    not assumed (it is an implementation's own number: the argument and
+    the parameter count on this CPython, and need not on the next)."""
+    global _REFS_OF_ONE_NAME
+    try:
+        _REFS_OF_ONE_NAME = 0
+        probe = object()
+        _REFS_OF_ONE_NAME = refs_beside_the_callers(probe)
+        second = [probe]
+        if refs_beside_the_callers(probe) != len(second):
+            # (a count that does not follow a reference is no count)
+            _REFS_OF_ONE_NAME = None
+    except Exception:                                           # noqa: BLE001
+        _REFS_OF_ONE_NAME = None
+    return _REFS_OF_ONE_NAME
+
+
+_REFS_OF_ONE_NAME = None
+_refs_of_one_name()
 
 
 #: R255: the last arrays `extent` measured --

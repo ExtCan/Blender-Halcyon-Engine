@@ -1040,7 +1040,8 @@ was older than the release it says so.
   The prepared Texture IS the exported array there (no size limit, format,
   compression or decode), so the cache entry kept the array alive and the
   weak reference of the first fix never fell: 32 earlier frames of a movie
-  texture, 2,048 MB for a 2048-pixel one, where 1.92.0 kept none. A newer
+  texture, 2,048 MB for a 2048-pixel one (1.92.0 held between none and 29,
+  emptying its cache every thirty frames: section 6c's reading). A newer
   array of the same image under the same settings supersedes the entries
   the frame in hand does not use (`test_o8`).
 - **A Generated image made again was served as first read**, in every
@@ -1190,6 +1191,41 @@ rate, the same on 1.92.0 (`Mix` at 0.5 of two Diffuse BSDFs in k/10
 colours; nothing with colours off the boundary), which is the two
 devices rounding a tie their own way and is listed under "Not proven". On the tree this reading began with, seven engaged apart (five of
 them master shaders under an empty socket, up to 2.8).
+
+## 6c. A third reading, and the first field tests
+
+Two more readers took the fixes of 6b that nobody had read twice (the CPU
+road's caches; the late changes to the materials and the viewport), each on
+a frozen copy of the tree with scripts of its own: eighteen findings, three
+of them major and all three older than this release (the punch-through
+memo's key, the GPU plan's texture signature, the screen given another
+view's draft). Fourteen are closed and four are not; the CHANGELOG's "What a
+third reading found" lists each with its numbers and its test, and "Not
+right yet" the four.
+
+Then the pre-release met Blender and a graphics card for the first time,
+on the owner's machine ("What the first field tests found"):
+
+- a new default scene arms and reads `on -- 2ms a moving frame`;
+- the first real scene (321,719 triangles at 2827 x 879, ray tracing on, a
+  Bryce sky) is refused by name for its sky, with its ray-traced
+  reflections behind that; rebuilt from its .blend for the suite's
+  stand-ins it gives the same line, and arms with a plain sky and the
+  reflections at 0;
+- with the sky plain and ray tracing off the trial itself refused it:
+  `the hardware G-buffer differs from the CPU's on 0.4% of pixels
+  (barycentric gap 0.307)`. `_ids_share` held every pixel's barycentrics to
+  0.02 by the frame's largest gap; a driver's sub-pixel vertex grid moves
+  them by tenths across a triangle a few hundredths of a pixel wide. It now
+  compares the surface POINT the two G-buffers name at every pixel both
+  cover, within `POINT_PX` pixels' width at that depth plus `POINT_TOL` of
+  the scene's size (`test_b1`). The same measure closes the three checks
+  that failed on the macOS runners (a shared-edge tie is one surface
+  point). With it the scene armed there: `on -- 15 ms a moving frame` at
+  321,719 triangles and 2827 x 879.
+
+The suite on this tree: 16,289 checks pass and the same 32 need the 1.89.0
+zip (16,321 in all).
 
 ## Neutrality
 
