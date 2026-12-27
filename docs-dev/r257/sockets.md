@@ -543,48 +543,59 @@ the same material is 5.0e-06 from the CPU's frame.
 
 ## Neutrality
 
-(The counts of this section and of the suite's table below are of the tree
-before 2i's second step, the Multiply Add branch on the CPU device. The
-same two runs on the final tree were going when this was committed, and
-their counts replace these.)
+**Every frame the suite renders, on two trees at a time.**
+`core/render.render` was wrapped to record, for each call, a fingerprint of
+what it was asked (the scene and the settings, blind to what earlier
+renders left on them), the device, and a hash of the frame it returned;
+the whole of `tests/run_all` was then run on a checkout of HEAD, on the
+tree before 2i's second step, and on the final tree. The wrapper only
+observes (two tests that read `render`'s own source fail under it, on every
+tree alike; the run that counts, below, is the plain one).
 
-**Every frame the suite renders, on both trees.** `core/render.render` was
-wrapped, on a checkout of HEAD and on this tree, to record for each call a
-fingerprint of what it was asked (the scene and the settings, blind to what
-earlier renders left on them), the device, and a hash of the frame it
-returned; the whole of `tests/run_all` was then run on each. The wrapper
-only observes (two tests that read `render`'s own source fail under it, on
-both trees alike; the run that counts, below, is the plain one).
+HEAD against the final tree:
 
-| | HEAD | this tree |
+| | HEAD | the final tree |
 | --- | --- | --- |
-| frames recorded | 9,449 | 9,819 |
-| distinct requests | 7,141 | 7,507 |
+| frames recorded | 9,449 | 9,825 |
+| distinct requests | 7,141 | 7,513 |
 
-- All 7,141 requests of HEAD are made on this tree too: 5,941 on the CPU
-  device, 1,200 on the GPU device (707 of the latter's frames engaged, the
-  others fell to the CPU, which is neutrality of the fallback too).
+- All 7,141 requests of HEAD are made on the final tree too: 5,941 on the
+  CPU device, 1,200 on the GPU device (707 of the latter's frames engaged,
+  the others fell to the CPU, which is neutrality of the fallback too).
 - **CPU device: 5,941 of 5,941 requests return the same bits** (7,726
-  frames).
+  frames). No frame of HEAD's suite holds a Multiply Add, so the CPU
+  device's one change is in none of them.
 - **GPU device: 1,194 of 1,200 return the same bits** (1,717 frames). The
   six that do not are the six graphs of R256's `test_s8` that 2j is about --
   a vector output on a Principled BSDF's Roughness, Metallic, Specular IOR
   Level and Alpha (a cut-out, Transparency: None, Blend) -- which HEAD
   refused or shaded as layers on the CPU, and which `test_p1` now holds as
   frames of the card.
-- The 366 requests this tree makes and HEAD does not are the new module's.
+- The 372 requests the final tree makes and HEAD does not are the new
+  module's.
 - So no existing test of the suite rendered either fault: not one frame of
   a decal combine over a colour with an alpha, nor of a vector on a number
   socket, changed bits -- there was none.
+
+The tree before 2i's second step against the final tree, which is the CPU
+device's change alone:
+
+- 7,507 requests are made on both: 6,124 on the CPU device, 1,383 on the
+  GPU device.
+- **CPU device: 6,122 of 6,124 return the same bits.** The two that do not
+  are the two Multiply Add graphs `test_v4` rendered before and after (its
+  Vector on a colour, its Value on a number).
+- GPU device: 1,381 of 1,383 return the same bits; the two that do not are
+  the same two graphs, refused before and engaged now.
 
 This counts the frames that go through `render()`. The tests that drive
 `gpu.shade.plan_frame` and `simulate` themselves are held by their own
 pins, which all pass.
 
-Beside it: no file under `core/` is touched; in the sweep of 2d no row
-changed class but the 154; of the 162 looks of 1e, the 84 that were the
-CPU's frame or a refusal are what they were; and the random sweep above
-moved nothing it should not have.
+Beside it: under `core/` one branch of one node is new and nothing else is
+touched; in the sweep of 2d no row changed class but the 154; of the 162
+looks of 1e, the 84 that were the CPU's frame or a refusal are what they
+were; and the random sweep above moved nothing it should not have.
 
 ## Pins changed
 
@@ -606,20 +617,20 @@ evaluator's old answer, then, with 2i's second step, to hold the two
 devices to each other and to a Multiply node feeding an Add node; all
 eight of its checks fail on the tree between the two steps.
 
-**The full suite**, `python3 -m halcyon.tests.run_all`, 40 minutes on this
-machine:
+**The full suite**, `python3 -m halcyon.tests.run_all`, 36 to 40 minutes on
+this machine:
 
 | | checks | pass | fail |
 | --- | --- | --- | --- |
 | HEAD | 15,965 | 15,933 | 32 |
-| this tree | 16,160 | 16,128 | 32 |
+| the tree before 2i's second step | 16,160 | 16,128 | 32 |
+| the final tree | 16,163 | 16,131 | 32 |
 
-The 32 are the same 32, line for line: each is "the 1.89.0 zip is beside
-the package", the shipped 1.89.0 that the `test_r251` modules pin their
-defaults against and that is not in this checkout, so those pins do not run
-here.
-Nothing else fails on either tree. The difference in checks is the new
-module's 207 less the 12 that left `test_s8`.
+The 32 are the same 32 on all three, line for line: each is "the 1.89.0 zip
+is beside the package", the shipped 1.89.0 that the `test_r251` modules pin
+their defaults against and that is not in this checkout, so those pins do
+not run here. Nothing else fails on any of the three. The difference in
+checks is the new module's 210 less the 12 that left `test_s8`.
 
 ## Not proven, and what is left
 

@@ -152,14 +152,14 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 - **Nothing else moves.** Every frame the suite renders was recorded on
   1.94.0 and on this release and matched by what was asked of it: 7,141
   requests on both, 5,941 on the CPU device and 1,200 on the GPU device. All
-  5,941 CPU frames are the same bits. 1,194 of the 1,200 GPU frames are the
-  same bits, and the six that are not are the Principled looks above, which
-  1.94 refused. (Counted before the Multiply Add change; no frame of that
-  comparison holds the operation, and the recount on the final tree was
-  running when this was committed.)
-  Of 320 random master-family materials under random settings, 267 are what
-  they were (149 on the card, 118 refused), the 52 that drew another picture
-  draw the CPU device's, and one was apart before and after in a state the
+  5,941 CPU frames are the same bits (no frame of 1.94.0's suite holds a
+  Multiply Add). 1,194 of the 1,200 GPU frames are the same bits, and the
+  six that are not are the Principled looks above, which 1.94 refused. The
+  same comparison across the Multiply Add change alone: of 6,124 CPU
+  requests, the two whose bits move are the two Multiply Add graphs. Of 320
+  random master-family materials under random settings, 267 are what they
+  were (149 on the card, 118 refused), the 52 that drew another picture draw
+  the CPU device's, and one was apart before and after in a state the
   exporter does not write.
 - **No setting is new**, and no file changes meaning.
 
