@@ -5128,7 +5128,16 @@ def lobe_vote_gate(graph):
 
     Every tree this names has its vote read into the plan's signature
     (gpu/shade._vote_sig): one evaluation of the graph at 64 points a
-    frame, and a view that votes otherwise plans again."""
+    frame, and a view that votes otherwise plans again.
+
+    R255 (third review): asked of every material at every frame, and its
+    answer is not kept between frames -- 6 microseconds a material,
+    where one vote is 600. A graph can be edited in place with nothing
+    on it that says so (the suite does it), so a memo by the graph's
+    identity would answer for a tree that is gone; and a key of its
+    text (the repr gpu/shade._mat_sig takes) is exact only while every
+    value in the graph is Python's own: a NumPy array prints eight
+    digits of a socket default this function reads to the last."""
     nodes = (graph or {}).get('nodes') or {}
     masters = [node for node in nodes.values()
                if str((node or {}).get('bl_idname', '')) in MASTER_NODES]

@@ -467,8 +467,15 @@ _PIXEL_LIMIT = 24                # images kept whatever their size ...
 #: begins (image_export_begins): what the export that just ended read
 #: stays, whatever its size -- the exported scene holds those very
 #: arrays, so dropping them would free nothing -- and of the rest the
-#: least recently read leave until the whole fits the budget
+#: least recently read leave until the whole fits the budget.
+#: R255 (third review): "the export that just ended" is not always the
+#: scene in hand's (a material thumbnail is an export too), so the
+#: reason is a rule of its own now -- an array a live scene still holds
+#: stays, however many exports ago it was read -- and the window is two
+#: exports, not one (_pixel_trim)
 _PIXEL_BYTES = 768 << 20
+#: how many exports back a read spares an image from the bound
+_PIXEL_SPARED = 2
 #: R255 (second review): cache key -> the export that read it last, and
 #: the export in hand (a count of image_export_begins calls)
 _PIXEL_READ = {}
@@ -499,24 +506,73 @@ def image_export_begins():
 
 
 def _pixel_trim():
-    """(under _PIXEL_LOCK) Drop the least recently read images that the
-    export which just ended did not read, until what is held fits
-    _PIXEL_BYTES or no more than _PIXEL_LIMIT images are left."""
+    """(under _PIXEL_LOCK) Drop the least recently read images that
+    neither of the last two exports read and that nobody else holds,
+    until what is held fits _PIXEL_BYTES or no more than _PIXEL_LIMIT
+    images are left.
+
+    R255 (third review). "Never costs the scene in hand an image" was
+    true of one scene exported back to back, and of nothing else: every
+    export counts as "the export that just ended", a material
+    thumbnail's among them, so after a thumbnail the viewport's own
+    images -- read one export earlier -- were open to the bound. A
+    scene of 49 images of 1024 pixels (784 MB against 768) read two of
+    them out of Blender again after every thumbnail: two new arrays,
+    and two textures prepared again downstream. Two rules now, the
+    second review's reason and a wider window:
+
+    - the reason given for sparing an export's images was that its
+      scene holds those very arrays, so that dropping them frees
+      nothing. That is asked of the arrays themselves: one that somebody
+      outside this cache still holds -- a viewport's scene, however
+      many exports ago it was read and whatever came between -- stays.
+      The texture cache's own textures are not somebody
+      (render.texture_cache_refs has the why);
+    - an export whose scene nobody keeps (an F12, a script's) has no
+      holder to ask, so what the last TWO exports read stays: one other
+      export between two of a scene costs it nothing.
+
+    What neither rule spares is bound as before; where the interpreter
+    cannot count references the second rule stands alone."""
     if len(_PIXEL_ORDER) <= _PIXEL_LIMIT:
         return
     held = sum(int(getattr(v, 'nbytes', 0)) for v in _PIXEL_CACHE.values())
     if held <= _PIXEL_BYTES:
         return
-    last = _PIXEL_EXPORT[0] - 1
+    recent = _PIXEL_EXPORT[0] - _PIXEL_SPARED
+    held_elsewhere = _pixel_holders()
     for k in list(_PIXEL_ORDER):
         if len(_PIXEL_ORDER) <= _PIXEL_LIMIT or held <= _PIXEL_BYTES:
             break
-        if _PIXEL_READ.get(k, 0) >= last:
+        if _PIXEL_READ.get(k, 0) >= recent or held_elsewhere(k):
             continue
         gone = _PIXEL_CACHE.pop(k, None)
         _PIXEL_ORDER.remove(k)
         _PIXEL_READ.pop(k, None)
         held -= int(getattr(gone, 'nbytes', 0))
+
+
+def _pixel_holders():
+    """(under _PIXEL_LOCK) A function that says whether anybody but this
+    cache holds the array cached under a key. It answers False where
+    that cannot be told (no reference count on this interpreter, no
+    answer from the texture cache): the bound then is what it was."""
+    try:
+        from .core import mathx
+        from .core import render
+        textures = render.texture_cache_refs()
+    except Exception:                                           # noqa: BLE001
+        return lambda _key: False
+
+    def held_elsewhere(key):
+        array = _PIXEL_CACHE.get(key)
+        if array is None:
+            return False
+        # beside this one name for it: the cache's own entry, what the
+        # texture cache's own textures hold -- and anybody else
+        n = mathx.refs_beside_the_callers(array)
+        return n is not None and n - 1 - textures.get(id(array), 0) > 0
+    return held_elsewhere
 
 
 def _file_stamp(image):
@@ -541,6 +597,34 @@ def _file_stamp(image):
         return None
 
 
+def _packed_stamp(image):
+    """('packed', the size in bytes of each of the image's packed files)
+    for an image that holds its file inside the .blend, else None.
+
+    R255 (third review). What moves when a packed image is painted and
+    saved: Blender packs the edited buffer again, and the new file is
+    another length (a PNG of other pixels compresses to other bytes).
+    Two attribute reads an image, never the bytes -- `packed_file.data`
+    would copy the whole file on every export. It is what the file
+    stamp is to a file on disk, and as blind where that is: a save that
+    leaves every packed size where it was (an uncompressed format)
+    looks unchanged. Asked for defensively: a packed file that tells no
+    size is a size of None, and a stand-in image has none of this."""
+    try:
+        one = getattr(image, 'packed_file', None)
+        if one is None:
+            return None
+        files = [getattr(f, 'packed_file', None)
+                 for f in (getattr(image, 'packed_files', None) or ())]
+        sizes = []
+        for f in (files or [one]):
+            size = getattr(f, 'size', None)
+            sizes.append(None if size is None else int(size))
+        return ('packed',) + tuple(sizes)
+    except Exception:                                           # noqa: BLE001
+        return ('packed',)
+
+
 def _pixel_made_of(image, src):
     """What decides an image's pixels besides its file, for the cache
     key: the alpha mode, and for a Generated image its recipe.
@@ -554,8 +638,18 @@ def _pixel_made_of(image, src):
     scene of 25 images or more read the truth on every export all the
     same; the cache that keeps them served the first read for the rest
     of the session. Every attribute is asked for defensively: a stand-in
-    image has none of them."""
+    image has none of them.
+
+    R255 (third review): and for a PACKED image, what its packed file
+    gives without the pixels being read (_packed_stamp). Such an image
+    has no file stamp, so painted and saved between two exports -- no
+    export saw it dirty -- it kept every field of the key and was
+    served as first read (0.25 where the image held 0.75, at any number
+    of images). An image that is not packed is keyed as it was."""
     alpha = str(getattr(image, 'alpha_mode', '') or '')
+    packed = _packed_stamp(image)
+    if packed is not None:
+        alpha = (alpha, packed)
     if src != 'GENERATED':
         return alpha
     color = getattr(image, 'generated_color', None)

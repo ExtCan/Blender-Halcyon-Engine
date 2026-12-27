@@ -45,7 +45,7 @@ milliseconds unless a line says otherwise.
 
 On Device: CPU one kind of picture changes, at F12 and in the viewport: a
 scene that sets an Alpha Threshold, at the Vertex and Face shading rates
-and under the console shading models (section 6c, added after the two
+and under the console shading models (section 6d, added after the
 readings; no shipped preset sets a threshold). On Device: GPU
 the pictures at F12 and at rest change for two kinds of material and no
 other (section 5): a Principled BSDF inside its fences shades on the card
@@ -707,7 +707,7 @@ with it: a Clip+Blend material's alpha under the threshold is kept and
 stippled (`cb_else`, as the layer branch has it: the CPU kept 69 pixels of
 the Ball at Opacity 0.4, the driver none, at every rate); a corner-rate
 pass applies no Alpha Threshold (the CPU's albedo pass has none; 50 pixels
-at Opacity 0.3 under a threshold of 0.5 -- section 6c turns this one
+at Opacity 0.3 under a threshold of 0.5 -- section 6d turns this one
 round: the albedo pass was given the cutoff, and the pass has it at every
 rate again); and the Model 3 node's alpha
 levels (`alpha_steps`), which the albedo pass applies before the law and
@@ -1045,7 +1045,8 @@ was older than the release it says so.
   The prepared Texture IS the exported array there (no size limit, format,
   compression or decode), so the cache entry kept the array alive and the
   weak reference of the first fix never fell: 32 earlier frames of a movie
-  texture, 2,048 MB for a 2048-pixel one, where 1.92.0 kept none. A newer
+  texture, 2,048 MB for a 2048-pixel one (1.92.0 held between none and 29,
+  emptying its cache every thirty frames: section 6c's reading). A newer
   array of the same image under the same settings supersedes the entries
   the frame in hand does not use (`test_o8`).
 - **A Generated image made again was served as first read**, in every
@@ -1094,7 +1095,7 @@ was older than the release it says so.
   that bit: a Clip+Blend material under its threshold (the CPU kept 69
   pixels of the Ball, the driver none), an Alpha Threshold at the corner
   rates and under the console models (50 pixels; closed here from the
-  driver's side, and in 6c from the CPU's, the other way), and the Model 3
+  driver's side, and in 6d from the CPU's, the other way), and the Model 3
   node's alpha levels (10 pixels; refused by name). And a doubled
   declaration the fix's hoist could have left in a decal pass would have
   compiled on the simulator and on no driver: the pass's text is held, and
@@ -1197,7 +1198,42 @@ colours; nothing with colours off the boundary), which is the two
 devices rounding a tie their own way and is listed under "Not proven". On the tree this reading began with, seven engaged apart (five of
 them master shaders under an empty socket, up to 2.8).
 
-## 6c. The Alpha Threshold at every shading rate
+## 6c. A third reading, and the first field tests
+
+Two more readers took the fixes of 6b that nobody had read twice (the CPU
+road's caches; the late changes to the materials and the viewport), each on
+a frozen copy of the tree with scripts of its own: eighteen findings, three
+of them major and all three older than this release (the punch-through
+memo's key, the GPU plan's texture signature, the screen given another
+view's draft). Fourteen are closed and four are not; the CHANGELOG's "What a
+third reading found" lists each with its numbers and its test, and "Not
+right yet" the four.
+
+Then the pre-release met Blender and a graphics card for the first time,
+on the owner's machine ("What the first field tests found"):
+
+- a new default scene arms and reads `on -- 2ms a moving frame`;
+- the first real scene (321,719 triangles at 2827 x 879, ray tracing on, a
+  Bryce sky) is refused by name for its sky, with its ray-traced
+  reflections behind that; rebuilt from its .blend for the suite's
+  stand-ins it gives the same line, and arms with a plain sky and the
+  reflections at 0;
+- with the sky plain and ray tracing off the trial itself refused it:
+  `the hardware G-buffer differs from the CPU's on 0.4% of pixels
+  (barycentric gap 0.307)`. `_ids_share` held every pixel's barycentrics to
+  0.02 by the frame's largest gap; a driver's sub-pixel vertex grid moves
+  them by tenths across a triangle a few hundredths of a pixel wide. It now
+  compares the surface POINT the two G-buffers name at every pixel both
+  cover, within `POINT_PX` pixels' width at that depth plus `POINT_TOL` of
+  the scene's size (`test_b1`). The same measure closes the three checks
+  that failed on the macOS runners (a shared-edge tie is one surface
+  point). With it the scene armed there: `on -- 15 ms a moving frame` at
+  321,719 triangles and 2827 x 879.
+
+The suite on this tree: 16,289 checks pass and the same 32 need the 1.89.0
+zip (16,321 in all).
+
+## 6d. The Alpha Threshold at every shading rate
 
 "Not proven" (below) ended on a question the two readings had filed and
 left: the CPU's corner road applied no Alpha Threshold, the frame pass had
@@ -1334,6 +1370,19 @@ the gate out, the gate asking see-through materials or the two modes it
 does not belong to, strict, each signature field out or the Clip Threshold
 in it for a Blend material -- each fail at least one of them.
 
+**At the merge.** The base branch gained section 6c (the third reading and
+the first field tests, `e9c8458`) while this one was up for review, and
+both had been numbered 6c: this one is 6d. The two changes meet in
+`core/render.py`, `gpu/shade.py`, `gpu/material.py` and
+`tests/test_r255_principled.py` without touching the same statements, and
+the merged code is the base's plus exactly this section's change. On the
+merged tree `test_r255_alpha_threshold` passes its 221 checks,
+`test_r255_principled` its 417 and `test_r255_realtime` its 1,016, the
+seventeen mutants still each fail a test, and the whole suite stands at
+16,510 checks passing with the same 32 needing the 1.89.0 zip
+(16,542 in all). The count at the end of 6c is the tree before this
+section.
+
 ## Neutrality
 
 - **34 of 34 parked viewport frames are the same bits on HEAD and on this
@@ -1360,7 +1409,7 @@ in it for a Blend material -- each fail at least one of them.
   CPU's frame bit for bit.
 - The decal combines' alpha (5c) changes Device: GPU frames under three
   shading models, master shaders included, toward the CPU device's frame.
-- Section 6c changes Device: CPU frames, the one place this round does: a
+- Section 6d changes Device: CPU frames, the one place this round does: a
   material whose Opacity is under a set Alpha Threshold, on the corner
   road. With the threshold at 0 (the default, and every shipped preset)
   the statement is not reached and no frame moves; a material at or above
@@ -1399,7 +1448,7 @@ moving camera, verdicts, the CPU road) and S (what the two readings found).
 `tests/test_r255_principled.py`: 17 tests, 371 checks, sections P to R (the
 Principled BSDF and its fences, the blends that refuse and the ones that
 still engage, a Principled scene and a two-sided one on the real-time
-road). `tests/test_r255_alpha_threshold.py` (section 6c): 11 tests, 221
+road). `tests/test_r255_alpha_threshold.py` (section 6d): 11 tests, 221
 checks where glslangValidator is installed (220 and a note where it is
 not), sections A to C (the CPU device, the GPU device, outside Screen Door
 and the plan). `test_p4` keeps its four Alpha Threshold rows -- they hold
@@ -1490,9 +1539,9 @@ entry.
   answer is the Principled emitter's, per node: refuse the link from the
   socket, or carry it per pixel.
 - **Alpha Threshold at the corner rates** was this list's question about
-  the CPU's pictures; section 6c answers it, and it is not left.
+  the CPU's pictures; section 6d answers it, and it is not left.
 - **The rest of the pixel road's alpha chain at the corner rates.** The
-  albedo pass runs the cutoff and the law (6c) and returns before every
+  albedo pass runs the cutoff and the law (6d) and returns before every
   other step of the pixel road's alpha chain. Measured under Screen Door on
   the demo Ball, the alpha plane at the Pixel rate against the Vertex
   rate: Edge Opacity 0.1 differs on 12 pixels, the Blender Internal node's
@@ -1501,7 +1550,7 @@ entry.
   the code it is in the same place.) Under Sorted Blend and A-Buffer such
   a material is see-through and its layers take the pixel road, so the
   difference is Screen Door's opaque pass and the alpha a hand-built
-  material writes in the opaque pass of the other two. The answer 6c gave
+  material writes in the opaque pass of the other two. The answer 6d gave
   for the threshold is the answer here -- these are per fragment too --
   but it is more than one statement moved: the Edge blend and the Fresnel
   read the BENT normal, which the albedo branch returns before computing,
@@ -1517,7 +1566,7 @@ entry.
   pixels of the Ball at Fresnel 2.0, on 1.92.0 too. The layer branch of
   the pass has the Fresnel term; `_stipple_alpha_lines` does not, and the
   probe does not refuse.
-- **The Alpha Threshold gate of 6c reads the probe.** Like the inert gate
+- **The Alpha Threshold gate of 6d reads the probe.** Like the inert gate
   it stands behind, it asks the sixteen probed fragments: a linked Opacity
   that an export did not flag, reading at or above the threshold there
   and under it elsewhere, engages. Not a new kind of hole -- such a
@@ -1592,7 +1641,7 @@ probe's call of the route rule and its three refusals, `_vote_sig`, the
 upload keys), `gpu/emit.py` (`e_bsdf_principled`),
 `gpu/material.py` (`lobe_route_block` and its three halves,
 `SHADER_COMPOSITORS`, `lobe_vote_gate`, the stipple's alpha lines -- the
-same at every rate since 6c),
+same at every rate since 6d),
 `gpu/sky.py` and `core/sky.py` (one key each), `core/nodeeval.py` (the ramp
 signature), `core/texture.py` (two slots), `gpu/chain.py`
 (one note, the list of CPU stages), `gpu/ink.py` (two notes), `preview.py`
@@ -1601,7 +1650,7 @@ signature), `core/texture.py` (two slots), `gpu/chain.py`
 clock), `export.py` (`_camera_bound`, `object_is_camera`, `hair_eye`,
 `export_clock_into`), `compat.py` (the pixel cache), `core/render.py`
 (`view_setup`, `_object_bounds`, the texture cache, the per-object tables,
-the raster mark, the G-buffer cache key, and for 6c `ShadeJob._alpha_cutoff`
+the raster mark, the G-buffer cache key, and for 6d `ShadeJob._alpha_cutoff`
 with its three callers), `core/raster.py`, `core/mathx.py`,
 `core/lights.py`, `core/softmap.py` (section 4), `core/post.py` (the CPU
 stage list), `core/settings.py`, `core/signal_era.py`, `presets/library.py`,
@@ -1609,6 +1658,6 @@ stage list), `core/settings.py`, `core/signal_era.py`, `presets/library.py`,
 `tests/test_r255_realtime.py`, `tests/test_r255_principled.py` and
 `tests/test_r255_alpha_threshold.py` (new),
 `tests/fakedevice.py`, `tests/test_render.py`, `tests/test_r253_review.py`
-(the three pins above), `tests/run_all.py`, this file. For 6c,
+(the three pins above), `tests/run_all.py`, this file. For 6d,
 `gpu/shade.py` also holds the probe's Alpha Threshold gate and the two
 fields `_mat_sig` gained.
