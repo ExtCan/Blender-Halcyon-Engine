@@ -457,12 +457,18 @@ def _session():
     'refused'  frame structure -> why (a trial or an audit that failed)
     'slow'     frame structure -> (pixels, why): the frame size at which
                the hardware did not keep up (a smaller one still may)
-    'heavy'    frame structure -> (triangles, why, state): the scene
-               size at which the CPU's share of a motion frame was past
-               the budget (a lighter scene still may). `state` is the
-               scene state the verdict was reached in, where its cost
-               is the MATERIALS' as much as the size's (the corner
-               light: _heavy_stands); None for a verdict on size alone
+    'heavy'    frame structure -> (triangles, why) or (triangles, why,
+               two-sided): the scene size at which the CPU's share of a
+               motion frame was past the budget (a lighter scene still
+               may). A frame with a corner light adds the Two-Sided
+               Lighting it was measured under, which decides whether
+               that light is chosen per corner or copied
+               (_heavy_stands)
+    'relit'    (frame structure, viewport) -> (triangles, why, state):
+               a size verdict that NAMES materials whose corner light
+               is lit again for each camera -- what the user was told
+               they can change -- for the one scene state it was
+               reached in (_remember_size)
     'misses'   structures whose G-buffer agreed under no orientation
                while no orientation is known (CALIBRATION_MISSES)
     """
@@ -473,29 +479,98 @@ def _session():
     s.setdefault('refused', {})
     s.setdefault('slow', {})
     s.setdefault('heavy', {})
+    s.setdefault('relit', {})
     s.setdefault('misses', 0)
     s.setdefault('said', set())
     return s
 
 
-def _heavy_stands(heavy, state):
-    """Whether a remembered size verdict still answers for a kit of the
-    scene state `state`.
+#: how many size verdicts that name relit materials are remembered (one
+#: a frame structure and viewport; the oldest goes first)
+RELIT_KEPT = 32
+
+
+def _whose(state):
+    """The viewport of a scene state (`state` is (whose, which): the
+    viewport's own serial, and its count of exports and setting
+    changes), or None for a caller that names no state."""
+    return state[0] if isinstance(state, tuple) and len(state) == 2 \
+        else None
+
+
+def _heavy_stands(heavy, two):
+    """Whether a remembered size verdict still answers for a kit lit
+    under Two-Sided Lighting `two`.
+
+    A verdict on size alone (1.93.0's: a triangle batch that could not
+    be built, a frame with no corner light whose CPU share was past the
+    budget) stands for the session at that triangle count. One reached
+    over a corner light adds the Two-Sided Lighting it was measured
+    under: with it on, a corner light is chosen per corner for each
+    camera; with it off the one light is copied, at about half the
+    price, and a scene refused under the one is asked again under the
+    other."""
+    return len(heavy) < 3 or heavy[2] is None or heavy[2] == bool(two)
+
+
+def _remember_size(kit, why, liftable=False):
+    """Remember a size verdict on `kit` for as long as it can be true.
+    `liftable`: the verdict names materials whose corner light is lit
+    again for each camera, and what they cost is what took the frame
+    past the budget.
 
     R255 (after the readings). What a moving frame pays for its corner
     light used to follow the scene's size and nothing else: every
     vertex-rate material was lit again, whatever it was. It now follows
     what each material IS -- a matte one is chosen per corner, one with
-    a highlight is lit again -- and the refusal says so by name. A
-    verdict remembered by structure and triangle count alone would have
-    kept refusing the scene after the user took the highlight off, as
-    the refusal told them to, until Blender restarted. Such a verdict
-    stands for the scene state it was reached in (the viewport's own
-    count of exports and setting changes: preview._rt_arm), and any
-    other state asks again; a verdict on size alone (a triangle batch
-    that could not be built) stands for every state, as before, and so
-    does every verdict of a caller that names no state."""
-    return len(heavy) < 3 or heavy[2] is None or heavy[2] == state
+    a highlight is lit again -- and the refusal names the ones lit
+    again and why. A verdict that NAMES materials is one the user can
+    do something about, and remembered by structure and triangle count
+    it kept refusing the scene after they took the highlight off, until
+    Blender restarted. So it stands for the scene state it was reached
+    in (the viewport's own count of exports and setting changes:
+    preview._rt_arm), one a viewport, and any other state asks again --
+    which costs a refused material one batch of its verdict and at most
+    the step budget of a timed relight (_settle_vlight).
+
+    Every other size verdict stands as 1.93.0's did, for the session:
+    there is nothing in it to change but the size. That is a settling
+    that ran out of time (taking a highlight off adds a bake to it), a
+    corner light that is past the budget by what CHOOSING costs alone,
+    and a trial whose frame would be past it with nothing lit again.
+    (The first form of this bound them ALL to the scene state. A scene
+    of half a million triangles then paid its whole settling again
+    after every edit, 1.2 to 2.2 s with the viewport held, to hear the
+    same answer; a pixel-rate scene past the budget ran the trial again
+    on the main thread; and two viewports of one scene each forgot what
+    the other had just been told.)"""
+    sess = _session()
+    if liftable and kit.vrelit and kit.state is not None:
+        key = (kit.sig, _whose(kit.state))
+        sess['relit'].pop(key, None)
+        sess['relit'][key] = (kit.ntris, why, kit.state)
+        while len(sess['relit']) > RELIT_KEPT:
+            sess['relit'].pop(next(iter(sess['relit'])))
+    elif kit.corner:
+        sess['heavy'][kit.sig] = (kit.ntris, why, kit.two)
+    else:
+        sess['heavy'][kit.sig] = (kit.ntris, why)
+
+
+def _remembered_size(kit):
+    """The size verdict that already answers for `kit`, or None."""
+    sess = _session()
+    heavy = sess['heavy'].get(kit.sig)
+    if heavy is not None and kit.ntris >= heavy[0] \
+            and _heavy_stands(heavy, kit.two):
+        return heavy[1]
+    if kit.state is not None:
+        relit = sess['relit'].get((kit.sig, _whose(kit.state)))
+        if relit is not None and relit[2] == kit.state \
+                and kit.ntris >= relit[0]:
+            return relit[1]
+    return None
+
 
 
 def _say(msg):
@@ -747,7 +822,10 @@ class Kit:
         self.cpu_ids = None           # the refine's packed ids, for the trial
         self.dead = None
         self.state = None             # the scene state it was built in
-        #                               (see _heavy_stands)
+        #                               (see _remember_size)
+        self.two = True               # ... and its Two-Sided Lighting
+        self.corner = False           # a pass of it reads a corner light
+        self.vcost = (0.0, 0.0)       # ms a frame: chosen, lit again
 
     # ---- lifetime
 
@@ -1244,17 +1322,20 @@ def _cpu_shade_reason(said=None):
     return f'{base}: {why}'
 
 
-def build(rec, frame_last=None, chain_last=None, state=None):
+def build(rec, frame_last=None, chain_last=None, state=None, carry=None):
     """A Kit from a finished frame's device record: (kit, None), or
     (None, why) -- the name of the first thing in the frame the hardware
     road does not reproduce. Runs on the worker that rendered the frame,
     while it still holds the pipeline lock. `state` names the scene
-    state the frame is of, to whoever can (see _heavy_stands)."""
+    state the frame is of, to whoever can: (whose, which), the viewport
+    and its count of exports and setting changes (see _remember_size).
+    `carry` is that viewport's dict for what one arming hands the next
+    (see _settle_vlight)."""
     from . import marshal
     made = []
     try:
         kit, why = _build(rec, dict(frame_last or {}), dict(chain_last or {}),
-                          made, state)
+                          made, state, carry)
     except _Refuse as exc:
         kit, why = None, str(exc)
     except marshal.MarshalTimeout as exc:
@@ -1279,7 +1360,8 @@ def build(rec, frame_last=None, chain_last=None, state=None):
     return kit, why
 
 
-def _build(rec, frame_last, chain_last, made=None, state=None):
+def _build(rec, frame_last, chain_last, made=None, state=None,
+           carry=None):
     from ..core.mathx import content_digest
     from . import marshal
     from . import shade as GS
@@ -1330,6 +1412,7 @@ def _build(rec, frame_last, chain_last, made=None, state=None):
     kit.width, kit.height = W, H
     kit.job, kit.settings = job, st
     kit.state = state
+    kit.two = bool(getattr(job.settings, 'two_sided_lighting', True))
     kit.ntris = int(np.asarray(job.scene.mesh.tris).shape[0])
     kit.box = _mesh_box(job.scene.mesh)
     opts = ra.get('opts')
@@ -1456,10 +1539,11 @@ def _build(rec, frame_last, chain_last, made=None, state=None):
     slow = _session()['slow'].get(kit.sig)
     if slow is not None and W * H >= slow[0]:
         return None, slow[1]
-    heavy = _session()['heavy'].get(kit.sig)
-    if heavy is not None and kit.ntris >= heavy[0] \
-            and _heavy_stands(heavy, state):
-        return None, heavy[1]
+    kit.corner = any(b[0] == 'vlight'
+                     for stp in steps for b in stp.binds.values())
+    heavy = _remembered_size(kit)
+    if heavy is not None:
+        return None, heavy
 
     # ---- recorded slots onto as few targets as their lives allow
     first_use = {}
@@ -1580,16 +1664,16 @@ def _build(rec, frame_last, chain_last, made=None, state=None):
             if b[0] == 'vlight':
                 vl[b[1]] = b[2]
     if vl:
-        why, heavy = _settle_vlight(kit, vl)
+        why, heavy = _settle_vlight(kit, vl, carry)
         if why:
             if heavy:
-                _session()['heavy'][kit.sig] = (kit.ntris, why, state)
+                _remember_size(kit, why, heavy == 'liftable')
             kit.release()
             return None, why
     return kit, None
 
 
-def _settle_vlight(kit, specs):
+def _settle_vlight(kit, specs, carry=None):
     """Vertex- and face-rate passes read a corner-light texture the CPU
     computes: the full lighting at each corner, the same numbers the
     CPU's own picture stands on. A moving frame owes each of them this
@@ -1615,43 +1699,78 @@ def _settle_vlight(kit, specs):
     What stands is a verdict that compares no pictures
     (gpu/shade._vlight_sides, core/render.corner_light_sides). A
     material in whose corner light NOTHING BUT the two-sided flip reads
-    the eye has that light made here, once for each side of the normal,
-    and a moving frame chooses per corner by the flip's own statement
-    (kit.vsides). The verdict is read from the frame, from the
-    material's node graph and from the gates the light loop itself
-    takes at every corner. What it does not vouch for is refused by
-    name -- a model's view term, a highlight above Specular Level 0,
-    sheen, rim, Fresnel, the cel family, fog, a node that reads the
-    view -- and that material is lit again for each camera, as before
-    (kit.vrelit keeps the name).
+    the eye, and each corner of which is lit by itself, has that light
+    made here, once for each side of the normal, and a moving frame
+    chooses per corner by the flip's own statement (kit.vsides). The
+    verdict is read from the frame, from the material's node graph,
+    from the gates the light loop itself takes at every corner, and
+    from every lamp the loop would leave out of a batch. What it does
+    not vouch for is refused by name -- a model's view term, a highlight
+    above Specular Level 0, sheen, rim, Fresnel, the cel family, fog, a
+    node that reads the view -- and that material is lit again for each
+    camera, as before (kit.vrelit keeps the name). So is a material
+    whose verdict could not be reached at all: an error in the reading
+    is not a reason to take the road from the scene.
 
     Returns (why, heavy): (None, False) when the kit can go to its
     trial; else the reason, and whether it is a verdict on the SCENE'S
     SIZE (remembered with the triangle count: a lighter scene of the
-    same structure asks again) rather than on the structure.
+    same structure asks again) rather than on the structure -- 'size',
+    or 'liftable' when it is what the materials lit again cost that
+    took the frame past the budget (_remember_size).
 
-    Bounded twice, because the viewport starts no frame while a kit is
-    being armed: the measure stops the moment a moving frame's cost
-    passes the step budget, and altogether -- the two bakes of every
-    material under the verdict included -- at SETTLE_BUDGET_MS."""
+    Bounded three times, because the viewport starts no frame while a
+    kit is being armed. The measure stops the moment a moving frame's
+    cost passes the step budget. A material that is lit again is timed
+    by the function the full frame calls and for no longer than it
+    takes to know: the relight is stopped between two of its batches
+    once what is left of the step budget is gone (the first form timed
+    a whole relight, 581 ms of a 512,782-triangle scene, to learn it
+    was more than 25). And the whole -- the bakes of every material
+    under the verdict included -- stops at SETTLE_BUDGET_MS, between
+    two batches of whatever is being lit (it used to be read only
+    between two materials, so one material of 200,782 faces held the
+    worker 613 ms and one of 512,782 for 1.8 s).
+
+    `carry` is the caller's own dict, kept from one arming to the next:
+    what was settled for this scene state, frame structure and frame
+    size is taken from it instead of being made again (a kit that is
+    declined at every move was baking its corner lights at every rest
+    of a scene nobody had touched)."""
     import time
 
+    from ..core import render as R
     from . import shade as GS
     job0 = kit.job
     if job0.scene.camera is None:
         return None, False
+    n_all = len(specs)
+    key = (kit.state, kit.sig, kit.width, kit.height, kit.ntris,
+           tuple(sorted(specs)))
+    if carry is not None and kit.state is not None:
+        kept = carry.get('corner')
+        if kept is not None and kept[0] == key:
+            kit.vsides, kit.vrelit = dict(kept[1]), dict(kept[2])
+            kit.vcost = kept[3]
+            if sum(kit.vcost) > STEP_BUDGET_MS:
+                return _vlight_over(kit, n_all, n_all), _over_kind(kit)
+            return None, False
     t_start = time.perf_counter()
-    dyn_ms = 0.0
+    stop_at = t_start + SETTLE_BUDGET_MS / 1000.0
+    watch0 = getattr(job0, 'corner_watch', None)
+    chosen = relit = 0.0
+    n_done = 0
     try:
         for n_done, (mat, spec) in enumerate(specs.items()):
-            spent = (time.perf_counter() - t_start) * 1000.0
-            if spent > SETTLE_BUDGET_MS:
-                return (f'measuring what the corner light costs a moving '
-                        f'frame took {spent:.0f} ms for {n_done} of '
-                        f'{len(specs)} vertex-rate materials at '
-                        f'{kit.ntris} triangles (the limit is '
-                        f'{SETTLE_BUDGET_MS:.0f})'), True
-            sides, why = GS._vlight_sides(job0, spec)
+            if time.perf_counter() > stop_at:
+                raise R.CornerBakeStopped()
+            try:
+                sides, why = GS._vlight_sides(job0, spec, stop_at)
+            except R.CornerBakeStopped:
+                raise
+            except Exception as exc:                            # noqa: BLE001
+                sides, why = None, (f'its verdict could not be reached '
+                                    f'({type(exc).__name__}: {exc})')
             # what a moving frame will pay for this material: the choice
             # per corner, or the whole light by the function the full
             # frame calls
@@ -1659,15 +1778,58 @@ def _settle_vlight(kit, specs):
             if sides is not None:
                 kit.vsides[mat] = sides
                 sides.image(job0.eye)
+                chosen += (time.perf_counter() - t0) * 1000.0
             else:
                 kit.vrelit[mat] = str(why)
-                GS._vlight_image(job0, spec)
-            dyn_ms += (time.perf_counter() - t0) * 1000.0
-            if dyn_ms > STEP_BUDGET_MS:
-                return _vlight_over(kit, dyn_ms, n_done + 1), True
+                left = max(STEP_BUDGET_MS - (chosen + relit), 0.0) / 1000.0
+                job0.corner_watch = R._BakeClock(min(stop_at, t0 + left))
+                try:
+                    GS._vlight_image(job0, spec)
+                except R.CornerBakeStopped:
+                    relit += (time.perf_counter() - t0) * 1000.0
+                    kit.vcost = (chosen, relit)
+                    if chosen + relit > STEP_BUDGET_MS:
+                        return _vlight_over(kit, n_done + 1, n_all,
+                                            more=True), _over_kind(kit)
+                    raise
+                finally:
+                    job0.corner_watch = watch0
+                relit += (time.perf_counter() - t0) * 1000.0
+            kit.vcost = (chosen, relit)
+            if chosen + relit > STEP_BUDGET_MS:
+                return (_vlight_over(kit, n_done + 1, n_all),
+                        _over_kind(kit))
+    except R.CornerBakeStopped:
+        spent = (time.perf_counter() - t_start) * 1000.0
+        return (f'measuring what the corner light costs a moving '
+                f'frame took {spent:.0f} ms for {n_done} of '
+                f'{n_all} vertex-rate materials at '
+                f'{kit.ntris} triangles (the limit is '
+                f'{SETTLE_BUDGET_MS:.0f})'), 'size'
     except Exception as exc:                                    # noqa: BLE001
         return f'the corner light could not be measured ({exc})', False
+    if carry is not None and kit.state is not None:
+        carry['corner'] = (key, dict(kit.vsides), dict(kit.vrelit),
+                           kit.vcost)
     return None, False
+
+
+def _over_kind(kit):
+    """What a corner light past the step budget is a verdict on: 'size'
+    when choosing alone is past it (nothing a material can lose would
+    bring it back), 'liftable' when the materials lit again are what
+    took it there."""
+    return 'liftable' if kit.vrelit and kit.vcost[0] <= STEP_BUDGET_MS \
+        else 'size'
+
+
+def _trial_kind(kit, prep):
+    """What a trial whose frame needs `prep` ms of CPU work, past the
+    step budget, is a verdict on: 'liftable' when the frame would fit
+    with nothing lit again (what those materials cost was measured at
+    the settling: kit.vcost), else 'size'."""
+    return 'liftable' if kit.vrelit \
+        and prep - kit.vcost[1] <= STEP_BUDGET_MS else 'size'
 
 
 def _vlight_names(kit, limit=1):
@@ -1688,21 +1850,41 @@ def _vlight_names(kit, limit=1):
     return text
 
 
-def _vlight_over(kit, dyn_ms, n_seen):
+def _vlight_over(kit, n_seen, n_all, more=False):
     """The refusal of a kit whose corner light costs a moving frame more
-    CPU work than the step budget, after `n_seen` materials: which of
-    them are lit again for each camera and what the planner named, or
-    that choosing alone was too much."""
-    cost = (f'{dyn_ms:.0f} ms of CPU work a frame at {kit.ntris} triangles '
-            f'(the budget is {STEP_BUDGET_MS:.0f})')
-    n = len(kit.vrelit)
-    if not n:
-        return (f'the corner light of {n_seen} vertex-rate '
-                f"material{'s' if n_seen != 1 else ''} is chosen per "
-                f'corner for each camera and costs {cost}')
-    return (f'the corner light of {n} vertex-rate '
-            f"material{'s' if n != 1 else ''} is relit for each camera "
-            f'({_vlight_names(kit)}) and the corner light costs {cost}')
+    CPU work than the step budget, after `n_seen` of its `n_all`
+    materials: what choosing costs and what lighting again costs, each
+    by its own number, and which materials are lit again with what the
+    planner named. (`more`: the last relight was stopped as soon as the
+    budget was gone, so its number is a floor.)
+
+    The two numbers are apart because they ask different things of the
+    user. The first form gave their sum to whichever material was lit
+    again: a two-triangle floor with a highlight (13 ms) in front of a
+    dense matte ball (30 ms to choose) was refused in words that sent
+    the user to the floor's Specular Level, and refused again after
+    they had followed them."""
+    chosen, relit = kit.vcost
+    total = chosen + relit
+    cost = (f"{'more than ' if more else ''}{total:.0f} ms of CPU work a "
+            f'frame at {kit.ntris} triangles (the budget is '
+            f'{STEP_BUDGET_MS:.0f})')
+    if n_seen < n_all:
+        cost += f', the first {n_seen} of {n_all} materials measured'
+    n_c, n_r = len(kit.vsides), len(kit.vrelit)
+
+    def mats(n):
+        return f"{n} vertex-rate material{'s' if n != 1 else ''}"
+    if not n_r:
+        return (f'the corner light of {mats(n_c)} is chosen per corner '
+                f'for each camera and costs {cost}')
+    if not n_c:
+        return (f'the corner light of {mats(n_r)} is relit for each '
+                f'camera ({_vlight_names(kit)}) and costs {cost}')
+    return (f'the corner light costs {cost}: {chosen:.0f} ms to choose it '
+            f"per corner for {mats(n_c)}, "
+            f"{'more than ' if more else ''}{relit:.0f} ms to light "
+            f'{n_r} again for each camera ({_vlight_names(kit)})')
 
 
 # ---------------------------------------------------- the trial, the audit
@@ -1847,7 +2029,7 @@ def trial(kit, out):
                     why = (f'the replay failed '
                            f'({str(_i2).splitlines()[0]})')
                 elif prep > STEP_BUDGET_MS:
-                    heavy = True
+                    heavy = _trial_kind(kit, prep)
                     why = (f'a motion frame needs {prep:.0f} ms of CPU '
                            f'work on the main thread at {kit.ntris} '
                            f'triangles (the budget is '
@@ -1862,7 +2044,10 @@ def trial(kit, out):
             # a verdict on the scene's size: a lighter scene of the same
             # structure is tried again
             kit.scope = 'size'
-            sess['heavy'][kit.sig] = (kit.ntris, why, kit.state)
+            # (liftable where the frame would fit with nothing lit
+            # again: what those materials cost was measured at the
+            # settling)
+            _remember_size(kit, why, heavy == 'liftable')
         else:
             kit.scope = 'structure'
             sess['refused'][kit.sig] = why
@@ -1979,16 +2164,18 @@ def refuse(kit, why, slow=False):
     LAST.update(status='refused', why=str(why))
 
 
-def arm(rec, frame_last, chain_last, out, prior=None, state=None):
+def arm(rec, frame_last, chain_last, out, prior=None, state=None,
+        carry=None):
     """Everything the worker does with a finished refine's record: audit
     the kit that drew the motion before it, or build and try a new one.
 
     `prior` is the armed kit when it is still this scene state's (the
     viewport decides); `out` is a target of the frame's size to try
-    into; `state` is the viewport's name for the scene state (any value
-    that compares equal for the same state and no other: see
-    _heavy_stands). Returns (kit or None, why). Runs on the worker under
-    the pipeline lock."""
+    into; `state` is the viewport's name for the scene state, (whose,
+    which): its own serial and its count of exports and setting changes
+    (see _remember_size); `carry` is a dict the viewport keeps for what
+    one arming hands the next (see _settle_vlight). Returns (kit or
+    None, why). Runs on the worker under the pipeline lock."""
     if _session()['dead']:
         LAST.update(status='refused', why=_session()['dead'])
         return None, _session()['dead']
@@ -2033,7 +2220,7 @@ def arm(rec, frame_last, chain_last, out, prior=None, state=None):
         LAST.update(status='armed', why='', passes=len(prior.steps),
                     skipped=prior.skipped)
         return prior, None
-    kit, why = build(rec, frame_last, chain_last, state)
+    kit, why = build(rec, frame_last, chain_last, state, carry)
     if kit is None:
         _say(f'real-time navigation: this frame takes the standard road '
              f'({why})')

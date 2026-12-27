@@ -3397,9 +3397,9 @@ class _corner_spies:
         self.images = {}
         spy = self
 
-        def sides(job, spec):
+        def sides(job, spec, *deadline):
             spy.sides.append(int(spec['mat']))
-            return spy.real[0](job, spec)
+            return spy.real[0](job, spec, *deadline)
 
         def relit(job, spec):
             spy.relit.append(int(spec['mat']))
@@ -3574,80 +3574,588 @@ def test_n5_the_corner_light_is_settled_at_arming_and_its_cost_bounded():
           f'{SETTLE_BUDGET_MS_REAL} ms')
 
 
-def test_n10_a_size_verdict_on_the_corner_light_stands_for_one_scene_state():
+class _fake_clock:
+    """time.perf_counter as a counter: every reading is `tick` seconds
+    after the one before, so what the settling measures and where its
+    limits fall are the same on any machine."""
+
+    def __init__(self, tick=0.001):
+        self.tick, self.now = tick, 1000.0
+
+    def __enter__(self):
+        self.real = time.perf_counter
+        time.perf_counter = self.read
+        return self
+
+    def read(self):
+        self.now += self.tick
+        return self.now
+
+    def __exit__(self, *exc):
+        time.perf_counter = self.real
+
+
+def _floor_highlight(sc):
+    """The demo scene with a Phong highlight on the Floor: the first
+    material the settling meets is one it lights again."""
+    sc.materials[0].graph = None
+    sc.materials[0].model = 'PHONG'
+    sc.materials[0].specular_level = 0.7
+
+
+def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
     """What a moving frame pays for its corner light is the materials' as
     much as the size's now: a highlight is lit again, a matte light is
-    chosen. The refusal past the budget says which, and was remembered by
-    frame structure and triangle count alone -- so a scene whose user took
-    the highlight off, as the line told them to, kept being refused from
-    memory until Blender restarted."""
-    check('a verdict that names no scene state stands for every state, a '
-          'verdict that names one stands for that one',
-          RTM._heavy_stands((10, 'x'), ('v', 5))
-          and RTM._heavy_stands((10, 'x', None), ('v', 5))
-          and RTM._heavy_stands((10, 'x', ('v', 5)), ('v', 5))
-          and not RTM._heavy_stands((10, 'x', ('v', 5)), ('v', 6))
-          and not RTM._heavy_stands((10, 'x', ('v', 5)), ('w', 5))
-          and not RTM._heavy_stands((10, 'x', ('v', 5)), None))
+    chosen. A refusal past the budget that NAMES a material lit again is
+    one the user can do something about; remembered by frame structure
+    and triangle count it kept refusing the scene after they took the
+    highlight off, until Blender restarted. So it stands for one scene
+    state -- and every other size verdict stands as it did, for the
+    session (the first form of this bound them all to the state, and a
+    heavy scene paid its whole settling again after every edit)."""
+    check('a verdict on size alone stands under either Two-Sided '
+          'Lighting; one reached over a corner light, under its own',
+          RTM._heavy_stands((10, 'x'), True)
+          and RTM._heavy_stands((10, 'x'), False)
+          and RTM._heavy_stands((10, 'x', None), True)
+          and RTM._heavy_stands((10, 'x', True), True)
+          and RTM._heavy_stands((10, 'x', False), False)
+          and not RTM._heavy_stands((10, 'x', True), False)
+          and not RTM._heavy_stands((10, 'x', False), True))
+    check('a scene state is (whose, which); anything else names nobody',
+          RTM._whose(('v', 5)) == 'v' and RTM._whose(None) is None
+          and RTM._whose('v') is None)
     budget = RTM.STEP_BUDGET_MS
-    # ---- at the build
+    # (a heavy scene is played by a budget that anything measured is
+    # past and that choosing NOTHING is not: a nanosecond)
+    tiny = 1e-6
+    # ---- which verdicts a material lit again could lift
+    kit_ = lambda chosen, relit, again=True: NS(
+        vcost=(chosen, relit), vrelit={0: 'x'} if again else {})
+    try:
+        RTM.STEP_BUDGET_MS = 25.0
+        check('a corner light past the budget by what is lit again is '
+              'liftable; one that choosing alone takes past it is the '
+              "size's; so is one with nothing lit again",
+              RTM._over_kind(kit_(10.0, 20.0)) == 'liftable'
+              and RTM._over_kind(kit_(25.0, 20.0)) == 'liftable'
+              and RTM._over_kind(kit_(26.0, 20.0)) == 'size'
+              and RTM._over_kind(kit_(30.0, 0.0, False)) == 'size')
+        check('a trial past the budget is liftable where the frame would '
+              'fit with nothing lit again',
+              RTM._trial_kind(kit_(3.0, 20.0), 40.0) == 'liftable'
+              and RTM._trial_kind(kit_(3.0, 20.0), 45.0) == 'liftable'
+              and RTM._trial_kind(kit_(3.0, 20.0), 45.1) == 'size'
+              and RTM._trial_kind(kit_(3.0, 0.0, False), 40.0) == 'size')
+    finally:
+        RTM.STEP_BUDGET_MS = budget
+    sess = RTM._session()
+    for liftable, state, again, where in (
+            (True, ('v', 1), True, 'relit'), (False, ('v', 1), True, 'heavy'),
+            (True, None, True, 'heavy'), (True, ('v', 1), False, 'heavy')):
+        sess['heavy'].clear()
+        sess['relit'].clear()
+        RTM._remember_size(NS(sig='s', state=state, ntris=7, corner=True,
+                              two=True, vrelit={0: 'x'} if again else {}),
+                           'why', liftable)
+        check(f"a verdict that is {'' if liftable else 'not '}liftable, "
+              f"of {'a' if state else 'no'} scene state, with "
+              f"{'a' if again else 'no'} material lit again, is "
+              f"remembered {'for that state' if where == 'relit' else 'as the size_s'}".replace('_', "'"),
+              bool(sess[where]) and not sess[
+                  'heavy' if where == 'relit' else 'relit'],
+              f"{sess['heavy']} {sess['relit']}")
+    sess['heavy'].clear()
+    sess['relit'].clear()
+    # ---- a refusal that names a material lit again: one scene state
     st = _settings(shading_rate='VERTEX')
     sc = _scene(st)
+    _floor_highlight(sc)
     with fakedevice.installed(), _corner_spies() as spy:
         _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
         try:
-            RTM.STEP_BUDGET_MS = -1.0
+            RTM.STEP_BUDGET_MS = tiny
             kit, why = RTM.build(rec, facts[0], facts[1], state=('v', 1))
         finally:
             RTM.STEP_BUDGET_MS = budget
-        check('past the budget in one scene state: refused',
-              kit is None and 'triangles' in str(why), str(why))
+        sess = RTM._session()
+        check('past the budget over a material that is lit again: '
+              'refused, by its name',
+              kit is None and "'Floor': the PHONG model's highlight"
+              in str(why), str(why))
+        check('... remembered for that viewport\'s scene state, not as a '
+              'verdict on size',
+              not sess['heavy'] and len(sess['relit']) == 1
+              and next(iter(sess['relit'].values()))[2] == ('v', 1),
+              f"{sess['heavy']} {sess['relit']}")
         spy.clear()
         kit, why2 = RTM.build(rec, facts[0], facts[1], state=('v', 1))
         check('... the same state again: refused from memory, nothing '
               'settled a second time',
-              kit is None and why2 == why and not spy.sides, str(why2))
+              kit is None and why2 == why and not spy.sides
+              and not spy.relit, str(why2))
+        kit, why3 = RTM.build(rec, facts[0], facts[1], state=('w', 1))
+        check('... another viewport at its own state 1: asked',
+              kit is not None and sorted(spy.sides) == [0, 1, 2], str(why3))
+        if kit is not None:
+            kit.release()
+        spy.clear()
         kit, why3 = RTM.build(rec, facts[0], facts[1], state=('v', 2))
         check('... another state of the same structure and size: asked '
               'again, and with the budget back it arms',
               kit is not None and sorted(spy.sides) == [0, 1, 2], str(why3))
         if kit is not None:
             kit.release()
+        # (how many are kept: one a structure and viewport, the oldest
+        # goes first)
+        for k in range(RTM.RELIT_KEPT + 5):
+            sess['relit'][('sig', k)] = (1, 'x', (k, 1))
+            fake = NS(sig='sig', state=(k, 1), vrelit={0: 'x'}, ntris=1,
+                      corner=True, two=True)
+            RTM._remember_size(fake, 'x', True)
+        check('... and no more than a few dozen such verdicts are kept',
+              len(sess['relit']) == RTM.RELIT_KEPT, str(len(sess['relit'])))
+    # ---- a refusal where choosing alone was too much: the size's, as
+    #      before -- under the Two-Sided Lighting it was measured with
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    _matte(sc)
+    with fakedevice.installed(), _corner_spies() as spy:
+        _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+        try:
+            RTM.STEP_BUDGET_MS = tiny
+            kit, why = RTM.build(rec, facts[0], facts[1], state=('v', 1))
+        finally:
+            RTM.STEP_BUDGET_MS = budget
+        sess = RTM._session()
+        tris = int(sc.mesh.tris.shape[0])
+        check('past the budget by the choice alone: refused, and '
+              'remembered as a verdict on size under Two-Sided Lighting',
+              kit is None and 'is chosen per corner for each camera'
+              in str(why) and not sess['relit']
+              and list(sess['heavy'].values()) == [(tris, why, True)],
+              f"{why} {sess['heavy']}")
+        spy.clear()
+        kit, why2 = RTM.build(rec, facts[0], facts[1], state=('v', 2))
+        check('... which no edit of a material can lift: the next scene '
+              'state is refused from memory, with nothing settled (a '
+              'scene of half a million triangles was held 1.2 to 2.2 s '
+              'after every edit to hear it again)',
+              kit is None and why2 == why and not spy.sides, str(why2))
+        st1 = _settings(shading_rate='VERTEX', two_sided_lighting=False)
+        sc1 = _scene(st1)
+        _matte(sc1)
+        _r1, rec1, facts1 = _frame(sc1, st1, CAM_A, record=True)
+        kit, why3 = RTM.build(rec1, facts1[0], facts1[1], state=('v', 3))
+        check('... but Two-Sided Lighting off is another price (one '
+              'light, copied): asked again, and it arms',
+              kit is not None and sorted(spy.sides) == [0, 1, 2]
+              and all(v.sides.back is None for v in kit.vsides.values()),
+              str(why3))
+        if kit is not None:
+            kit.release()
+    # ---- the trial's own verdict on a frame with no corner light is on
+    #      size alone: it stands for every scene state, as 1.93.0's did
+    st = _settings()
+    sc = _scene(st)
+    with fakedevice.installed():
+        ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+        out = device.Target(W, H)
+        trials = []
+        real_trial = RTM.trial
+
+        def counted(kit, out_):
+            trials.append(kit.state)
+            return real_trial(kit, out_)
+        try:
+            RTM.trial = counted
+            RTM.STEP_BUDGET_MS = -1.0
+            kit, why = RTM.arm(rec, facts[0], facts[1], out, state=('v', 1))
+            RTM.STEP_BUDGET_MS = budget
+            sess = RTM._session()
+            check('a pixel-rate frame whose CPU share is past the budget '
+                  'is refused at its trial, as a verdict on size alone',
+                  kit is None and 'of CPU work on the main thread'
+                  in str(why) and trials == [('v', 1)]
+                  and [len(v) for v in sess['heavy'].values()] == [2]
+                  and not sess['relit'], f"{why} {sess['heavy']}")
+            kit, why2 = RTM.arm(rec, facts[0], facts[1], out,
+                                state=('v', 2))
+            check('... and the next scene state is refused from memory: '
+                  'no second trial on the main thread',
+                  kit is None and why2 == why and trials == [('v', 1)],
+                  f'{why2} {trials}')
+        finally:
+            RTM.trial = real_trial
+            RTM.STEP_BUDGET_MS = budget
     # ---- at the viewport, which names its own states: (itself, version)
     try:
-        RTM.STEP_BUDGET_MS = -1.0
         with fakedevice.installed(), _corner_spies() as spy:
-            vp, eng, sc, st, now = _session(shading_rate='VERTEX')
+            st = _settings(shading_rate='VERTEX')
+            sc = _scene(st)
+            _floor_highlight(sc)
+            now = [100.0]
+            eng = _Eng()
+            vps = [_VP(clock=lambda: now[0]) for _ in range(2)]
+            check('two viewports never share a name for a scene state',
+                  vps[0]._rt_serial != vps[1]._rt_serial)
+
+            def rest(vp, pos):
+                vp.want(_vcam(sc, pos), W, H)
+                vp.kick(eng)
+                _wait(vp)
+                now[0] += 1.0
+                vp.kick(eng)
+                _wait(vp)
+            RTM.STEP_BUDGET_MS = tiny
+            for vp in vps:
+                vp.set_scene(sc, st)
+                rest(vp, CAM_A)
             first = str(RTM.LAST.get('why', ''))
-            check('a viewport whose corner light is past the budget '
-                  'navigates on drafts, by name',
-                  vp._rt_kit is None and RTM.LAST['status'] == 'refused'
-                  and 'is chosen per corner for each camera' in first, first)
+            check('two viewports of a scene whose corner light is past '
+                  'the budget navigate on drafts, by the name of the '
+                  'material that is lit again',
+                  all(vp._rt_kit is None for vp in vps)
+                  and RTM.LAST['status'] == 'refused'
+                  and "'Floor': the PHONG model's highlight" in first, first)
             RTM.STEP_BUDGET_MS = budget
             spy.clear()
-            _move(vp, eng, sc, CAM_B)
-            _wait(vp)
-            now[0] += 1.0
-            vp.kick(eng)
-            _wait(vp)
-            check('the next rest of the same scene is refused from memory',
-                  vp._rt_kit is None and not spy.sides
+            for pos in (CAM_B, CAM_SIDE, CAM_C):
+                for vp in vps:
+                    rest(vp, pos)
+            check('the next six rests, three of each: refused from '
+                  'memory, each viewport by its own (they used to forget '
+                  'what the other had just been told)',
+                  all(vp._rt_kit is None for vp in vps) and not spy.sides
                   and str(RTM.LAST.get('why', '')) == first,
                   f"{spy.sides} {RTM.LAST.get('why')}")
-            vp.set_scene(sc, st)                       # an edit: a new export
-            _move(vp, eng, sc, CAM_C)
-            _wait(vp)
-            now[0] += 1.0
-            vp.kick(eng)
-            _wait(vp)
+            vps[0].set_scene(sc, st)                   # an edit: a new export
+            rest(vps[0], CAM_A)
             check('after an edit the scene is asked again, and arms',
-                  vp._rt_kit is not None and sorted(spy.sides) == [0, 1, 2]
+                  vps[0]._rt_kit is not None
+                  and sorted(spy.sides) == [0, 1, 2]
                   and RTM.LAST['status'] == 'armed', str(RTM.LAST))
-            vp2 = _VP(clock=lambda: now[0])
-            check('two viewports never share a name for a scene state',
-                  vp2._rt_serial != vp._rt_serial)
+            spy.clear()
+            rest(vps[1], CAM_FAR)
+            check('... in the viewport that was edited; the other is '
+                  'still at the state it was told about',
+                  vps[1]._rt_kit is None and not spy.sides)
+            for vp in vps:
+                _wait(vp)
     finally:
         RTM.STEP_BUDGET_MS = budget
+
+
+def test_n11_the_settling_is_bounded_between_two_batches():
+    """The viewport starts no frame while a kit is armed, so what arming
+    costs is bounded: by the step budget for what a moving frame would
+    pay, and by a limit of its own for the whole. Both were read only
+    BETWEEN two materials: one material of 512,782 faces held the worker
+    1.8 s under a limit of 600 ms, and a material that is lit again was
+    lit whole (581 ms) to learn that it costs more than 25."""
+    budget, limit = RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS
+    chunk = R.MIN_CHUNK
+    kept = []
+    real_keep = R._CornerWatch._keep
+
+    def keep(self, ctx, mat):
+        real_keep(self, ctx, mat)
+        kept.append(int(ctx.n))
+    try:
+        R.MIN_CHUNK = 64                  # the Ball's 768 faces: 12 batches
+        R._CornerWatch._keep = keep
+        # ---- the whole settling: stopped INSIDE a bake
+        st = _settings(shading_rate='FACE')
+        sc = _scene(st)
+        _matte(sc)
+        with fakedevice.installed() as dev:
+            _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+            live0 = sum(1 for t in dev.targets if not t.freed)
+            del kept[:]
+            kit, why = RTM.build(rec, facts[0], facts[1], state=('v', 1))
+            whole = sum(kept)
+            if kit is not None:
+                job_ = kit.job
+                kit.release()
+            del kept[:]
+            RTM._session()['heavy'].clear()
+            with _fake_clock():
+                RTM.SETTLE_BUDGET_MS = 9.0
+                kit2, why2 = RTM.build(rec, facts[0], facts[1],
+                                       state=('v', 2))
+            RTM.SETTLE_BUDGET_MS = limit
+            check('with all the time it wants, the settling lights every '
+                  'sample of three materials twice',
+                  kit is not None and whole == 2 * (2 + 768 + 12),
+                  f'{why} {whole}')
+            check('under a limit that falls inside the second material\'s '
+                  'bake, it stops there -- between two batches, not at '
+                  'the end of the material',
+                  kit2 is None and 0 < sum(kept) < whole
+                  and 'measuring what the corner light costs' in str(why2)
+                  and 'for 1 of 3 vertex-rate materials' in str(why2),
+                  f'{sum(kept)} of {whole} samples; {why2}')
+            sess = RTM._session()
+            tris = int(sc.mesh.tris.shape[0])
+            check('... as a verdict on the scene\'s size',
+                  [v[0] for v in sess['heavy'].values()] == [tris]
+                  and not sess['refused'])
+            if kit is not None:
+                check('... leaving the job as it found it (no side held, '
+                      'no watch, no proof) and nothing on the driver',
+                      getattr(job_, 'light_side', None) is None
+                      and getattr(job_, 'corner_watch', None) is None
+                      and getattr(job_, 'light_proof', None) is None
+                      and sum(1 for t in dev.targets if not t.freed)
+                      == live0)
+        # ---- a settling that runs out of time is the size's, whatever
+        #      was lit again before it did: taking a highlight off would
+        #      only add a bake
+        st = _settings(shading_rate='FACE')
+        sc = _scene(st)
+        _matte(sc)
+        _floor_highlight(sc)
+        with fakedevice.installed():
+            _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+            with _fake_clock():
+                RTM.SETTLE_BUDGET_MS = 14.0
+                kit, why = RTM.build(rec, facts[0], facts[1],
+                                     state=('v', 1))
+            RTM.SETTLE_BUDGET_MS = limit
+            sess = RTM._session()
+            check('a settling that runs out of time behind a material '
+                  'that is lit again is still a verdict on size: nothing '
+                  'the user can take off would shorten it',
+                  kit is None and 'measuring what the corner light costs'
+                  in str(why) and 'for 1 of 3' in str(why)
+                  and len(sess['heavy']) == 1 and not sess['relit'],
+                  f"{why} {len(sess['heavy'])} {len(sess['relit'])}")
+        # ---- a material that is lit again: timed for no longer than it
+        #      takes to know
+        st = _settings(shading_rate='FACE')
+        sc = _scene(st)
+        _matte(sc)
+        sc.materials[1].model = 'PHONG'
+        sc.materials[1].specular_level = 0.6
+        lit = []
+        real_batch = R.ShadeJob.shade_batch
+
+        def batch(self, ctx, mat, *a, **k):
+            out = real_batch(self, ctx, mat, *a, **k)
+            if getattr(self, 'rate_mode', None) == 'LIGHT':
+                lit.append(int(ctx.n))           # a batch that was LIT
+            return out
+        with fakedevice.installed(), _corner_spies() as spy:
+            _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+            try:
+                R.ShadeJob.shade_batch = batch
+                spy.clear()
+                del lit[:]
+                with _fake_clock():
+                    RTM.STEP_BUDGET_MS = 3.5
+                    kit, why = RTM.build(rec, facts[0], facts[1],
+                                         state=('v', 1))
+            finally:
+                R.ShadeJob.shade_batch = real_batch
+                RTM.STEP_BUDGET_MS = budget
+            # (the Floor's two bakes of two faces each; the Ball's bake
+            # is refused at its first batch, before it is lit; then the
+            # Ball's relight, by the frame's own function)
+            check('a relight that takes the frame past the step budget is '
+                  'stopped as soon as it has: some batches of the Ball\'s '
+                  '768 faces, not the material',
+                  kit is None and spy.relit == [1] and lit[:2] == [2, 2]
+                  and 0 < sum(lit[2:]) < 768, f'{lit} {why}')
+            check('... and the refusal says both prices by their own '
+                  'numbers: what choosing costs, and that lighting the '
+                  'Ball again costs MORE than the time it was given',
+                  kit is None and 'the corner light costs more than'
+                  in str(why) and 'ms to choose it per corner for 1 '
+                  'vertex-rate material, more than' in str(why)
+                  and "ms to light 1 again for each camera ('Ball': the "
+                  "PHONG model's highlight" in str(why)
+                  and 'the first 2 of 3 materials measured' in str(why),
+                  str(why))
+            sess = RTM._session()
+            check('... remembered for this scene state: it names a '
+                  'material the user can change',
+                  not sess['heavy'] and [v[2] for v in
+                                         sess['relit'].values()]
+                  == [('v', 1)], f"{sess['heavy']} {sess['relit']}")
+    finally:
+        R.MIN_CHUNK = chunk
+        R._CornerWatch._keep = real_keep
+        RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS = budget, limit
+
+    # ---- the wording, by the numbers alone (what a refusal past the
+    #      budget tells the user to look at)
+    def over(chosen, relit, n_seen=2, n_all=2, more=False, sides=(0,),
+             again=None):
+        kit = NS(vcost=(chosen, relit), ntris=1000,
+                 vsides={k: None for k in sides},
+                 vrelit=dict(again or {}),
+                 job=NS(scene=NS(materials=[NS(name='Floor'),
+                                            NS(name='Ball')])))
+        return RTM._vlight_over(kit, n_seen, n_all, more)
+    real_budget = RTM.STEP_BUDGET_MS
+    try:
+        RTM.STEP_BUDGET_MS = 25.0
+        a = over(31.0, 0.0, sides=(0, 1))
+        b = over(0.0, 40.0, sides=(), again={0: 'why0', 1: 'why1'})
+        c = over(30.0, 13.0, again={0: 'a highlight'}, sides=(1,))
+        d = over(4.0, 22.0, n_seen=2, n_all=5, more=True,
+                 again={1: 'a highlight'})
+    finally:
+        RTM.STEP_BUDGET_MS = real_budget
+    check('choosing alone past the budget names no material',
+          a == 'the corner light of 2 vertex-rate materials is chosen per '
+          'corner for each camera and costs 31 ms of CPU work a frame at '
+          '1000 triangles (the budget is 25)', a)
+    check('lighting again alone names the materials and the reason',
+          b == "the corner light of 2 vertex-rate materials is relit for "
+          "each camera ('Floor': why0; and 1 more) and costs 40 ms of CPU "
+          'work a frame at 1000 triangles (the budget is 25)', b)
+    check('both: each price by its own number (a two-triangle floor with '
+          'a highlight in front of a dense matte ball was refused in '
+          'words that sent the user to the floor)',
+          c == 'the corner light costs 43 ms of CPU work a frame at 1000 '
+          'triangles (the budget is 25): 30 ms to choose it per corner '
+          'for 1 vertex-rate material, 13 ms to light 1 again for each '
+          "camera ('Floor': a highlight)", c)
+    check('a relight that was stopped gives a floor, and says how many '
+          'materials were measured',
+          d == 'the corner light costs more than 26 ms of CPU work a frame '
+          'at 1000 triangles (the budget is 25), the first 2 of 5 '
+          'materials measured: 4 ms to choose it per corner for 1 '
+          'vertex-rate material, more than 22 ms to light 1 again for '
+          "each camera ('Ball': a highlight)", d)
+
+
+def test_n12_a_verdict_that_cannot_be_reached_and_a_settling_carried():
+    # ---- an error in the reading is not a reason to take the road from
+    #      the scene: that material is lit again, as every material was
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    _matte(sc)
+    real_eye = R.corner_light_eye
+
+    def eye(job, mi, st_):
+        if int(mi) == 1:
+            raise KeyError('outputs')
+        return real_eye(job, mi, st_)
+    with fakedevice.installed(), _corner_spies() as spy:
+        ref_b = _frame(sc, st, CAM_FAR)[0]
+        try:
+            R.corner_light_eye = eye
+            kit, why, out, _ref = _armed(sc, st)
+        finally:
+            R.corner_light_eye = real_eye
+        check('a verdict that raises leaves the kit armed, with that one '
+              'material lit again and the reason kept',
+              kit is not None and sorted(kit.vsides) == [0, 2]
+              and list(kit.vrelit) == [1]
+              and 'its verdict could not be reached (KeyError' in
+              kit.vrelit[1], f'{why} {getattr(kit, "vrelit", None)}')
+        if kit is not None:
+            spy.clear()
+            ok, _info = kit.draw(_cam_copy(sc, CAM_FAR), out)
+            got = np.array(device.read_target(out)) if ok else None
+            check('... and the moving frame is still the frame at rest',
+                  ok and spy.relit == [1] and sorted(spy.chosen) == [0, 2]
+                  and np.array_equal(got[:, :, :3], ref_b[:, :, :3]),
+                  f'{spy.relit} {spy.chosen}')
+            kit.release()
+
+    # ---- what was settled for a scene state is carried to the next
+    #      arming of it: a kit that is declined at every move was baking
+    #      its corner lights again at every rest of an untouched scene
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    with fakedevice.installed(), _corner_spies() as spy:
+        _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+        carry = {}
+        spy.clear()
+        kit, why = RTM.build(rec, facts[0], facts[1], state=('v', 1),
+                             carry=carry)
+        asked = sorted(spy.sides)
+        first = None if kit is None else (dict(kit.vsides),
+                                          dict(kit.vrelit), kit.vcost)
+        if kit is not None:
+            kit.release()
+        spy.clear()
+        kit2, why2 = RTM.build(rec, facts[0], facts[1], state=('v', 1),
+                               carry=carry)
+        check('the first arming of a scene state settles its corner '
+              'lights; the second takes them as they were settled',
+              kit is not None and asked == [0, 1, 2] and kit2 is not None
+              and not spy.sides and not spy.relit and not spy.chosen
+              and kit2.vsides == first[0] and kit2.vrelit == first[1]
+              and kit2.vcost == first[2]
+              and all(kit2.vsides[m] is first[0][m] for m in first[0]),
+              f'{why} {why2} {spy.sides}')
+        if kit2 is not None:
+            out = device.Target(W, H)
+            spy.clear()
+            ok, _info = kit2.draw(_cam_copy(sc, CAM_B), out)
+            check('... and draws with them: the materials it chose are '
+                  'chosen, the ones it lit again are lit again',
+                  ok and spy.chosen == [0] and sorted(spy.relit) == [1, 2],
+                  f'{spy.chosen} {spy.relit}')
+            kit2.release()
+        spy.clear()
+        kit3, why3 = RTM.build(rec, facts[0], facts[1], state=('v', 2),
+                               carry=carry)
+        check('another scene state is settled afresh',
+              kit3 is not None and sorted(spy.sides) == [0, 1, 2], str(why3))
+        if kit3 is not None:
+            kit3.release()
+        spy.clear()
+        kit4, why4 = RTM.build(rec, facts[0], facts[1], carry=carry)
+        check('... and so is a caller that names no state at all',
+              kit4 is not None and sorted(spy.sides) == [0, 1, 2], str(why4))
+        if kit4 is not None:
+            kit4.release()
+        key = carry['corner'][0]
+        check('what is carried is named by the state, the frame '
+              'structure, the frame size, the triangle count and the '
+              'materials', key[0] == ('v', 2) and key[2:4] == (W, H)
+              and key[4] == int(sc.mesh.tris.shape[0])
+              and key[5] == (0, 1, 2), str(key[2:]))
+    # ---- at the viewport: kept beside the scene state, and gone with it
+    with fakedevice.installed(), _corner_spies() as spy:
+        vp, eng, sc, st, now = _session(shading_rate='VERTEX')
+        had = vp._rt_carry.get('corner')
+        check('a viewport keeps what its arming settled, by its own '
+              'scene state',
+              vp._rt_kit is not None and had is not None
+              and had[0][0] == (vp._rt_serial, vp._rt_version),
+              str(vp._rt_carry.keys()))
+        # the kit goes (as when a move is declined); the next rest of
+        # the same scene arms without settling anything again
+        with vp.lock:
+            gone, vp._rt_kit = vp._rt_kit, None
+        vp._rt_drop(gone)
+        spy.clear()
+        _move(vp, eng, sc, CAM_B)
+        _wait(vp)
+        now[0] += 1.0
+        vp.kick(eng)
+        _wait(vp)
+        check('a kit lost between two rests of one scene state is armed '
+              'again without a bake',
+              vp._rt_kit is not None and not spy.sides,
+              f'{spy.sides} {RTM.LAST}')
+        vp.set_scene(sc, st)                           # an edit
+        _move(vp, eng, sc, CAM_C)
+        _wait(vp)
+        now[0] += 1.0
+        vp.kick(eng)
+        _wait(vp)
+        check('... and an edit settles afresh, under the new state',
+              vp._rt_kit is not None and sorted(spy.sides) == [0, 1, 2]
+              and vp._rt_carry['corner'][0][0]
+              == (vp._rt_serial, vp._rt_version), str(spy.sides))
+        _wait(vp)
 
 
 def test_n6_a_frame_shaded_on_the_cpu_says_what_sent_it_there():
@@ -6238,7 +6746,8 @@ def test_t4_the_bake_is_used_under_the_verdict_and_nowhere_else():
         # ---- a planner that refuses everything: the road 1.93.0 had
         real = GS._vlight_sides
         with fakedevice.installed():
-            GS._vlight_sides = lambda job, spec: (None, 'nobody asked')
+            GS._vlight_sides = lambda job, spec, *_a: (None,
+                                                       'nobody asked')
             try:
                 kit, why, out, _ref = _armed(sc, st)
                 ok = kit is not None and kit.draw(_cam_copy(sc, far),
@@ -6249,6 +6758,7 @@ def test_t4_the_bake_is_used_under_the_verdict_and_nowhere_else():
             check(f'{rate} rate: a planner that refuses every material '
                   'leaves the kit the relight, and the same frame',
                   ok and not kit.vsides and sorted(kit.vrelit) == [0, 1, 2]
+                  and set(kit.vrelit.values()) == {'nobody asked'}
                   and np.array_equal(got[:, :, :3], std[:, :, :3]),
                   str(why))
             if kit is not None:
@@ -7663,7 +8173,98 @@ def _t1_spare_material(sc):
                                  specular_level=0.0))
 
 
-T1_LOOKS = _t1_models() + [
+def _t1_ambient_beside(sc):
+    _t1_three_lamps(sc)
+    _add_lamp(sc, type='AMBIENT', name='Amb', color=(0.2, 0.2, 0.3),
+              energy=1.0)
+
+
+def _t1_colour_no_shadow(sc):
+    _matte(sc)
+    _lamp(sc, 'Fill').shadow = 'NONE'
+    _lamp(sc, 'Fill').shadow_color = (0.2, 0.1, 0.3)
+
+
+def _t1_wax_unscattered(sc):
+    """A BI material node whose Subsurface Scattering panel is on, in a
+    scene whose own switch is off: no tree is built, and none is read."""
+    _matte(sc)
+    wax = _bi_wax(True)
+    wax.graph['nodes']['bi']['inputs'][2]['default'] = 0.0       # Spec
+    wax.index, wax.name = 1, 'Wax'
+    sc.materials[1] = wax
+
+
+def _t1_hemi_diffuse_only(sc):
+    _matte(sc)
+    for m in sc.materials:
+        m.specular_level = 0.8
+    _add_lamp(sc, type='HEMI', name='Dome', direction=(0.2, -0.3, -1.0),
+              color=(0.5, 0.6, 0.9), energy=1.5, diffuse_only=True)
+
+
+def _t1_black_specular(sc):
+    _matte(sc, 'PHONG', 0.5)
+    for m in sc.materials:
+        m.specular = (0.0, 0.0, 0.0)
+
+
+def _t1_area_phong(sc):
+    _t1_spot_area(sc)
+    _matte(sc, 'PHONG')
+
+
+def _t1_shadeless(sc):
+    _matte(sc)
+    sc.materials[1].shadeless = True
+
+
+def _t1_constant(sc):
+    _matte(sc)
+    sc.materials[2].model = 'CONSTANT'
+
+
+#: looks in which a corner IS lit by which corners are lit with it, under
+#: Two-Sided Lighting off: nothing is held, the one bake's batches are the
+#: frame's own, and every one of them is baked (t2 refuses each with it on)
+T1_ONE_SIDED = [
+    ("a lamp's Shadow Colour", '_t2_shadow_colour', {}),
+    ("a lamp's Shadow Density of 2", '_t2_density', {}),
+    ('a Brilliance of 0', '_t2_brilliance', {}),
+    ('the GX diffuse function None', lambda sc: _t2_console(
+        2, True, console='GAMECUBE', gc_diffuse_fn='NONE')(sc), {}),
+    ('a Model 3 polygon with its sun clamp off', lambda sc: _t2_console(
+        2, True, console='MODEL3', m3_sun_clamp=False)(sc), {}),
+    ('a Shadows Only material under a forced model', '_t2_shadows_only',
+     dict(force_model='GOURAUD', transparency='SORTED')),
+    ('a Translucency below zero', '_t2_translucency', {}),
+    ('a lamp of endless power', '_t2_endless_lamp', {}),
+]
+
+
+def _t1_one_sided():
+    def named(prep):
+        return (lambda sc: globals()[prep](sc)) if isinstance(prep, str) \
+            else prep
+    return [(f'Two-Sided Lighting off, {label}', named(prep),
+             dict(kw, two_sided_lighting=False))
+            for label, prep, kw in T1_ONE_SIDED]
+
+
+T1_LOOKS = _t1_models() + _t1_one_sided() + [
+    ('a Light Limit by Nearest that drops none, an ambient lamp beside it',
+     _t1_ambient_beside, dict(max_lights=3, light_limit_mode='NEAREST')),
+    ('a Shadow Colour on a lamp that casts no shadow',
+     _t1_colour_no_shadow, {}),
+    ('a BI material that scatters, in a scene with Subsurface Scattering '
+     'off', _t1_wax_unscattered, dict(sss=False, force_model='GOURAUD')),
+    ('a Hemi lamp that is Diffuse Only', _t1_hemi_diffuse_only, {}),
+    ('a black Specular colour at Specular Level 0.5', _t1_black_specular,
+     {}),
+    ('a Spot and an Area lamp over Phong at Specular Level 0',
+     _t1_area_phong, {}),
+    ('a Shadeless Ball', _t1_shadeless, {}),
+    ('a Constant Box', _t1_constant, {}),
     ('the Super FX plot on a fixed palette', _t1_plot,
      dict(palette_mode='EGA16', palette_size=16)),
     ('a Hemi lamp with no specular lobe', _t1_hemi, {}),
@@ -7793,16 +8394,35 @@ def raster_unit(a):
 class _silenced:
     """The verdict with nothing to say: corner_light_sides then bakes
     whatever it is handed, which is how a row below shows what its
-    refusal is keeping out of the picture."""
+    refusal is keeping out of the picture. The frame's and the batches'
+    gates answer None, the watch keeps every batch whatever material and
+    scatter tree it came with, and no lamp is proven: the loop takes its
+    whole-batch shortcuts as a frame does. `proof=True` leaves the proof
+    of the lamps standing, alone."""
+
+    def __init__(self, proof=False):
+        self.proof = proof
 
     def __enter__(self):
-        self.saved = (R.corner_light_eye, R.corner_batch_eye)
+        self.saved = (R.corner_light_eye, R.corner_batch_eye,
+                      R._LampProof, R._CornerWatch)
         R.corner_light_eye = lambda *a, **k: None
         R.corner_batch_eye = lambda *a, **k: None
+        if not self.proof:
+            R._LampProof = lambda: None
+
+        class Quiet(self.saved[3]):
+            def __call__(self, surf, model, ctx, mat, sss):
+                if not R._batch_unlit(surf, model):
+                    self.lit = True
+                self.mat = mat
+                self._keep(ctx, mat)
+        R._CornerWatch = Quiet
         return self
 
     def __exit__(self, *exc):
-        R.corner_light_eye, R.corner_batch_eye = self.saved
+        (R.corner_light_eye, R.corner_batch_eye, R._LampProof,
+         R._CornerWatch) = self.saved
 
 
 def _node(nid, idn, ins=(), outs=('Value',), **props):
@@ -7991,6 +8611,70 @@ def _t2_shadows_only(sc):
     _lamp_in_the_box(sc)
 
 
+def _t2_density(sc):
+    _matte(sc)
+    _lamp(sc, 'Key').shadow_density = 2.0
+
+
+def _t2_translucency(sc):
+    _ball_master(sc, model='TRANSLUCENT', mi=2, Translucency=-0.5)
+    _lamp_in_the_box(sc)
+
+
+def _t2_endless_lamp(sc):
+    _matte(sc)
+    _lamp_in_the_box(sc)
+    _lamp(sc, 'Inside').energy = float('inf')
+
+
+def _t2_sss_by_index(sc):
+    """The Floor scatters, and every material carries the index the
+    exporter leaves it: 0. shade_batch finds a scatter tree by that
+    index, so the Ball and the Box are lit through the Floor's."""
+    _matte(sc)
+    wax = _bi_wax(True)
+    wax.name = 'Wax'
+    sc.materials[0] = wax
+    for m in sc.materials:
+        m.index = 0
+
+
+def _sss_prepared(job, sc, st):
+    """What render() does for every frame before a pixel shades."""
+    R._sss_prepare(sc, st, job, job.view, W, H)
+
+
+def _t2_huge_specular(sc):
+    _matte(sc, 'PHONG')
+    sc.materials[1].specular = (1e30, 1e30, 1e30)
+
+
+def _t2_huge_multi(sc):
+    _matte(sc, 'MULTI_LAYER')
+    sc.materials[1].specular = (3e38, 3e38, 3e38)
+    sc.materials[1].glossiness = 2.0
+
+
+def _t2_no_index(sc):
+    """A mesh that carries no material index shades every triangle with
+    material 0, whichever material is asked about."""
+    _matte(sc)
+    sc.mesh.mat_index = None
+    sc.materials[0].graph = __import__(
+        'halcyon.tests.test_r255_principled',
+        fromlist=['_tree'])._tree(
+            _master_node(model='LAMBERT', Ambient=['lw', 1]), _node(*_LW))
+    sc.materials[0].model = 'LAMBERT'
+
+
+def _t2_last_index(sc):
+    """Triangles whose index is -1 shade with the LAST material (the
+    frame's own list lookup), here the Box."""
+    _ball_master(sc, _node(*_LW), model='LAMBERT', mi=2, Ambient=['lw', 1])
+    idx = np.asarray(sc.mesh.mat_index)
+    sc.mesh.mat_index = np.where(idx == 2, -1, idx).astype(np.int32)
+
+
 T2_ROWS = [
     # ---- the frame
     ('fog', _matte, dict(fog=True), 'fog (a corner is fogged', True),
@@ -8076,6 +8760,44 @@ T2_ROWS = [
     ('a Shadows Only material under a forced model', _t2_shadows_only,
      dict(force_model='GOURAUD', transparency='SORTED'),
      'a Shadows Only material', True, 2),
+    ("a lamp's Shadow Density of 2", _t2_density, {},
+     "the Shadow Density of 'Key', 2", 'FACE'),
+    # (these two have no name of their own: the proof of the lamps
+    # refuses them by the lamp)
+    ('a Translucency below zero', _t2_translucency, {},
+     'on a corner that faces away from it', True, 2),
+    ('a lamp of endless power', _t2_endless_lamp, {},
+     "the light of 'Inside' on a corner that faces away from it", True, 2),
+    # ---- a highlight that Specular Level 0 does not take out: zero
+    #      times an overflow is no number, and an overflow follows the eye
+    ('a Specular colour of 1e30 at Specular Level 0, lit in linear',
+     _t2_huge_specular, dict(specular_in_gamma=False),
+     "the PHONG model's highlight", True),
+    ('a Multi-Layer Specular colour of 3e38 at Specular Level 0',
+     _t2_huge_multi, {}, "the MULTI_LAYER model's highlight", True),
+    # (a black Specular colour takes the highlight out the moment it is
+    # multiplied in -- when what it multiplies is a number. It is no
+    # number only from where the lobe points over a grazing light, which
+    # no camera of the round stands in: the gates below show the two eyes)
+    ('a black Specular colour under a Soften of 3e38',
+     lambda sc: _ball_master(sc, model='MULTI_LAYER', Specular_Level=0.5,
+                             Specular_Color=(0.0, 0.0, 0.0, 1.0),
+                             Soften=3e38),
+     {}, "the MULTI_LAYER model's highlight", None),
+    # (no proof beside it: a traced reflection shades the points its rays
+    # hit, and a bake that lights other points than its own is refused
+    # with the verdict silenced too)
+    ('a traced reflection', lambda sc: _ball_master(sc, Reflection=0.6),
+     dict(raytrace=True, env_reflection=False), 'a reflection (', None),
+    # ---- the material the frame shades with is the one that is read
+    ("another material's scatter tree, found by the index the exporter "
+     'leaves', _t2_sss_by_index, {}, "the scatter tree of 'Wax'", True, 1,
+     _sss_prepared),
+    ('a mesh with no material index, asked about material 1',
+     _t2_no_index, {}, 'its node graph holds a Layer Weight node', True),
+    ('triangles of index -1, which shade with the last material',
+     _t2_last_index, {}, 'its node graph holds a Layer Weight node', True,
+     -1),
 ]
 
 
@@ -8096,14 +8818,25 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
     for row in T2_ROWS:
         label, prep, kw, expect, matters = row[:5]
         mi = row[5] if len(row) > 5 else 1
+        hook = row[6] if len(row) > 6 else None
         for rate in ('VERTEX', 'FACE'):
             try:
                 st = _settings(shading_rate=rate, **kw)
                 sc = _scene(st)
                 prep(sc)
-                at = _corner_rig(sc, st)
+                rig = _corner_rig(sc, st)
+
+                def at(pos, rig=rig, hook=hook, sc=sc, st=st):
+                    job = rig(pos)
+                    if hook is not None:
+                        hook(job, sc, st)
+                    return job
                 job0 = at(CAM_A)
-                r = _corner_rate(sc, st, mi)
+                # (a material index the list does not hold by that
+                # number is shaded by the frame's own rule)
+                slot = mi if 0 <= mi < len(sc.materials) else \
+                    len(sc.materials) + mi
+                r = _corner_rate(sc, st, slot)
                 sides, why = R.corner_light_sides(job0, mi, r, st)
                 check(f'{label}, {rate} rate: refused, by name',
                       sides is None and expect in str(why), str(why))
@@ -8113,16 +8846,15 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
                 # a kit would bake them, one job, in the frame's order
                 with _silenced(), np.errstate(all='ignore'):
                     job0 = at(CAM_A)
-                    baked = {m: R.corner_light_sides(
-                        job0, m, _corner_rate(sc, st, m), st)[0]
-                        for m in range(len(sc.materials))
-                        if _corner_rate(sc, st, m) != 'PIXEL'}
+                    baked = R.corner_light_sides(job0, mi, r, st)[0]
                     apart = 0
                     for _name, pos in cams:
                         job = at(pos)
-                        want = _frame_corners(job, sc, st)[mi]
+                        want = R.vertex_light_corners(job, mi, r, st) \
+                            if mi != slot or sc.mesh.mat_index is None \
+                            else _frame_corners(job, sc, st)[mi]
                         apart += not _same_bytes(
-                            want, baked[mi].corners(job.eye))
+                            want, baked.corners(job.eye))
                 check(f'{label}, {rate} rate: ... and rightly -- with the '
                       'verdict silenced, the choice is another light than '
                       'the frame computes', apart > 0,
@@ -8199,6 +8931,15 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
     hemi = NS(type='HEMI', affect_specular=True, diffuse_only=False)
     ramp = lambda inp: NS(ramp_dif={'input': inp}, ramp_spec=None,
                           light_group=None)
+    sramp = lambda inp: NS(ramp_dif=None, ramp_spec={'input': inp},
+                           light_group=None)
+    one_side = _settings(two_sided_lighting=False)
+    area = lambda **kw: NS(**dict(dict(
+        type='AREA', affect_specular=True, diffuse_only=False,
+        position=(0.0, 0.0, 4.0), direction=(0.0, 0.0, -1.0),
+        area_size=(2.0, 1.0), area_x=(1.0, 0.0, 0.0),
+        area_y=(0.0, 1.0, 0.0), area_shape='RECTANGLE', decay_end=25.0,
+        area_gamma=1.0), **kw))
     rays = _settings(raytrace=True)
     no_env = _settings(env_reflection=False)
     for label, got, expect in (
@@ -8222,6 +8963,14 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
              gate(reflect=0.5, st=no_env), None),
             ('Reflection under ray tracing', gate(reflect=0.5, st=rays),
              'a reflection'),
+            ('Reflection under ray tracing alone',
+             gate(reflect=0.5, st=_settings(raytrace=True,
+                                            env_reflection=False)),
+             'a reflection'),
+            ('a specular ramp by Normal', gate(bi=sramp('NORMAL')),
+             'a ramp by Normal'),
+            ('a specular ramp by Result under Lambert',
+             gate(bi=sramp('RESULT')), None),
             ('an Opacity below 1 under ray tracing',
              gate(opacity=0.5, st=rays), 'a traced refraction'),
             ('an Opacity below 1 without it', gate(opacity=0.5), None),
@@ -8232,6 +8981,10 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
             ('... a Hemi lamp with no specular lobe',
              gate(specular_level=0.9, lamps=[NS(
                  type='HEMI', affect_specular=False, diffuse_only=False)]),
+             None),
+            ('... a Hemi lamp that is Diffuse Only',
+             gate(specular_level=0.9, lamps=[NS(
+                 type='HEMI', affect_specular=True, diffuse_only=True)]),
              None),
             ('Phong at Specular Level 0 at seven corners of eight',
              gate('PHONG', specular_level=0.3),
@@ -8245,6 +8998,43 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
              "the PHONG model's highlight"),
             ('... a Specular colour that is no number',
              _dark_gate(specular_nan=True), "the PHONG model's highlight"),
+            ('... a Specular colour past the bound',
+             _dark_gate(specular=R.CORNER_VALUE_MAX * 2.0),
+             "the PHONG model's highlight"),
+            ('... a Specular colour at the bound',
+             _dark_gate(specular=R.CORNER_VALUE_MAX), None),
+            ('... a Soften past the bound',
+             _dark_gate(soften=R.CORNER_VALUE_MAX * 2.0),
+             "the PHONG model's highlight"),
+            ('... a Soften that is no number',
+             _dark_gate(soften=float('nan')), "the PHONG model's highlight"),
+            ('... a POV metallic that is no number',
+             _dark_gate(pov_metallic=float('nan')),
+             "the PHONG model's highlight"),
+            ('... a Specular Level that is no number',
+             _dark_gate(specular_level=float('nan')),
+             "the PHONG model's highlight"),
+            ('... a specular ramp by Shader (a blend with poles)',
+             _dark_gate(bi=sramp('SHADER')), "the PHONG model's highlight"),
+            ('... a specular ramp by Result',
+             _dark_gate(bi=sramp('RESULT')), None),
+            ('... under an Area lamp of an ordinary size',
+             _dark_gate(lamps=[area()]), None),
+            ('... under an Area lamp whose form factor has no bound to '
+             'speak of (a Gamma of 12)',
+             _dark_gate(lamps=[area(area_gamma=12.0)]),
+             "the PHONG model's highlight"),
+            ('... under that Area lamp when it is Diffuse Only',
+             _dark_gate(lamps=[area(area_gamma=12.0, diffuse_only=True)]),
+             None),
+            ('Phong at Specular Level 0.5 and a black Specular colour',
+             _dark_gate(black=True, level=0.5), None),
+            ('... a black Specular colour and a Soften past the bound',
+             _dark_gate(black=True, level=0.5,
+                        soften=R.CORNER_VALUE_MAX * 2.0),
+             "the PHONG model's highlight"),
+            ('... a black Specular colour under a specular ramp by Shader',
+             _dark_gate(black=True, level=0.5, bi=sramp('SHADER')), None),
             ('a DS toon material rides the DS light unit',
              _dark_gate(model='DS_TOON'), None),
             ('the GX diffuse function Sign',
@@ -8257,6 +9047,20 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
              'a Shadows Only material'),
             ('a Diffuse Level that is no number',
              gate(diffuse_level=float('nan')), 'a Brilliance'),
+            # (nothing is held when nothing turns: the batches are the
+            # frame's own, and these four are not asked)
+            ('Two-Sided Lighting off: the GX diffuse function Sign',
+             _dark_gate(model='GX_LIGHT', gx_diff_fn=1.0, st=one_side),
+             None),
+            ('Two-Sided Lighting off: the sun clamp off',
+             gate('SEGA_MODEL3', sun_clamp=0.0, st=one_side), None),
+            ('Two-Sided Lighting off: a Brilliance of 0',
+             gate(brilliance=0.0, st=one_side), None),
+            ('Two-Sided Lighting off: a Shadows Only surface',
+             gate(shadows_only=1.0, st=one_side), None),
+            ('Two-Sided Lighting off: a highlight is still a highlight',
+             gate('PHONG', specular_level=0.3, st=one_side),
+             "the PHONG model's highlight"),
             ('the Cartoon Shader', gate('CARTOON'), 'the CARTOON cel'),
             ('a model nobody listed', gate('WARD'),
              "the WARD shading model's view term")):
@@ -8264,6 +9068,23 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
               (got is None) if expect is None
               else (got is not None and expect in got), str(got))
 
+    # ---- why a black Specular colour asks for a Soften of an ordinary
+    #      size: the highlight it multiplies, at one point under a
+    #      grazing lamp, from where the lobe points and from beside it
+    surf = SH.Surface(2)
+    surf.specular[:] = 0.0
+    surf.soften[:] = 3e38
+    surf.glossiness[:] = 0.25
+    Nn = np.tile(np.float32([0.0, 0.0, 1.0]), (2, 1))
+    Ll = raster_unit(np.tile(np.float32([1.0, 0.0, 0.01]), (2, 1)))
+    Vv = raster_unit(np.float32([[-1.0, 0.0, 0.01], [1.0, 0.0, 0.01]]))
+    with np.errstate(all='ignore'):
+        _dif, spec = SH.evaluate('MULTI_LAYER', surf, Nn, Ll, Vv)
+    check('the gate: a black Specular colour under a Soften of 3e38 is no '
+          'number from where the lobe points and zero from beside it (so '
+          'a Soften is asked to be of an ordinary size)',
+          bool(np.isnan(spec[0]).all()) and not np.any(spec[1] != 0.0),
+          str(spec))
     surf = SH.Surface(8)
     surf.fixed_shade[:] = 1.0
     surf.specular_level[:] = 0.9
@@ -8284,22 +9105,30 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
               NS(lights=[]), surf, 'PHONG', _settings())))
 
 
-def _dark_surface(**fields):
+def _dark_surface(level=0.0, black=False, **fields):
     from ..core import shading as SH
     surf = SH.Surface(8)
-    surf.specular_level[:] = 0.0
+    surf.specular_level[:] = level
+    if black:
+        surf.specular[:] = 0.0
     for k, v in fields.items():
-        cur = getattr(surf, k).copy()
-        cur[3] = v
-        setattr(surf, k, cur)
+        cur = getattr(surf, k, None)
+        if isinstance(cur, np.ndarray):
+            cur = cur.copy()
+            cur[3] = v
+            setattr(surf, k, cur)
+        else:
+            setattr(surf, k, v)
     return surf
 
 
-def _dark_gate(model='PHONG', specular_nan=False, **fields):
+def _dark_gate(model='PHONG', specular_nan=False, lamps=(), st=None,
+               **fields):
     surf = _dark_surface(**fields)
     if specular_nan:
         surf.specular[3, 1] = np.float32('nan')
-    return R.corner_batch_eye(NS(lights=[]), surf, model, _settings())
+    return R.corner_batch_eye(NS(lights=list(lamps)), surf, model,
+                              st or _settings())
 
 
 # ---- t3: the node tables, held to the evaluator
@@ -8859,6 +9688,288 @@ def test_t5_random_scenes_under_the_verdict_are_the_light():
               f'lights, by {len(refused)} names): the generator reaches '
               'both sides of the verdict',
               len(refused) >= 5, ', '.join(sorted(refused)[:6]))
+
+
+# ---- t6: a corner is lit by itself
+
+
+def _tangent_cameras(sc, mi, count, seed=3):
+    """Cameras each IN the tangent plane of a vertex of material `mi`:
+    where the two-sided flip's dot product is a rounding from zero."""
+    rng = np.random.default_rng(seed)
+    mesh = sc.mesh
+    vs = np.unique(mesh.tris[np.asarray(mesh.mat_index) == mi].reshape(-1))
+    cams = []
+    for v in rng.choice(vs, size=count, replace=False):
+        P = mesh.verts[v].astype(np.float64)
+        Nn = mesh.normals[v].astype(np.float64)
+        t = np.cross(Nn, rng.normal(size=3))
+        t /= np.linalg.norm(t)
+        cams.append(tuple(float(x) for x in P + t * rng.uniform(3.0, 6.0)))
+    return cams
+
+
+def test_t6_a_corner_is_lit_by_itself_and_by_nothing_beside_it():
+    from ..core import lights as LI
+    from ..core import mathx as MX
+    cams = CAMS_ROUND + _cams_seeded(4)
+
+    # ---- the matrix product under every shadow lookup: a point alone is
+    #      projected as it is among others
+    rng = np.random.default_rng(11)
+    lone = among = 0
+    for _trial in range(40):
+        vp = (rng.normal(size=(4, 4))
+              * 10.0 ** rng.uniform(-2, 2, (4, 4))).astype(np.float32)
+        ph = np.ones((100, 4), np.float32)
+        ph[:, :3] = rng.normal(size=(100, 3)) \
+            * 10.0 ** rng.uniform(-2, 2, (100, 3))
+        full = MX.rows_matmul(ph, vp.T)
+        for i in range(100):
+            lone += not _same_bytes(MX.rows_matmul(ph[i:i + 1], vp.T),
+                                    full[i:i + 1])
+        pick = np.flatnonzero(rng.random(100) < 0.3)
+        among += not _same_bytes(MX.rows_matmul(ph[pick], vp.T), full[pick])
+    check('4,000 points projected alone are the points projected among a '
+          'hundred, bit for bit; so are 40 picked sets of them',
+          lone == 0 and among == 0, f'{lone} lone, {among} sets apart')
+    check('this NumPy passes the probe asked at import (a row of a product '
+          'is its own from two rows up)',
+          MX.ROWS_PURE is True and MX._rows_probe() is True)
+
+    def off_alone(a, m):
+        out = a @ m
+        return out * np.float32(1.0 + 1e-6) if a.shape[0] == 1 else out
+
+    def off_at_five(a, m):
+        out = (a @ m).copy()
+        if a.shape[0] > 8:
+            out[5] *= np.float32(1.0 + 1e-6)
+        return out
+    check('... and the probe tells a product that rounds a lone row its own '
+          'way, and one that rounds a row by its place among others',
+          MX._rows_probe(off_alone) is False
+          and MX._rows_probe(off_at_five) is False)
+    plain = MX._rows_probe(lambda a, m: a @ m)
+    print(f'       (this NumPy\'s own product of ONE row is '
+          f"{'the' if plain else 'NOT the'} row's product among others)")
+
+    # ---- a sized lamp's soft mapped shadow, point by point: each read
+    #      alone is the one read among the others (the lookup hands the
+    #      map only the points that READ it, so the count that reads
+    #      together is the camera's doing under the two-sided flip)
+    st = _settings(shading_rate='FACE', shadow_samples=4)
+    sc = _scene(st)
+    _matte(sc)
+    key = _lamp(sc, 'Key')
+    key.radius = 0.12
+    _corner_rig(sc, st)
+    gx, gy = np.meshgrid(np.linspace(-5, 2, 71), np.linspace(-2, 4.5, 66))
+    P = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.05)],
+                 1).astype(np.float32)
+    N = np.tile(np.float32([0, 0, 1]), (P.shape[0], 1))
+    L, _rad, dist = LI.sample(key, P, st)
+    vis = LI.visibility(key, P, N, L, dist, st, None, None)
+    pen = np.flatnonzero((vis > 0.05) & (vis < 0.95))
+    apart = 0
+    for i in pen:
+        one = LI.visibility(key, P[i:i + 1], N[i:i + 1], L[i:i + 1],
+                            dist[i:i + 1], st, None, None)
+        apart += not _same_bytes(one, vis[i:i + 1])
+    check(f'{pen.size} points in the penumbra of a sized Sun: each one\'s '
+          'shadow read alone is its shadow read with the rest',
+          pen.size > 100 and apart == 0, f'{apart} apart')
+    box = _lamp(sc, 'Fill')
+    Lb, _radb, distb = LI.sample(box, P, st)
+    visb = LI.visibility(box, P, N, Lb, distb, st, None, None)
+    apart = sum(not _same_bytes(
+        LI.visibility(box, P[i:i + 1], N[i:i + 1], Lb[i:i + 1],
+                      distb[i:i + 1], st, None, None), visb[i:i + 1])
+        for i in range(0, P.shape[0], 7))
+    check('... and a Point lamp\'s cube map, every seventh point alone',
+          apart == 0, f'{apart} apart')
+
+    # ---- on a NumPy that fails the probe, a mapped shadow is refused by
+    #      name -- and nothing else is
+    try:
+        MX.ROWS_PURE = False
+        for label, prep, kw, expect in (
+                ('a mapped shadow', _matte, {},
+                 "the mapped shadow of 'Key' on this NumPy"),
+                ('no shadows', _matte, dict(shadows=False), None),
+                ('traced shadows of one ray', _t1_ray_hard,
+                 dict(shadow_default='PER_LIGHT'), None),
+                ('a mapped shadow, Two-Sided Lighting off', _matte,
+                 dict(two_sided_lighting=False), None)):
+            st = _settings(shading_rate='VERTEX', **kw)
+            sc = _scene(st)
+            prep(sc)
+            sides, why = R.corner_light_sides(_corner_rig(sc, st)(CAM_A),
+                                              1, 'VERTEX', st)
+            check(f'were this NumPy\'s product not row-pure: {label} is '
+                  + ('refused, by name' if expect else 'still baked'),
+                  (sides is None and expect in str(why)) if expect
+                  else sides is not None, str(why))
+    finally:
+        MX.ROWS_PURE = True
+
+    # ---- the flip is asked of the arrays the loop held: a mesh kept in
+    #      float64 is turned in float64
+    for dtype in (np.float32, np.float64):
+        st = _settings(shading_rate='VERTEX')
+        sc = _scene(st)
+        _matte(sc)
+        for lamp in sc.lights:
+            lamp.shadow = 'NONE'
+        sc.mesh.verts = sc.mesh.verts.astype(dtype)
+        sc.mesh.normals = sc.mesh.normals.astype(dtype)
+        sc.mesh.face_normals = sc.mesh.face_normals.astype(dtype)
+        at = _corner_rig(sc, st)
+        sides, why = R.corner_light_sides(at(CAM_A), 1, 'VERTEX', st)
+        apart = 0
+        for pos in _tangent_cameras(sc, 1, 40):
+            job = at(pos)
+            apart += not _same_bytes(
+                R.vertex_light_corners(job, 1, 'VERTEX', st),
+                sides.corners(job.eye))
+        check(f'a mesh kept in {np.dtype(dtype).name}: from 40 cameras '
+              'each in the tangent plane of one of its vertices, the '
+              'choice is the light',
+              sides is not None and apart == 0
+              and sides.N.dtype == sides.P.dtype == np.dtype(dtype),
+              f'{apart} cameras apart; {why}')
+
+    # ---- nothing turns where no batch reaches a lamp: one bake
+    made = []
+    real = R._corner_light
+
+    def counted(job, mi, rate, st_):
+        made.append(mi)
+        return real(job, mi, rate, st_)
+    for label, prep, kw, mi, bakes in (
+            ('a Shadeless Ball', _t1_shadeless, {}, 1, 1),
+            ('a Shadeless Ball in fog', _t1_shadeless, dict(fog=True), 1, 1),
+            ('a Constant Box', _t1_constant, {}, 2, 1),
+            ('a fixed-shaded Model 3 Ball',
+             _t2_console(console='MODEL3', m3_type='FIXED'), {}, 1, 1),
+            ('a Lambert Ball', _matte, {}, 1, 2),
+            ('a Lambert Ball, Two-Sided Lighting off', _matte,
+             dict(two_sided_lighting=False), 1, 1)):
+        st = _settings(shading_rate='VERTEX', **kw)
+        sc = _scene(st)
+        prep(sc)
+        at = _corner_rig(sc, st)
+        del made[:]
+        try:
+            R._corner_light = counted
+            sides, why = R.corner_light_sides(at(CAM_A), mi, 'VERTEX', st)
+        finally:
+            R._corner_light = real
+        ok = sides is not None and len(made) == bakes \
+            and (sides.back is None) == (bakes == 1)
+        for _name, pos in cams:
+            job = at(pos)
+            ok = ok and _same_bytes(
+                R.vertex_light_corners(job, mi, 'VERTEX', st),
+                sides.corners(job.eye))
+        check(f"{label}: {bakes} bake{'s' if bakes > 1 else ''}, and the "
+              'light of every camera', ok, f'{len(made)} bakes; {why}')
+    st = _settings(shading_rate='VERTEX', fog=True)
+    sc = _scene(st)
+    _t1_shadeless(sc)
+    sides, why = R.corner_light_sides(_corner_rig(sc, st)(CAM_A), 0,
+                                      'VERTEX', st)
+    check('... while the lit Floor beside it is refused for the fog',
+          sides is None and 'fog (' in str(why), str(why))
+
+    # ---- radiosity and ambient occlusion draw their rays where there is
+    #      a BVH to trace: a job without one lights neither, and is baked
+    for name in ('radiosity', 'ambient_occlusion'):
+        st = _settings(shading_rate='VERTEX', **{name: True})
+        sc = _scene(st)
+        _matte(sc)
+        rig = _corner_rig(sc, st)
+
+        def at(pos, rig=rig):
+            job = rig(pos)
+            job.bvh = None
+            return job
+        sides, why = R.corner_light_sides(at(CAM_A), 1, 'VERTEX', st)
+        ok = sides is not None
+        for _name, pos in cams:
+            job = at(pos)
+            ok = ok and _same_bytes(
+                R.vertex_light_corners(job, 1, 'VERTEX', st),
+                sides.corners(job.eye))
+        check(f'{name} with nothing to trace against: baked, and the '
+              'light of every camera', ok, str(why))
+
+    # ---- the proof of the lamps stands by itself: with every NAME
+    #      silenced, a lamp whose share of a spared corner is not nothing
+    #      is still refused, by the lamp
+    for label, prep, kw, mi, expect in (
+            ("a lamp's Shadow Colour", _t2_shadow_colour, {}, 1,
+             "the light of 'Key' on a corner in its full shadow"),
+            ("a lamp's Shadow Density of 2", _t2_density, {}, 1,
+             "the light of 'Key' on a corner in its full shadow"),
+            ('a Brilliance of 0', _t2_brilliance, {}, 2,
+             'on a corner that faces away from it'),
+            ('the GX diffuse function None', _t2_console(
+                2, True, console='GAMECUBE', gc_diffuse_fn='NONE'), {}, 2,
+             'on a corner that faces away from it'),
+            ('a Model 3 polygon with its sun clamp off', _t2_console(
+                2, True, console='MODEL3', m3_sun_clamp=False), {}, 2,
+             'on a corner that faces away from it'),
+            ('a Shadows Only material under a forced model',
+             _t2_shadows_only,
+             dict(force_model='GOURAUD', transparency='SORTED'), 2,
+             'a side channel of the light loop')):
+        for rate in ('VERTEX', 'FACE'):
+            st = _settings(shading_rate=rate, **kw)
+            sc = _scene(st)
+            prep(sc)
+            at = _corner_rig(sc, st)
+            r = _corner_rate(sc, st, mi)
+            with _silenced(proof=True), np.errstate(all='ignore'):
+                sides, why = R.corner_light_sides(at(CAM_A), mi, r, st)
+            check(f'{label}, {rate} rate: with every name silenced the '
+                  'proof of the lamps refuses it',
+                  sides is None and expect in str(why), str(why))
+
+    # ---- and it costs an ordinary light nothing but the time: the bake
+    #      under the proof is the bake without it, byte for byte
+    for label, prep, kw in (T1_LOOKS[0], T1_LOOKS[-1]) + tuple(
+            row for row in T1_LOOKS if row[0] in (
+                'a negative lamp, an Only Shadow lamp, a linked lamp',
+                'sized lamps on soft shadow maps',
+                'a Spot and an Area lamp',
+                'Halcyon Shaders with textured levels')):
+        st = _settings(shading_rate='VERTEX', **kw)
+        sc = _scene(st)
+        prep(sc)
+        at = _corner_rig(sc, st)
+        same = n = 0
+        for mi in range(len(sc.materials)):
+            r = _corner_rate(sc, st, mi)
+            if r == 'PIXEL':
+                continue
+            proven, _w = R.corner_light_sides(at(CAM_A), mi, r, st)
+            saved = R._LampProof
+            try:
+                R._LampProof = lambda: None
+                plain, _w2 = R.corner_light_sides(at(CAM_A), mi, r, st)
+            finally:
+                R._LampProof = saved
+            if proven is None or plain is None:
+                continue
+            n += 1
+            same += _same_bytes(proven.front, plain.front) and (
+                (proven.back is None and plain.back is None)
+                or _same_bytes(proven.back, plain.back))
+        check(f'{label}: the two bakes made under the proof are the two '
+              f'made with the loop\'s shortcuts taken ({n} materials)',
+              n > 0 and same == n, f'{same} of {n}')
+
 
 def main():
     utf8_console()

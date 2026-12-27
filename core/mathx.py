@@ -255,6 +255,93 @@ if not _sum3_probe():                                           # pragma: no cov
           'the column sums are off (same picture, a little slower)')
 
 
+#: R255: whether this NumPy's matrix product gives a ROW of `rows @ m`
+#: the same bits whatever rows are multiplied beside it, from two rows
+#: up (see rows_matmul). Set at import by `_rows_probe`. False takes
+#: nothing off the picture; the real-time viewport then keeps no corner
+#: light under a mapped shadow (core/render.corner_light_eye).
+ROWS_PURE = True
+
+
+def rows_matmul(a, m):
+    """`a @ m` for (n, k) rows against ONE (k, j) matrix, each row's
+    product the row's own: the same bits beside any other rows, and
+    alone.
+
+    R255. A shadow lookup projects the points of a batch that READ the
+    shadow -- the ones a lamp lights, the ones that fall on one face of
+    a cube map -- with one product, `ph @ vp.T`. NumPy hands a product
+    of ONE row to another routine than a product of several (a matrix
+    times a vector), and on a build that carries a BLAS that routine
+    rounds otherwise. Measured on NumPy 2.5 over OpenBLAS 0.3: of 4,000
+    points projected alone 3,197 came out otherwise than beside a copy
+    of themselves, by up to 259 units in the last place where the terms
+    cancel; of 1,310,560 rows in products of 2 to 700 rows, not one. So
+    a point's shadow was a function of whether another point of its
+    batch read the same map: of the chunk size and the thread count on
+    any road, and -- what found it -- of which corners a camera turns
+    towards a lamp, in a corner light that is otherwise the same from
+    everywhere (corner_light_sides). A row alone is multiplied here
+    beside a copy of itself and takes the first.
+
+    That a row among others is its own from two rows up is this
+    NumPy's habit, not its promise, and is asked at import
+    (`_rows_probe`, ROWS_PURE)."""
+    if a.shape[0] == 1:
+        return (np.concatenate([a, a]) @ m)[:1]
+    return a @ m
+
+
+#: the row counts `_rows_probe` multiplies: around every width a kernel
+#: could unroll by, and a long one
+_ROWS_PROBE_SIZES = (1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63,
+                     64, 65, 127, 128, 129, 255, 256)
+
+
+def _rows_probe(matmul=None):
+    """Is a row of THIS NumPy's `rows @ m` the row's own, from two rows
+    up, and does rows_matmul make a lone row the same? Asked once, at
+    import, of the product the shadow lookups make ((n, 4) float32
+    points against a transposed (4, 4)): every probed row count, from
+    three places in a block of rows, against each row's product beside
+    a copy of itself. `matmul` stands in for rows_matmul (the tests
+    hand it a product that is not row-pure)."""
+    mm = rows_matmul if matmul is None else matmul
+    try:
+        rng = np.random.default_rng(255)
+        with np.errstate(all='ignore'):
+            for _trial in range(2):
+                vp = (rng.standard_normal((4, 4))
+                      * 10.0 ** rng.uniform(-2.0, 2.0, (4, 4))
+                      ).astype(np.float32)
+                ph = np.ones((264, 4), np.float32)
+                ph[:, :3] = (rng.standard_normal((264, 3))
+                             * 10.0 ** rng.uniform(-2.0, 2.0, (264, 3)))
+                own = np.empty((264, 4), np.float32)
+                for i in range(264):
+                    own[i] = (np.concatenate([ph[i:i + 1], ph[i:i + 1]])
+                              @ vp.T)[0]
+                for n in _ROWS_PROBE_SIZES:
+                    for at in (0, 1, 7):
+                        if not same_floats(mm(ph[at:at + n], vp.T),
+                                           own[at:at + n]):
+                            return False
+                # the rows a mask picks (a copy, as the lookups make it)
+                pick = np.flatnonzero(rng.random(264) < 0.4)
+                if not same_floats(mm(ph[pick], vp.T), own[pick]):
+                    return False
+        return True
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+if not _rows_probe():                                           # pragma: no cover
+    ROWS_PURE = False
+    print('[Halcyon] this NumPy rounds a row of a matrix product by the '
+          'rows beside it: the real-time viewport keeps no corner light '
+          'under a mapped shadow (same picture, lit again for each camera)')
+
+
 def dot(a, b, keepdims=False):
     return sum3(a * b, keepdims)
 

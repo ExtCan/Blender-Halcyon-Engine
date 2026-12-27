@@ -5253,11 +5253,13 @@ class VlightSides:
         return self.sides.put(img, eye).reshape(self.side, self.side, 4)
 
 
-def _vlight_sides(job, spec):
+def _vlight_sides(job, spec, deadline=None):
     """R255: the verdict on one vertex-rate pass's corner light, and the
     light itself where it holds: (VlightSides, None) when nothing in the
-    light but Two-Sided Lighting's flip reads the eye, (None, why) by
-    the name of what does.
+    light but Two-Sided Lighting's flip reads the eye and every corner
+    is lit by itself, (None, why) by the name of what is in the way.
+    `deadline` stops a bake between two batches
+    (core/render.CornerBakeStopped).
 
     The real-time road (gpu/realtime._settle_vlight) asks this once per
     material when a kit is armed. Under the verdict a moving frame
@@ -5267,7 +5269,7 @@ def _vlight_sides(job, spec):
     own camera."""
     from ..core.render import corner_light_sides
     sides, why = corner_light_sides(job, int(spec['mat']), str(spec['rate']),
-                                    job.settings)
+                                    job.settings, deadline)
     if sides is None:
         return None, why
     return VlightSides(sides, spec['side'], spec['mat']), None

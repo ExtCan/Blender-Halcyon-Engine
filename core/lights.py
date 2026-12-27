@@ -153,7 +153,10 @@ class ShadowMap:
         ph = np.empty((n, 4), np.float32)
         ph[:, :3] = P
         ph[:, 3] = 1.0
-        clip = ph @ self.vp.T
+        # R255: a point alone in its batch (the one corner on this cube
+        # face, the one pixel of a chunk) projects as it does among
+        # others (M.rows_matmul)
+        clip = M.rows_matmul(ph, self.vp.T)
         w = clip[:, 3]
         safe = np.where(np.abs(w) < EPS, EPS, w)
         ndc = clip[:, :3] / safe[:, None]
@@ -2488,6 +2491,28 @@ def shadow_draws_stream(light, settings, bvh):
     else:
         soft_on = float(light.radius) > 0.0
     return soft_on and shadow_sample_count(light, settings) > 1
+
+
+def shadow_reads_map(light, settings, bvh):
+    """Whether `visibility` answers for this lamp from a shadow MAP: its
+    gates again, in its order (a map put off until its first lookup is
+    a map). R255: a map lookup projects the points that read it with one
+    matrix product, which the corner bake asks to be row-pure
+    (mathx.ROWS_PURE, core/render.corner_light_eye)."""
+    if str(getattr(light, 'type', '')).upper() == 'HEMI':
+        return False
+    if not settings.shadows or light.shadow == 'NONE':
+        return False
+    mode = light.shadow if settings.shadow_default == 'PER_LIGHT' else \
+        settings.shadow_default
+    if mode in ('NONE', 'PLANAR'):
+        return False
+    mapped = light.shadow_map is not None or (
+        mode == 'MAP' and light.__dict__.get('_shadow_defer') is not None)
+    if settings.ray_shadows and (
+            mode == 'RAY' or (not mapped and bvh is not None)):
+        return False
+    return mapped
 
 
 def visibility(light, P, N, L, dist, settings, bvh=None, rng=None,

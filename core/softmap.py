@@ -111,6 +111,8 @@ is added to the baked map for it.
 
 import numpy as np
 
+from . import mathx as M
+
 EPS = 1e-6
 
 #: the penumbra / search radius cap. Under a perspective map it is an
@@ -951,7 +953,9 @@ def _face(face, fetch, rect, P, N, ndl, slope, soft, shape, dmin,
     ph = np.empty((n, 4), np.float32)
     ph[:, :3] = P
     ph[:, 3] = 1.0
-    clip = ph @ face.vp.T
+    # R255: M.rows_matmul -- the one point of a batch that reads this
+    # face projects as it does among others (ShadowMap.lookup's twin)
+    clip = M.rows_matmul(ph, face.vp.T)
     w = clip[:, 3]
     safe = np.where(np.abs(w) < EPS, EPS, w)
     ndc = clip[:, :3] / safe[:, None]

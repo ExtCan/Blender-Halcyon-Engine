@@ -14,6 +14,7 @@ import os
 import copy
 import math
 import threading
+import time as _time
 import weakref
 
 import numpy as np
@@ -1521,9 +1522,24 @@ def _anime_hair_shine(out, surf, ctx, N, V, key_z=None):
     return (out * (1.0 - k) + col * k).astype(np.float32)
 
 
+def _skips_unfaced(surf, model, light):
+    """The half of light_surface's first shortcut that no normal
+    decides: whether a lamp NO point of a batch faces is left out of
+    the batch. Not under a translucency (the far side is lit through),
+    the cel models (their bands wrap), a Hemi lamp (its wrap lights
+    what the dot product writes off) or an Area lamp (its rectangle
+    reaches past the point's horizon). One statement for the loop and
+    for the corner bake's proof (_LampProof), which must agree."""
+    return not np.any(surf.translucency > 0) \
+        and model not in ('ANIME', 'CARTOON') \
+        and not (model == 'MAX_TRANSLUCENT'
+                 and np.any(surf.translucent_color > 0)) \
+        and getattr(light, 'type', '') not in ('HEMI', 'AREA')
+
+
 def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
                   active_lights=None, extras=None, suppress_spec=False,
-                  sss=None, side=None):
+                  sss=None, side=None, proof=None):
     """Direct lighting + ambient + emission for a batch of points.
 
     `extras`, when a dict, receives the BI panel round's side channels:
@@ -1541,7 +1557,14 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
     instead of asking the eye: False lights every point by its normal as
     it stands, True by the normal turned. None, every caller but the
     corner bake (corner_light_sides), leaves the flip to the eye as it
-    always was."""
+    always was.
+
+    `proof` (R255, the corner bake's again: a _LampProof) is told which
+    points each of the loop's three whole-batch shortcuts WOULD let go,
+    and the shortcuts are not taken: the lamp lights every point, and
+    the proof compares what it added to the points it would have
+    spared with nothing. None, every other caller, takes the shortcuts
+    as they always were."""
     # R251 (MAT-A C034): the DS toon pair IS the DS light unit
     model = SH.LOBE_ALIAS.get(model, model)
     n = ctx.n
@@ -1905,7 +1928,18 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
     if extras is not None and extras.get('want_key_lit'):
         from . import lines as _LN
         sh_key = _LN.key_light(scene)
+    if proof is not None and (
+            only_accum is not None or sh_key is not None or want_split
+            or cel_mode > 0 or model in ('CARTOON', 'ANIME')):
+        # what a lamp left out of a batch changes BESIDE the sums: the
+        # Shadows Only mean, the key lamp's lit fraction, the light
+        # split, the cel roads. The bake is refused all of them by name
+        # before it gets here (corner_batch_eye); this is the door shut
+        # twice
+        proof.unfollowed()
     for li, light in enumerate(lights):
+        if proof is not None:
+            proof.lamp(light, out, diff_acc, spec_acc)
         lname = getattr(light, 'name', None)
         if group is not None:
             # the material's Light Group: only its lamps light this
@@ -1995,11 +2029,13 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
             continue
         L, rad, dist = LI.sample(light, ctx.P, settings)
         ndl = M.dot(N, L)
-        if not np.any(ndl > 0.0) and not np.any(surf.translucency > 0) \
-                and model not in ('ANIME', 'CARTOON') \
-                and not (model == 'MAX_TRANSLUCENT'
-                         and np.any(surf.translucent_color > 0)) \
-                and getattr(light, 'type', '') not in ('HEMI', 'AREA'):
+        if proof is not None:
+            # R255: the corner bake takes no whole-batch shortcut (the
+            # batch that faces a lamp together is not the batch a camera
+            # turns towards it); it names the points this one lets go
+            if _skips_unfaced(surf, model, light):
+                proof.spare(0, ~(ndl > 0.0))
+        elif not np.any(ndl > 0.0) and _skips_unfaced(surf, model, light):
             # the hemi WRAP lights faces the dot product writes off --
             # and an area lamp's Stokes energy can be positive where
             # the centre dot is not (the rectangle extends past the
@@ -2106,7 +2142,9 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
                 need = (dif != 0.0) | lobe.any(axis=1)
             if lit_mask is not None:
                 need &= lit_mask         # excluded objects contribute 0
-            if not need.any():
+            if proof is not None:
+                proof.spare(1, ~need)                          # R255
+            elif not need.any():
                 continue
         vis = LI.visibility(light, ctx.P, N, L, dist, settings, bvh, rng,
                             sample_xy=(spx, spy, li) if have_id else None,
@@ -2179,7 +2217,9 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
             # after `vis` is final (absent when the key never gets here)
             extras['key_lit'] = (vis * np.maximum(ndl, 0.0)).astype(
                 np.float32)
-        if not np.any(vis > 0.0):
+        if proof is not None:
+            proof.spare(2, ~(vis > 0.0))                       # R255
+        elif not np.any(vis > 0.0):
             continue
         if getattr(light, 'type', '') == 'HEMI':
             # BI's Hemi lamp REPLACES the shaders: diffuse is the
@@ -2423,6 +2463,8 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
             out += contrib
             if spec_acc is not None:
                 spec_acc += scontrib
+    if proof is not None:
+        proof.lamp(None, out, diff_acc, spec_acc)
 
     if track_result:
         if ramp_dif is not None and ramp_dif.get('input') == 'RESULT':
@@ -4155,6 +4197,12 @@ class ShadeJob:
         vote = (lambda: self.lobe_rank(mat)) if mat is not None else None
         if mat is not None and mat.shadeless:
             surf, model, nrm = closure_to_surface(cl, ctx, st, mat, vote)
+            _watch = getattr(self, 'corner_watch', None)
+            if _watch is not None:
+                # R255: the corner bake follows this batch too -- the
+                # colour as it is, which no lamp, no fog and no eye
+                # touches
+                _watch.unlit(ctx, mat)
             rgb = surf.diffuse * surf.diffuse_level[:, None] + surf.emission
             return np.concatenate([rgb, surf.opacity[:, None]], 1).astype(np.float32)
 
@@ -4237,15 +4285,18 @@ class ShadeJob:
         # R255: the corner bake (corner_light_sides) holds the two-sided
         # flip to one side for the batch, and is shown every batch it
         # lights as light_surface is about to see it -- which is how it
-        # names whatever else of this light would follow the eye
+        # names whatever else of this light would follow the eye. It
+        # hands the loop the proof that a lamp left out of a batch adds
+        # nothing (light_surface's `proof`)
         _watch = getattr(self, 'corner_watch', None)
         if _watch is not None:
-            _watch(surf, model, ctx, mat, extras)
+            _watch(surf, model, ctx, mat, sss_arg)
         rgb = light_surface(surf, model, ctx, self.scene, st, self.bvh,
                             rng if rng is not None else self.rng, self.lights,
                             extras=extras, suppress_spec=self.sss_prepass,
                             sss=sss_arg,
-                            side=getattr(self, 'light_side', None))
+                            side=getattr(self, 'light_side', None),
+                            proof=getattr(self, 'light_proof', None))
         if want_split and extras is not None and 'split' in extras:
             # R253: the split lands in the sink at this batch's pixels
             # (the sink holds exactly the wanted names; the rest is
@@ -8756,21 +8807,46 @@ def _corner_light(job, mi, rate, st):
 #
 # The bake needs one thing more of the light than that it reads no eye:
 # that a corner's light is a function of THAT CORNER. Holding the flip
-# changes which corners face a lamp together, and the loop has two
-# shortcuts that are taken per batch -- a lamp no point of the batch
-# faces is skipped, and so is a lamp whose shadow covers the whole
-# batch. Skipping adds what the lamp would have added, nothing, except
-# where it would not have been nothing: a lamp with a Shadow Colour
-# still lights a point it shadows; three surface settings give a point
-# that faces away a diffuse term (the GX diffuse functions Sign and
-# None, a Model 3 polygon with its sun clamp off, a Brilliance of 0 or
-# less); and a Shadows Only surface averages its shadow over the lamps
-# that were not skipped. Under those a corner is lit one way in a batch
-# the shortcut skips and another way beside a corner that keeps the
-# lamp -- on the standard road as well, where the batches are the
-# frame's own. They are refused by name with the rest (the test that
-# found the first compared every byte of 108 looks:
-# tests/test_r255_realtime.py t1).
+# changes which corners face a lamp together, and three statements of
+# the loop are taken for a whole batch on what its corners do together:
+# a lamp no point of the batch faces is left out, so is a lamp for which
+# no point has a diffuse or a specular term for its shadow to multiply,
+# and so is a lamp whose shadow covers the whole batch. Leaving a lamp
+# out adds what the lamp would have added, nothing -- except where it
+# would not have been nothing. A lamp with a Shadow Colour, or a Shadow
+# Density above 1, still lights (or darkens) a point it shadows; a
+# Translucency below 0, the GX diffuse functions Sign and None, a Model
+# 3 polygon with its sun clamp off and a Brilliance of 0 or less give a
+# point that faces away a diffuse term; a lamp whose power is no finite
+# number gives it no number at all; a Shadows Only surface averages its
+# shadow over the lamps that were not left out. Under those a corner is
+# lit one way in a batch that leaves the lamp out and another way beside
+# a corner that keeps it -- on the standard road as well, where the
+# batches are the frame's own.
+#
+# The first form of this was that list, and it was called complete
+# three times: a test that compared every byte of 108 looks found the
+# first entry (tests/test_r255_realtime.py t1), reading the loop found
+# four, and a reader with a script found three more. The names are
+# still asked, because a name is something a user can act on
+# (corner_light_eye, corner_batch_eye). What the bake STANDS on is not a
+# list. Under a held side the loop takes none of the three shortcuts:
+# it lights every point by every lamp, tells _LampProof which points
+# each shortcut would have let go, and the proof compares what the lamp
+# added to those points with nothing, bit for bit. A corner that passes
+# is lit the same in a batch that keeps the lamp and in one that leaves
+# it out, which is all the choice per corner asks; one that does not is
+# refused by the lamp's name.
+#
+# With Two-Sided Lighting off none of this is asked. Nothing is held:
+# there is one bake, and its batches are the frame's own, corner for
+# corner.
+#
+# The same is owed by what the loop stands on. A shadow lookup projects
+# the points of a batch that READ a map with one matrix product, and a
+# product of one row was not rounded like a row of a product of several
+# (mathx.rows_matmul closes it, and asks at import whether a row is its
+# own from two rows up: ROWS_PURE).
 #
 # What makes the third part sound is the second: the surface a graph
 # hands the light loop is the same at every camera only when no node of
@@ -8789,14 +8865,15 @@ CORNER_EYELESS_MODELS = frozenset({
 #: a diffuse of N.L, and a highlight that is a finite number for every
 #: eye while Glossiness lies in 0 .. CORNER_GLOSS_MAX (a power of a
 #: clamped cosine: spec_phong, spec_blinn_phong; the GX ratio, the Model
-#: 2 square ladder, the DS table). At a Specular Level of exactly 0, or
-#: a black Specular colour, at every corner that term is exactly zero
-#: whatever the eye. The twenty period combines ride spec_blinn_phong
-#: through evaluate()'s last branch. Not here: MEGA_DRIVE_SH (its class
-#: reads the key lamp's shadow where the highlight asked for it), the
-#: models whose DIFFUSE reads the eye (Oren-Nayar, Minnaert, Strauss),
-#: the microfacet and anisotropic highlights (a division by N.V nobody
-#: has read for its poles), the BI matrix and the Max shaders.
+#: 2 square ladder, the DS table). Under a black Specular colour, or a
+#: Specular Level of exactly 0 over factors of an ordinary size
+#: (corner_batch_eye), that term is exactly zero whatever the eye. The
+#: twenty period combines ride spec_blinn_phong through evaluate()'s
+#: last branch. Not here: MEGA_DRIVE_SH (its class reads the key lamp's
+#: shadow where the highlight asked for it), the models whose DIFFUSE
+#: reads the eye (Oren-Nayar, Minnaert, Strauss), the microfacet and
+#: anisotropic highlights (a division by N.V nobody has read for its
+#: poles), the BI matrix and the Max shaders.
 CORNER_HIGHLIGHT_MODELS = frozenset({
     'PHONG', 'BLINN_PHONG', 'GOURAUD', 'FLAT', 'MULTI_LAYER',
     'GX_LIGHT', 'SEGA_MODEL2', 'DS_FIXED', 'DS_TOON', 'DS_HIGHLIGHT',
@@ -8811,79 +8888,158 @@ CORNER_HIGHLIGHT_MODELS = frozenset({
 #: power stays a number up to here by a wide margin
 CORNER_GLOSS_MAX = 1.0e6
 
+#: ... and what that power is taken to stay under: (1 + 3 ulp) ** 4e6
+#: is 4.2, Multi-Layer adds 0.35 of a second lobe
+CORNER_SCALAR_MAX = 64.0
 
-class EyeRead(Exception):
-    """A corner light follows the eye by more than the two-sided flip;
-    the message names what does."""
+#: the largest magnitude a Soften, and each factor a highlight is
+#: multiplied by on its way to a Specular Level of 0, may have
+CORNER_VALUE_MAX = 1.0e3
+
+#: the largest product of those factors under which "times a Specular
+#: Level of 0" is called zero for every eye: its 2.2 power (a highlight
+#: lit in linear, Specular in Gamma off) is 1e33, a number
+CORNER_CHAIN_MAX = 1.0e15
+
+
+class CornerLightRefused(Exception):
+    """A corner light cannot be made once for each side of the normal:
+    it follows the eye by more than the two-sided flip, or a corner's
+    light is not that corner's alone. The message names what."""
+
+
+class CornerBakeStopped(Exception):
+    """A corner light that was being made, or timed, ran past the time
+    its caller gave it. Nothing about the light."""
+
+
+def _shaded_material(job, mi):
+    """The material ShadeJob.shade hands shade_batch for the triangles
+    whose index is `mi`, by shade's own expression: an index past the
+    list shades with none, a negative one counts from the end, and a
+    mesh that carries no index shades every triangle with material 0.
+    The verdict reads THIS material; the bake checks that it was the
+    one (_CornerWatch)."""
+    mats = job.scene.materials
+    if job.scene.mesh.mat_index is None:
+        mi = 0
+    return mats[int(mi)] if int(mi) < len(mats) else None
+
+
+def _lamp_name(light):
+    return str(getattr(light, 'name', '') or light.type)
 
 
 def corner_light_eye(job, mi, st):
-    """Why the corner light of material `mi` follows the eye by MORE
-    than Two-Sided Lighting's flip, as far as the frame says without
-    lighting anything: the name of the first thing that does, or None.
+    """Why the corner light of material `mi` cannot be made once for
+    each side of the normal, as far as the frame says without lighting
+    anything: the name of the first thing, or None.
 
-    Each row is a statement of the light loop, by where it stands:
+    Each row is a statement of the light loop, by where it stands. What
+    follows the eye:
 
     * fog: shade_batch fogs the lit corner by its depth from the camera
       (apply_fog; the PS2 carry's transmittance with it);
-    * radiosity and ambient occlusion: at a point with no pixel their
-      rays are drawn from the job's sequential random stream
-      (radiosity_gather, ambient_occlusion), so the corner's light is a
-      function of every draw before it;
     * a Light Limit that drops a lamp by Nearest: the frame's lamps are
       chosen by their distance from the camera (lights.select_lights);
-    * a traced shadow of more than one ray: the same stream
-      (lights.shadow_draws_stream);
-    * a lamp that casts a shadow in a Shadow Colour: the loop skips a
-      lamp whose shadow covers the whole batch, and with it the colour
-      that lamp would have put into the shadow;
-    * an Env hole: the world along the view ray; BI subsurface
-      scattering: a scatter tree in camera space;
+    * an Env hole: the world along the view ray;
+    * BI subsurface scattering: a scatter tree in camera space, which
+      shade_batch finds by the material's `index` -- so it is the tree
+      of whichever material stands at that place in the list
+      (_sss_prepare files them by place), the material's own or not;
     * the material's graph: nodeeval.graph_eye.
+
+    What makes a corner's light a function of more than the corner:
+
+    * radiosity, ambient occlusion and a traced shadow of more than one
+      ray: at a point with no pixel their rays are drawn from the job's
+      sequential random stream (radiosity_gather, ambient_occlusion,
+      lights.shadow_draws_stream);
+    * under Two-Sided Lighting, a lamp that casts a shadow in a Shadow
+      Colour or at a Shadow Density outside 0 .. 1: the loop leaves out
+      a lamp whose shadow covers the whole batch, and with it the light
+      that lamp would have put into the shadow, or taken out of it;
+    * under Two-Sided Lighting, a mapped shadow on a NumPy whose matrix
+      product is not row-pure (mathx.ROWS_PURE).
+
+    A Shadeless material leaves shade_batch before any of the lamp, the
+    fog and the scatter tree: only its Env hole and its graph are asked.
 
     What it cannot say without the surface -- the model's view term, a
     Hemi lamp's highlight, sheen, rim, Fresnel, matcap, a ramp by
     Normal, a reflection, an Edge Opacity, a diffuse term on a corner
-    that faces away -- corner_batch_eye says of every batch."""
+    that faces away -- corner_batch_eye says of every batch, and
+    _LampProof of every lamp."""
     from .nodeeval import graph_eye
     scene = job.scene
-    if getattr(st, 'fog', False):
-        return 'fog (a corner is fogged by its depth from each camera)'
-    if job.bvh is not None:
-        if getattr(st, 'radiosity', False):
-            return ('radiosity (at a corner its rays are drawn from one '
-                    'random stream)')
-        if getattr(st, 'ambient_occlusion', False):
-            return ('ambient occlusion (at a corner its rays are drawn '
-                    'from one random stream)')
-    limit = int(getattr(st, 'max_lights', 0) or 0)
-    if limit > 0 and str(getattr(st, 'light_limit_mode', '')) == 'NEAREST':
-        lamps = [l for l in (getattr(scene, 'lights', None) or ())
-                 if not LI.is_ambient_lamp(l)]
-        if len(lamps) > limit:
-            return (f'Light Limit {limit} by Nearest (the lamps that light '
-                    'are chosen by their distance from the camera)')
-    for light in job.lights:
-        name = str(getattr(light, 'name', '') or light.type)
-        if LI.shadow_draws_stream(light, st, job.bvh):
-            return (f"the soft traced shadow of '{name}' (at a corner its "
-                    'rays are drawn from one random stream)')
-        # light_surface's own reading of the colour, and its shortcut:
-        # `if not np.any(vis > 0.0): continue`
-        _shcol = np.asarray(getattr(light, 'shadow_color', (0.0, 0.0, 0.0)),
-                            np.float32)
-        if float(_shcol.max()) > 0.0 and LI.casts_shadow(light, st):
-            return (f"the Shadow Colour of '{name}' (the light loop skips a "
-                    'lamp whose shadow covers a whole batch, so a corner it '
-                    'shadows is lit by which corners are lit with it)')
     mats = scene.materials or []
-    mat = mats[mi] if 0 <= int(mi) < len(mats) else None
+    mat = _shaded_material(job, mi)
+    two = bool(st.two_sided_lighting)
+    if not (mat is not None and mat.shadeless):
+        if getattr(st, 'fog', False):
+            return 'fog (a corner is fogged by its depth from each camera)'
+        if job.bvh is not None:
+            if getattr(st, 'radiosity', False):
+                return ('radiosity (at a corner its rays are drawn from '
+                        'one random stream)')
+            if getattr(st, 'ambient_occlusion', False):
+                return ('ambient occlusion (at a corner its rays are drawn '
+                        'from one random stream)')
+        limit = int(getattr(st, 'max_lights', 0) or 0)
+        if limit > 0 and str(getattr(st, 'light_limit_mode', '')) \
+                == 'NEAREST':
+            lamps = [l for l in (getattr(scene, 'lights', None) or ())
+                     if not LI.is_ambient_lamp(l)]
+            if len(lamps) > limit:
+                return (f'Light Limit {limit} by Nearest (the lamps that '
+                        'light are chosen by their distance from the '
+                        'camera)')
+        for light in job.lights:
+            name = _lamp_name(light)
+            if LI.shadow_draws_stream(light, st, job.bvh):
+                return (f"the soft traced shadow of '{name}' (at a corner "
+                        'its rays are drawn from one random stream)')
+            if not two or not LI.casts_shadow(light, st):
+                continue
+            # light_surface's own reading of the colour, and its
+            # shortcut: `if not np.any(vis > 0.0): continue`
+            _shcol = np.asarray(getattr(light, 'shadow_color',
+                                        (0.0, 0.0, 0.0)), np.float32)
+            if float(_shcol.max()) > 0.0:
+                return (f"the Shadow Colour of '{name}' (the light loop "
+                        'leaves out a lamp whose shadow covers a whole '
+                        'batch, so a corner it shadows is lit by which '
+                        'corners are lit with it)')
+            # visibility's own reading: vis = 1 - (1 - lit) * density
+            dens = float(getattr(light, 'shadow_density', 1.0))
+            if not 0.0 <= dens <= 1.0:
+                return (f"the Shadow Density of '{name}', {dens:g} (past 1 "
+                        'a shadow takes light away, and the light loop '
+                        'leaves out a lamp whose shadow covers a whole '
+                        'batch, so a corner it shadows is lit by which '
+                        'corners are lit with it)')
+            if not M.ROWS_PURE and LI.shadow_reads_map(light, st, job.bvh):
+                return (f"the mapped shadow of '{name}' on this NumPy "
+                        '(its matrix product rounds a point by the points '
+                        'projected beside it, so a corner is shadowed by '
+                        'which corners read the map with it)')
+        if mat is not None and getattr(st, 'sss', True):
+            # shade_batch: self.sss_trees.get(int(getattr(mat, 'index',
+            # -1))), and _sss_prepare files a tree under the PLACE of
+            # each material that scatters
+            k = int(getattr(mat, 'index', -1))
+            owner = mats[k] if 0 <= k < len(mats) else None
+            if owner is not None and bi_sss_params(owner) is not None:
+                if owner is mat:
+                    return ('subsurface scattering (its scatter tree is '
+                            "built in each frame's camera space)")
+                return (f"the scatter tree of "
+                        f"'{getattr(owner, 'name', k)}' (the light loop "
+                        f"finds it by this material's index, {k}, and it "
+                        "is built in each frame's camera space)")
     if mat is not None:
         if str(getattr(mat, 'blend_mode', 'INHERIT')) == 'ENV_HOLE':
             return 'an Env hole (the world along the view ray)'
-        if getattr(st, 'sss', True) and bi_sss_params(mat) is not None:
-            return ('subsurface scattering (its scatter tree is built in '
-                    "each frame's camera space)")
         if getattr(mat, 'graph', None):
             why = graph_eye(mat.graph)
             if why is not None:
@@ -8891,9 +9047,92 @@ def corner_light_eye(job, mi, st):
     return None
 
 
+def _batch_unlit(surf, model):
+    """Whether light_surface returns this batch before a lamp is read
+    (and before apply_surface_effects): the colour as it is. Its own two
+    statements: the Constant and Wireframe models, and a batch every
+    point of which is fixed-shaded."""
+    lobe = SH.LOBE_ALIAS.get(model, model)
+    return lobe in ('CONSTANT', 'WIREFRAME') or (
+        bool(np.any(surf.fixed_shade > 0.5))
+        and bool(np.all(surf.fixed_shade > 0.5)))
+
+
+def _within(a, top):
+    """Every element of `a` a number of magnitude `top` or less."""
+    a = np.asarray(a, np.float32)
+    return bool(np.all(np.abs(a) <= top))            # a NaN is not
+
+
+def _area_spec_top(light):
+    """An upper bound of what an Area lamp multiplies a highlight by
+    (lights.area_inp: (stokes * dist^2 / A) ** gamma, the contour sum
+    under pi a side), or inf where no bound can be read."""
+    try:
+        sides = int(np.asarray(LI.area_corners(light)).shape[0])
+        dist = max(float(getattr(light, 'decay_end', 25.0)), 1e-6)
+        k = float(getattr(light, 'area_gamma', 1.0) or 1.0)
+        base = sides * np.pi * dist * dist / float(LI.area_emit_area(light))
+        top = float(base ** k) if k >= 0.0 else float('inf')
+        return top if np.isfinite(top) else float('inf')
+    except Exception:                                           # noqa: BLE001
+        return float('inf')
+
+
+def _highlight_out(job, surf):
+    """Whether a highlight-only model's highlight is exactly nothing at
+    every corner of the batch FOR EVERY EYE -- the one way such a model
+    is baked.
+
+    The loop makes it as scalar(eye) x Soften's fade x the Specular
+    colour x the POV metallic tint x an Area lamp's form factor, raises
+    that to 2.2 when highlights are lit in linear, and multiplies by the
+    Specular Level and the lamp. `scalar` is a power of a clamped cosine:
+    a number between 0 and CORNER_SCALAR_MAX for every eye while
+    Glossiness is in 0 .. CORNER_GLOSS_MAX. Two ways to nothing:
+
+    * a BLACK Specular colour, under a Soften of an ordinary size: the
+      product is zero the moment the colour is multiplied in, the same
+      zero for every eye, and whatever comes after is the same too;
+    * a Specular Level of exactly 0 -- IF the product before it is a
+      number for every eye. Zero times a number is zero; zero times an
+      overflow is no number, and an overflow follows the eye (the scalar
+      is 0 from one side and 1 from another). So every factor is asked
+      to be of an ordinary size and their product to stay under
+      CORNER_CHAIN_MAX (a Specular colour of 1e30 at Specular Level 0,
+      lit in linear, came out as no number from where the lobe points
+      and zero from elsewhere), and a specular ramp by Shader or Energy
+      -- a blend nobody has read for its poles -- is not taken on."""
+    g = np.asarray(surf.glossiness, np.float32)
+    if not (bool(np.all((g >= 0.0) & (g <= CORNER_GLOSS_MAX)))
+            and _within(surf.soften, CORNER_VALUE_MAX)):
+        return False
+    if not np.any(surf.specular != 0.0):
+        return True
+    if np.any(surf.specular_level != 0.0):
+        return False
+    ramp = getattr(surf.bi, 'ramp_spec', None) if surf.bi else None
+    if ramp is not None and ramp.get('input') != 'RESULT':
+        return False
+    if not (_within(surf.specular, CORNER_VALUE_MAX)
+            and _within(surf.pov_metallic, CORNER_VALUE_MAX)
+            and _within(surf.diffuse, CORNER_VALUE_MAX)):
+        return False
+    chain = CORNER_SCALAR_MAX \
+        * (1.0 + 2.0 * float(np.abs(surf.soften).max())) \
+        * float(np.abs(surf.specular).max()) \
+        * (1.0 + float(np.abs(surf.pov_metallic).max())
+           * (float(np.abs(surf.diffuse).max()) + 1.0))
+    for light in job.lights:
+        if getattr(light, 'type', '') == 'AREA' and light.affect_specular \
+                and not light.diffuse_only:
+            chain *= max(_area_spec_top(light), 1.0)
+    return bool(chain <= CORNER_CHAIN_MAX)
+
+
 def corner_batch_eye(job, surf, model, st):
-    """What of ONE batch's corner light follows the eye beyond the
-    flip, as light_surface and shade_batch are about to compute it: the
+    """Why the corner light of ONE batch cannot be made once for each
+    side, as light_surface and shade_batch are about to compute it: the
     name of the first thing, or None.
 
     `surf` and `model` are the batch's own, as shade_batch hands them to
@@ -8906,12 +9145,7 @@ def corner_batch_eye(job, surf, model, st):
     if lobe in ('CARTOON', 'ANIME'):
         return (f'the {lobe} cel shading (its bands, its shine and its key '
                 'are laid by the view)')
-    # light_surface returns here before a lamp is read (and before
-    # apply_surface_effects): the colour as it is
-    unlit = lobe in ('CONSTANT', 'WIREFRAME') or (
-        bool(np.any(surf.fixed_shade > 0.5))
-        and bool(np.all(surf.fixed_shade > 0.5)))
-    if not unlit:
+    if not _batch_unlit(surf, model):
         highlight = None
         if lobe in CORNER_EYELESS_MODELS:
             pass
@@ -8927,42 +9161,36 @@ def corner_batch_eye(job, surf, model, st):
             # a Hemi lamp REPLACES the model's lobes by its own wrap and
             # a half-vector power, whatever the model
             highlight = "a Hemi lamp's highlight"
-        # the loop skips a lamp no point of the batch faces (`if not
-        # np.any(ndl > 0.0) ...: continue`), which adds what the lamp
-        # would have: nothing, while a point that faces away has no
-        # diffuse term. Three settings give it one
-        if lobe == 'GX_LIGHT' and np.any(surf.gx_diff_fn > 0.5):
-            return ('the GX diffuse function Sign or None (a corner that '
-                    'faces away from a lamp is lit by which corners are '
-                    'lit with it)')
-        if lobe == 'SEGA_MODEL3' and np.any(surf.sun_clamp < 0.5):
-            return ('a Model 3 polygon with its sun clamp off (a corner '
-                    'that faces away from a lamp is lit by which corners '
-                    'are lit with it)')
-        if not (bool(np.all(surf.brilliance > 0.0))
-                and bool(np.isfinite(surf.diffuse_level).all())):
-            return ('a Brilliance of 0 or less, or a Diffuse Level that is '
-                    'no number (a corner that faces away from a lamp is '
-                    'lit by which corners are lit with it)')
-        # ... and what else the same skip passes over: a Shadows Only
-        # surface is the mean of its lamps' shadows, and a lamp the
-        # batch skipped is not one of the lamps
-        if np.any(surf.shadows_only > 0.5):
-            return ('a Shadows Only material (its shadow is averaged over '
-                    'the lamps a batch keeps, so a corner is shaded by '
-                    'which corners are lit with it)')
-        if highlight is not None:
-            dark = not np.any(surf.specular_level != 0.0) \
-                or not np.any(surf.specular != 0.0)
-            g = np.asarray(surf.glossiness, np.float32)
-            finite = bool(np.all((g >= 0.0) & (g <= CORNER_GLOSS_MAX))) \
-                and bool(np.isfinite(surf.specular).all()) \
-                and bool(np.isfinite(surf.specular_level).all()) \
-                and bool(np.isfinite(surf.soften).all()) \
-                and bool(np.isfinite(surf.pov_metallic).all())
-            if not (dark and finite):
-                return (f'{highlight} (it follows the eye; a Specular '
-                        'Level of 0 takes it out of the corner light)')
+        if st.two_sided_lighting:
+            # the names of what _LampProof would otherwise refuse by
+            # the lamp: the loop leaves out a lamp no point of the batch
+            # faces (`if not np.any(ndl > 0.0) ...: continue`), which
+            # adds what the lamp would have -- nothing, while a point
+            # that faces away has no diffuse term. Three settings give
+            # it one
+            if lobe == 'GX_LIGHT' and np.any(surf.gx_diff_fn > 0.5):
+                return ('the GX diffuse function Sign or None (a corner '
+                        'that faces away from a lamp is lit by which '
+                        'corners are lit with it)')
+            if lobe == 'SEGA_MODEL3' and np.any(surf.sun_clamp < 0.5):
+                return ('a Model 3 polygon with its sun clamp off (a '
+                        'corner that faces away from a lamp is lit by '
+                        'which corners are lit with it)')
+            if not (bool(np.all(surf.brilliance > 0.0))
+                    and bool(np.isfinite(surf.diffuse_level).all())):
+                return ('a Brilliance of 0 or less, or a Diffuse Level '
+                        'that is no number (a corner that faces away from '
+                        'a lamp is lit by which corners are lit with it)')
+            # ... and what else the same shortcut passes over: a Shadows
+            # Only surface is the mean of its lamps' shadows, and a lamp
+            # the batch left out is not one of the lamps
+            if np.any(surf.shadows_only > 0.5):
+                return ('a Shadows Only material (its shadow is averaged '
+                        'over the lamps a batch keeps, so a corner is '
+                        'shaded by which corners are lit with it)')
+        if highlight is not None and not _highlight_out(job, surf):
+            return (f'{highlight} (it follows the eye; a Specular Level of '
+                    '0 takes it out of the corner light)')
         if np.any(surf.sheen > 1e-4):
             return 'sheen (it lives at the silhouette the eye sees)'
         bi_ex = surf.bi
@@ -8991,24 +9219,143 @@ def corner_batch_eye(job, surf, model, st):
     return None
 
 
+class _LampProof:
+    """What the corner bake hands light_surface as `proof`: that a lamp
+    the loop would leave out of a batch adds NOTHING to any point of it.
+
+    The loop leaves a lamp out in three places, each on a test of the
+    whole batch: no point faces it; no point has a diffuse or a specular
+    term for its shadow to multiply; no point is out of its shadow. The
+    bake holds every normal to one side, so the batch that fails a test
+    together there is not the batch a camera turns together -- and a
+    corner would be lit by which corners are lit with it, wherever
+    leaving the lamp out and lighting by it are not the same thing.
+
+    So under a held side the loop takes none of the three. It tells
+    this object the points each would have let go (`spare`) and lights
+    them all the same. `lamp` is called as each lamp begins and once
+    after the last; it compares the loop's sums at the spared points
+    with what they held before that lamp. One bit of difference, at one
+    spared point, and the corner light is refused by the lamp's name
+    (CornerLightRefused). A NaN that was a NaN is no difference; the
+    sign of a zero is.
+
+    It is also where a bake is stopped once its `deadline` has passed
+    (CornerBakeStopped): between two lamps of a batch, which is a much
+    shorter wait than a batch of a quarter of a million corners."""
+
+    #: what a spared point is to the lamp, by the shortcut that spares
+    KINDS = ('that faces away from it',
+             'that has no term of its light to shadow',
+             'in its full shadow')
+
+    def __init__(self, deadline=None):
+        self.deadline = deadline
+        self._light = None
+        self._held = None
+        self._spared = [None, None, None]
+
+    def unfollowed(self):
+        raise CornerLightRefused(
+            'a side channel of the light loop that a lamp left out of a '
+            'batch changes (Shadows Only, the key lamp\'s lit fraction, '
+            'the light split, a cel key)')
+
+    def lamp(self, light, *sums):
+        """A lamp begins (None: the last one has ended): `sums` are the
+        loop's accumulators as they stand."""
+        if self.deadline is not None \
+                and _time.perf_counter() > self.deadline:
+            raise CornerBakeStopped()
+        self._close(sums)
+        self._light = light
+        self._spared = [None, None, None]
+        self._held = None if light is None else \
+            [None if a is None else a.copy() for a in sums]
+
+    def spare(self, k, mask):
+        """The points shortcut `k` of the loop would let go of this
+        lamp: 0 no point faces it, 1 no term to shadow, 2 no point out
+        of its shadow."""
+        self._spared[k] = mask
+
+    def _close(self, sums):
+        if self._held is None:
+            return
+        for k, sp in enumerate(self._spared):
+            if sp is None or not sp.any():
+                continue
+            for now, was in zip(sums, self._held):
+                if now is None or was is None:
+                    continue
+                if not M.same_floats(now[sp], was[sp]):
+                    raise CornerLightRefused(
+                        f"the light of '{_lamp_name(self._light)}' on a "
+                        f'corner {self.KINDS[k]} (the light loop leaves a '
+                        'lamp out of a batch whose corners are all such, '
+                        'and here its share of one is not nothing, so a '
+                        'corner is lit by which corners are lit with it)')
+
+
 class _CornerWatch:
     """What corner_light_sides hangs on a job as `corner_watch`:
     shade_batch shows it every batch of the bake as light_surface is
-    about to see it. It stops the bake by name at the first batch that
-    follows the eye (EyeRead), and keeps of every other batch the two
-    arrays the flip compares -- the unit normal light_surface starts
-    from, and the point."""
+    about to see it (and a Shadeless batch as it leaves: `unlit`). It
+    stops the bake by name at the first batch that cannot be kept
+    (CornerLightRefused), and keeps of every other batch the two arrays
+    the flip compares -- the unit normal light_surface starts from, and
+    the point -- as the loop holds them, in its own precision.
 
-    def __init__(self, job, st):
-        self.job, self.st = job, st
+    `mat` is the material the verdict read: a batch shaded with another
+    is refused. `deadline` (time.perf_counter's clock) stops the bake
+    between two batches once it has passed (CornerBakeStopped)."""
+
+    def __init__(self, job, st, mat, deadline=None):
+        self.job, self.st, self.mat = job, st, mat
+        self.deadline = deadline
         self.N, self.P = [], []
+        self.lit = False
 
-    def __call__(self, surf, model, ctx, mat, extras):
+    def _keep(self, ctx, mat):
+        if self.deadline is not None \
+                and _time.perf_counter() > self.deadline:
+            raise CornerBakeStopped()
+        if mat is not self.mat:
+            raise CornerLightRefused(
+                'a batch of it shaded with another material than the one '
+                'that was read')
+        self.N.append(M.normalize(ctx.N))
+        self.P.append(np.asarray(ctx.P))
+
+    def __call__(self, surf, model, ctx, mat, sss):
+        if sss is not None:
+            raise CornerLightRefused(
+                'subsurface scattering (its scatter tree is built in each '
+                "frame's camera space)")
         why = corner_batch_eye(self.job, surf, model, self.st)
         if why is not None:
-            raise EyeRead(why)
-        self.N.append(np.asarray(M.normalize(ctx.N), np.float32))
-        self.P.append(np.asarray(ctx.P, np.float32))
+            raise CornerLightRefused(why)
+        if not _batch_unlit(surf, model):
+            self.lit = True
+        self._keep(ctx, mat)
+
+    def unlit(self, ctx, mat):
+        self._keep(ctx, mat)
+
+
+class _BakeClock:
+    """A `corner_watch` that only keeps time: it stops whatever lights
+    corners -- the full frame's own relight, when it is being timed --
+    between two batches once `deadline` has passed (CornerBakeStopped)."""
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+
+    def __call__(self, *_a):
+        if _time.perf_counter() > self.deadline:
+            raise CornerBakeStopped()
+
+    unlit = __call__
 
 
 class CornerSides:
@@ -9020,11 +9367,13 @@ class CornerSides:
     vertex, or a face), `front` / `back` their (K, 4) light with every
     normal as it stands / turned, `N` / `P` the unit normal and the
     point of each sample as the light loop read them. `back` is None
-    when Two-Sided Lighting is off: nothing turns, and the one light is
-    every eye's. `runs` is `rows` again as the stretches of consecutive
-    texels it is made of ((first texel, first index, length) each): a
-    material's triangles mostly lie together in a mesh, and a stretch
-    is copied where a list of texels is scattered one by one."""
+    when nothing turns -- Two-Sided Lighting is off, or no batch of the
+    material reaches a lamp (Shadeless, Constant, fixed shading) -- and
+    the one light is every eye's. `runs` is `rows` again as the
+    stretches of consecutive texels it is made of ((first texel, first
+    index, length) each): a material's triangles mostly lie together in
+    a mesh, and a stretch is copied where a list of texels is scattered
+    one by one."""
 
     __slots__ = ('count', 'rows', 'samp', 'front', 'back', 'N', 'P', 'runs')
 
@@ -9047,8 +9396,9 @@ class CornerSides:
         """Which samples Two-Sided Lighting turns for `eye`: bool (S,).
         The statements are the frame's own -- ShadeJob.context's
         incident vector, light_surface's view vector and its `flip` --
-        in their order and in float32, so the answer is the one the
-        light loop would have given at every corner."""
+        in their order and on the arrays the loop itself held (a mesh
+        kept in float64 is turned in float64), so the answer is the one
+        the light loop would have given at every corner."""
         I = M.normalize(self.P - eye[None, :])
         V = -M.normalize(I)
         return M.dot(self.N, V) < 0.0
@@ -9076,34 +9426,45 @@ class CornerSides:
         return self.put(np.zeros((self.count, 4), np.float32), eye)
 
 
-def corner_light_sides(job, mi, rate, st):
-    """(CornerSides, None) when the corner light of material `mi` is
-    eye-free but for Two-Sided Lighting's flip; (None, why) by the name
-    of the first thing that reads the eye otherwise.
+def corner_light_sides(job, mi, rate, st, deadline=None):
+    """(CornerSides, None) when the corner light of material `mi` can
+    be made once for each side of the normal and chosen per corner;
+    (None, why) by the name of the first thing in the way otherwise.
 
-    The verdict is corner_light_eye's (the frame, the graph) and then
-    corner_batch_eye's of every batch the two bakes light. The bakes are
-    vertex_light_corners itself with the flip held to a side, so each
-    corner's two lights are the numbers the light loop gives that corner
-    turned and not turned, by the loop's own code."""
+    The verdict is corner_light_eye's (the frame, the graph), then
+    corner_batch_eye's of every batch the bakes light and _LampProof's
+    of every lamp in every batch. The bakes are vertex_light_corners
+    itself with the flip held to a side, so each corner's two lights are
+    the numbers the light loop gives that corner turned and not turned,
+    by the loop's own code. One bake is all there is when nothing turns:
+    Two-Sided Lighting off, or a material no batch of which reaches a
+    lamp.
+
+    `deadline` (time.perf_counter's clock) stops a bake between two of
+    its batches: CornerBakeStopped, and the job is left as it was."""
     why = corner_light_eye(job, mi, st)
     if why is not None:
         return None, why
     mesh = job.scene.mesh
+    mat = _shaded_material(job, mi)
     two = bool(st.two_sided_lighting)
     saved = (getattr(job, 'light_side', None),
-             getattr(job, 'corner_watch', None))
+             getattr(job, 'corner_watch', None),
+             getattr(job, 'light_proof', None))
     made = []
     try:
-        for side in ((False, True) if two else (False,)):
-            watch = _CornerWatch(job, st)
+        for side in (False, True):
+            watch = _CornerWatch(job, st, mat, deadline)
             job.light_side, job.corner_watch = side, watch
+            job.light_proof = _LampProof(deadline) if two else None
             out, sel, lookup = _corner_light(job, mi, rate, st)
             made.append((out, sel, lookup, watch))
-    except EyeRead as exc:
+            if not (two and watch.lit):
+                break
+    except CornerLightRefused as exc:
         return None, str(exc)
     finally:
-        job.light_side, job.corner_watch = saved
+        job.light_side, job.corner_watch, job.light_proof = saved
     out, sel, lookup, watch = made[0]
     cs = CornerSides()
     cs.count = int(out.shape[0])
@@ -9125,8 +9486,9 @@ def corner_light_sides(job, mi, rate, st):
     cs._set_rows((sel.astype(np.int64)[:, None] * 3
                   + np.arange(3, dtype=np.int64)[None, :]).reshape(-1))
     cs.samp = samp.astype(np.int64)
-    cs.N = np.concatenate(watch.N) if watch.N else np.zeros((0, 3), np.float32)
-    cs.P = np.concatenate(watch.P) if watch.P else np.zeros((0, 3), np.float32)
+    none = np.zeros((0, 3), np.float32)
+    cs.N = np.concatenate(watch.N) if watch.N else none
+    cs.P = np.concatenate(watch.P) if watch.P else none
     for _o, _s, _l, w in made:
         n_seen = sum(int(a.shape[0]) for a in w.N)
         if n_seen != n_samp:
@@ -9138,7 +9500,8 @@ def corner_light_sides(job, mi, rate, st):
                           f'{n_samp} samples: its batches could not be '
                           'followed')
     cs.front = np.ascontiguousarray(out[cs.rows])
-    cs.back = np.ascontiguousarray(made[1][0][cs.rows]) if two else None
+    cs.back = np.ascontiguousarray(made[1][0][cs.rows]) \
+        if len(made) == 2 else None
     return cs, None
 
 

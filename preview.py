@@ -417,6 +417,9 @@ class Viewport:
         self._rt_kit = None
         self._rt_version = None   # the scene version the kit is of
         self._rt_serial = next(_RT_SERIALS)   # this viewport, among them
+        self._rt_carry = {}       # what one arming hands the next: the
+        #                           corner lights settled for a scene
+        #                           state (gpu/realtime._settle_vlight)
         self._rt_out = None       # device.Target the motion frames fill
         self._rt_tex = None       # ... its colour texture, for the blit
         self._rt_key = None       # (key, version) of the frame in _rt_out
@@ -941,10 +944,17 @@ class Viewport:
                     self._rt_out = out
             # (the scene state by name: what a moving frame pays for its
             # corner light is the materials' as much as the size's, so a
-            # size verdict stands until the scene or a setting changes --
-            # gpu/realtime._heavy_stands)
+            # size verdict that names materials stands until the scene or
+            # a setting changes -- gpu/realtime._remember_size. The corner
+            # lights settled for a state are kept beside it, and go with
+            # it)
+            carry = self._rt_carry
+            if carry.get('version') != version:
+                carry.clear()
+                carry['version'] = version
             kit, _why = _rt.arm(rec, facts[0], facts[1], out, prior=prior,
-                                state=(self._rt_serial, version))
+                                state=(self._rt_serial, version),
+                                carry=carry)
             with self.lock:
                 # the trial drew into the target: whatever view it held
                 # is gone
