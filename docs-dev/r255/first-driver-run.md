@@ -1,4 +1,4 @@
-> **Interim copy.** The OpenGL runs on the present host are in; the Vulkan runs and the other Blender versions are being re-measured as this is committed. The final copy replaces this one.
+> **Interim copy.** Both backends of Blender 5.3.1 are in on the present host; the other Blender versions and some repeated sessions are still being run as this is committed. The final copy replaces this one.
 
 # R255 -- Real-Time Navigation: the first run on a driver
 
@@ -41,8 +41,9 @@ is the one command that repeats all of it on a machine with a card.
 - **It arms.** On OpenGL and on Vulkan, in Blender 5.1.2, 5.2.6 and 5.3.1,
   behind the first refine at rest, with the first orientation tried
   (`front_cw` False, `yflip` 1.0). The panel line reads
-  `on -- N ms a moving frame`. (23 of 43 cases on OpenGL armed at their first
-  rest; every one that did not is a refusal the design names: section 5.)
+  `on -- N ms a moving frame`. (23 of 43 cases on OpenGL and 23 of 43 cases on
+  Vulkan armed at their first rest; every one that did not is a refusal the
+  design names: section 5.)
 - **No driver refused anything.** The four geometry programs and the present
   pass compile and draw on both backends; there is no compile log because
   there was no refusal.
@@ -50,20 +51,22 @@ is the one command that repeats all of it on a machine with a card.
   road, one frame a redraw** -- set by script, streamed, and through Blender's
   own orbit, pan and zoom operators. No draft parked while a kit was armed.
 - **N, on a CPU rasteriser:** OpenGL 112 ms at 1280 x 720 and 248 ms at 1920 x
-  1080 (Preview Scale 1), 14 ms at the default Preview Scale 4. At 1920 x 1080
-  that is over the 200 ms valve, which stood the kit down by name after three
-  frames; Preview Scale 2 armed again. The CPU's own share is under 3 ms at
-  every size. **None of this is a card's time.**
+  1080; Vulkan 123 ms at 1280 x 720 and 264 ms at 1920 x 1080 (Preview Scale
+  1), 14 ms at the default Preview Scale 4. At 1920 x 1080 that is over the
+  200 ms valve, which stood the kit down by name after three frames; Preview
+  Scale 2 armed again. The CPU's own share is about 3 ms at every size. **None
+  of this is a card's time.**
 - **The moving frame is the frame at rest but for edge pixels.** At default
   settings they differ by more than 0.03 on 0.0003 to 0.0104 % of the frame,
   every such pixel one where the hardware named another triangle; where the
   triangle is the same, nothing is over tolerance.
-- **The zero-delay timer does run before the redraw it feeds:** in 615 of 615
-  moving frames the next redraw blitted that frame.
+- **The zero-delay timer does run before the redraw it feeds:** in 1,230 of
+  1,230 moving frames the next redraw blitted that frame.
 - **Step 5.** Orthographic, Painter's algorithm and a Principled BSDF scene
-  arm. Shading Rate: Vertex and Face are refused on the test scene by the 25
-  ms CPU budget (this machine's CPU) and arm on a lighter one. The PlayStation
-  family is refused by name and navigates on drafts as in 1.92.
+  arm. Shading Rate: Vertex and Face are refused on the six-material test
+  scene by the 25 ms CPU budget, which is this machine's CPU (9 of 9
+  sessions), and on three meshes arm in 3 of 4. The PlayStation family is
+  refused by name and navigates on drafts as in 1.92.
 - **Three things to look at** (section 8): Vertex Snapping moves what lies on
   a triangle that crosses the near plane by a fraction of a pixel between
   moving and resting (the changelog's open point, measured); a scene with
@@ -129,9 +132,9 @@ the same console between the tool's.
   hands the original's result back untouched. One case (`s_720_ps1_pure`) ran
   with nothing wrapped at all, and reached the same pictures.
 
-**What ran:** 43 cases and 5 repeated sessions on OpenGL of Blender 5.3.1: 48
-Blender sessions. 48 ran their case to the end; 48 ended with `Blender quit`
-and exit code 0.
+**What ran:** 43 cases and 20 repeated sessions on OpenGL and 43 cases and 5
+repeated sessions on Vulkan of Blender 5.3.1: 111 Blender sessions. 111 ran
+their case to the end; 111 ended with `Blender quit` and exit code 0.
 
 ## 3. Step 2: it arms, and the picture follows the camera at full size
 
@@ -169,30 +172,40 @@ pixels. Over every case that armed the largest share was Saturn's vertex grid
 | region | Preview Scale | frame | backend | N, a step at a time: median (min-max) ms | N, streamed: median (min-max) ms | of N, CPU preparation ms | hardware frames a second, streamed | the window's own redraw and swap ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1280 x 720 | 4 | 320 x 180 | OpenGL | 14 (13-19) | 14 (13-19) | 2.9 (2.6-4.7) | 17.5 | 35.74 |
+| 1280 x 720 | 4 | 320 x 180 | Vulkan | 16 (13-20) | 17 (14-22) | 2.9 (2.6-4.4) | 14.6 | 44.85 |
 | 1280 x 720 | 1 | 1280 x 720 | OpenGL | 112 (107-135) | 121 (111-148) | 2.9 (2.7-4.2) | 6.0 | 37.82 |
+| 1280 x 720 | 1 | 1280 x 720 | Vulkan | 123 (113-153) | 132 (121-156) | 2.9 (2.7-6.0) | 5.4 | 47.1 |
 | 1920 x 1080 | 4 | 480 x 270 | OpenGL | 23 (21-29) | 26 (23-33) | 3.0 (2.7-4.3) | 8.8 | 78.74 |
+| 1920 x 1080 | 4 | 480 x 270 | Vulkan | 25 (22-33) | 28 (23-42) | 2.8 (2.6-4.1) | 7.7 | 98.22 |
 | 1920 x 1080 | 2 | 960 x 540 | OpenGL | 67 (66-70) | 73 (68-84) | 2.9 (2.7-3.0) | 6.3 | (same window) |
+| 1920 x 1080 | 2 | 960 x 540 | Vulkan | 84 (72-97) | 91 (72-112) | 3.2 (2.7-5.9) | 5.2 | (same window) |
 | 1920 x 1080 | 1 | 1920 x 1080 | OpenGL | 248 (240-253) -- 3 frames, then the valve | no hardware frame | 3.1 (3.0-3.4) | 0 (drafts: 3.6 a second at 320x180) | 82.8 |
+| 1920 x 1080 | 1 | 1920 x 1080 | Vulkan | 264 (258-297) -- 3 frames, then the valve | no hardware frame | 3.0 (2.8-3.1) | 0 (drafts: 3.0 a second at 320x180) | 99.61 |
 
 **The other host.** The same OpenGL cases a week earlier, on a Xeon @ 2.30 GHz
 of the same service: N = 12, 95, 20, 59 and 220 ms down the five rows (231,
-212, 220 ms at 1920 x 1080 before the valve), and of the 56 views reached by
-the same waited-for steps on both hosts 42 differ on exactly the same number
-of pixels. The pictures are the driver's; the milliseconds are the machine's.
+212, 220 ms at 1920 x 1080 before the valve). Of the 55 views both hosts
+reached by the same waited-for steps, 55 have the same count of pixels over
+0.03 on the two; the count of pixels that are an 8-bit step apart moves by 0
+to 2 from one CPU to the other. The pictures are the driver's; the
+milliseconds are the machine's.
 
 - **The picture follows the camera at the resting frame's own size.** While a
   kit was armed every step of every motion was drawn by the hardware road, at
-  the refine's size, and no draft parked: 1,568 hardware frames and 0 drafts
-  over 21 cases. With Real-Time Navigation off the same orbit is drawn as 320
-  x 180 drafts of a 1280 x 720 refine and 160 x 90 drafts of a 320 x 180 one
+  the refine's size, and no draft parked: OpenGL 1,568 hardware frames and 0
+  drafts over 21 cases; Vulkan 1,472 hardware frames and 0 drafts over 21
+  cases. With Real-Time Navigation off the same orbit is drawn as 320 x 180
+  drafts of a 1280 x 720 refine and 160 x 90 drafts of a 320 x 180 one
   (`s_720_ps1_off`, `s_720_ps4_off`), which is 1.92's road. On Device: CPU the
   line reads `needs Device set to GPU`.
-- **N is the driver's time.** The CPU's share of a moving frame was 2.9 ms in
-  the median and 3.9 ms at the 95th percentile at every size from 320 x 180 to
+- **N is the driver's time.** The CPU's share of a moving frame was OpenGL 2.9
+  ms in the median and 3.9 ms at the 95th percentile; Vulkan 2.9 ms in the
+  median and 4.2 ms at the 95th percentile at every size from 320 x 180 to
   1920 x 1080, as the write-up says it should be (nothing in it is per pixel);
-  the rest is llvmpipe filling nine full-screen RGBA32F passes on the CPU,
-  which is why N grows with the pixels here and why none of these N are a
-  card's.
+  the rest is llvmpipe filling the frame on the CPU -- the geometry pass, nine
+  recorded full-screen passes (six materials, the sky, the display transform,
+  the colour depth) and the present pass, in RGBA32F -- which is why N grows
+  with the pixels here and why none of these N are a card's.
 - **At 1920 x 1080 this machine sits on the 200 ms valve**, and the valve did
   what it was built for:
   - **OpenGL.** At the first rest the panel read `on -- 282 ms a moving frame`
@@ -212,23 +225,46 @@ of pixels. The pictures are the driver's; the milliseconds are the machine's.
     The verdict is kept for that pixel count alone (`slow`: 2,073,600 pixels):
     with Preview Scale set to 2 in the same session (960 x 540) the kit armed
     again at the next rest and drew at 67 ms.
+  - **Vulkan.** At the first rest the panel read `on -- 389 ms a moving frame`
+    (the trial's replay: finding 4). The moving frames then took 297, 258, 264
+    ms, and after the third in a row over 200 the kit was withdrawn:
+
+    ```
+    [Halcyon viewport] real-time navigation stopped: a moving frame takes 264 ms at 1920x1080 on this machine, which holds the interface; drafts leave it free
+    ```
+
+    The panel line became
+    `this frame navigates on drafts (a moving frame takes 264 ms at 1920x1080 on this machine, which holds the interface; drafts leave it free)`,
+    the remaining 13 steps of that orbit were drafts of 320x180 (as in 1.92;
+    3.0 a second in the stream that followed), and each later rest was refused
+    from memory
+    (`real-time navigation: this frame takes the standard road (a movi...`).
+    The verdict is kept for that pixel count alone (`slow`: 2,073,600 pixels):
+    with Preview Scale set to 2 in the same session (960 x 540) the kit armed
+    again at the next rest and drew at 84 ms.
 - **The zero-delay timer runs before the redraw it feeds.** This was on the
   changelog's list of things only a real Blender could say. Measured with
   `view_draw` and `_rt_step` wrapped. OpenGL: 615 moving frames that were
   waited for; in 615 of them the first redraw after the slice blitted that
   slice's own picture, a median 0.8 ms after the slice returned (largest 3.0
   ms); redraws between setting the view and the slice: 1; from the asking
-  redraw to the slice, 42 ms at 1280 x 720, 82 ms at 1920 x 1080. So the
-  moving picture is not a redraw late. The one redraw before each slice is the
-  one whose `view_draw` learns of the new view and asks for the slice; the
-  time from it to the slice is that redraw finishing and swapping on this
-  driver (next item), not a wait. A view that is waited for therefore costs
-  two redraws, and when views stream in on every pass of the loop each redraw
-  shows the frame of the view before it: one hardware frame a redraw (6.0
-  frames and 6.2 redraws a second in the OpenGL stream at 1280 x 720).
+  redraw to the slice, 42 ms at 1280 x 720, 82 ms at 1920 x 1080. Vulkan: 615
+  moving frames that were waited for; in 615 of them the first redraw after
+  the slice blitted that slice's own picture, a median 1.0 ms after the slice
+  returned (largest 3.5 ms); redraws between setting the view and the slice:
+  1, 2; from the asking redraw to the slice, 48 ms at 1280 x 720, 95 ms at
+  1920 x 1080. So the moving picture is not a redraw late. The one redraw
+  before each slice is the one whose `view_draw` learns of the new view and
+  asks for the slice; the time from it to the slice is that redraw finishing
+  and swapping on this driver (next item), not a wait. A view that is waited
+  for therefore costs two redraws, and when views stream in on every pass of
+  the loop each redraw shows the frame of the view before it: one hardware
+  frame a redraw (6.0 frames and 6.2 redraws a second in the OpenGL stream at
+  1280 x 720).
 - **On this driver the window costs more than the frame.** A redraw and swap
-  of the Blender window alone (`wm.redraw_timer`, at rest) is 36 to 41 ms at
-  1280 x 720 and 79 to 83 ms at 1920 x 1080: llvmpipe draws Blender's whole
+  of the Blender window alone (`wm.redraw_timer`, at rest) is OpenGL 36 to 41
+  ms at 1280 x 720 and 79 to 83 ms at 1920 x 1080; Vulkan 44 to 48 ms at 1280
+  x 720 and 98 to 100 ms at 1920 x 1080: llvmpipe draws Blender's whole
   interface on the CPU as well. That, not N, bounds the cadence at the small
   sizes, and it is why a streamed orbit shows fewer frames a second than 1000
   / N.
@@ -241,23 +277,31 @@ motion stopped, the picture at rest when its refine had parked.
 | frame | backend | views compared | pixels where the hardware named another triangle | picture more than 0.03 apart | ... of them where the triangle is the same | same triangle, not equal (8-bit steps) | largest barycentric gap, same triangle |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 320 x 180 | OpenGL | 4 | 5-11 (0.0087-0.0191%) | 1-6 | 0 | 1-5 | 0.0002 |
+| 320 x 180 | Vulkan | 4 | 5-11 (0.0087-0.0191%) | 1-6 | 0 | 1-5 | 0.0002 |
 | 480 x 270 | OpenGL | 4 | 10-16 (0.0077-0.0123%) | 4-6 | 0 | 6-14 | 0.0005 |
+| 480 x 270 | Vulkan | 4 | 10-15 (0.0077-0.0116%) | 2-6 | 0 | 6-13 | 0.0005 |
 | 960 x 540 | OpenGL | 2 | 35-45 (0.0068-0.0087%) | 8-23 | 0 | 17-34 | 0.0006 |
+| 960 x 540 | Vulkan | 2 | 40-44 (0.0077-0.0085%) | 11-32 | 0 | 13-33 | 0.0003 |
 | 1280 x 720 | OpenGL | 11 | 28-50 (0.0030-0.0054%) | 3-24 | 0 | 33-202 | 0.0035 |
+| 1280 x 720 | Vulkan | 11 | 28-50 (0.0030-0.0054%) | 3-24 | 0 | 41-198 | 0.0035 |
 
 - **No jump.** At default settings the two pictures differ by more than 0.03
-  (the add-on's own tolerance) on 0.0003 to 0.0104 % (1 to 24 pixels, 17
-  views) of the frame, and **every one of those pixels is a pixel where the
-  hardware named another triangle than the CPU**. Where both name the same
-  triangle no pixel was more than 0.03 apart, in any view, on either backend.
+  (the add-on's own tolerance) on OpenGL 0.0003 to 0.0104 % (1 to 24 pixels,
+  17 views); Vulkan 0.0003 to 0.0104 % (1 to 32 pixels, 17 views) of the
+  frame, and **every one of those pixels is a pixel where the hardware named
+  another triangle than the CPU**. Where both name the same triangle no pixel
+  was more than 0.03 apart, in any view, on either backend.
 - **Those pixels are edges.** OpenGL: of the 37, 46, 50, 43 such pixels of 4
   views at 1280 x 720, 31, 41, 43, 42 lie on an edge of one of the two
   triangles named (its smallest barycentric under 0.002) and 0, 2, 1, 1 on the
-  outline of the geometry against the backdrop. The few that are left are
-  where two surfaces touch (the cone on the floor, the ball's foot): the same
-  depth to within a z step. They are the driver's fill rule and the CPU's
-  deciding a tie differently: by design, and the changelog's "silhouette"
-  case.
+  outline of the geometry against the backdrop; Vulkan: of the 37, 46, 50, 44
+  such pixels of 4 views at 1280 x 720, 31, 41, 43, 38 lie on an edge of one
+  of the two triangles named (its smallest barycentric under 0.002) and 0, 2,
+  1, 2 on the outline of the geometry against the backdrop. The few that are
+  left are where two surfaces touch (the cone on the floor, the ball's foot):
+  the same depth to within a z step. They are the driver's fill rule and the
+  CPU's deciding a tie differently: by design, and the changelog's
+  "silhouette" case.
 - **A few pixels are one 8-bit step apart.** Where the triangle is the same
   the hardware's barycentrics differ from the CPU's in the seventh decimal
   (median 9e-8 on the floor, 1e-6 on the small triangles), and a handful of
@@ -285,8 +329,10 @@ line reads `on -- N ms a moving frame; moving frames leave out glow`, the
 console says
 `real-time navigation: motion frames leave out glow (the frame at rest has them)`,
 and the frame at rest differs from the moving one by the glow and by nothing
-else over tolerance (19 to 27 pixels over 0.03, 0 of them on a same triangle;
-50 to 1911 pixels more than one 8-bit step apart).
+else over tolerance (OpenGL 19 to 27 pixels over 0.03, 0 of them on a same
+triangle; 50 to 1911 pixels more than one 8-bit step apart; Vulkan 19 to 20
+pixels over 0.03, 0 of them on a same triangle; 50 to 1933 pixels more than
+one 8-bit step apart).
 
 ## 5. Step 4: what did not arm
 
@@ -302,7 +348,8 @@ arm was one of the designed fallbacks, named in the panel and on the console:
 - `needs Device set to GPU`  
   `s_720_ps1_cpu`
 - `this frame navigates on drafts (the corner light of 6 vertex-rate materials is relit for each camera and costs 32 ms of CPU work a frame at 3156 triangles (the budget is 25))`  
-  `v_vertex`, `v_vertex_light`, `v_face`, `x_dreamcast`, `x_psp`, `x_snes`
+  `v_vertex`, `v_vertex_light` (OpenGL only), `v_face`, `x_dreamcast`,
+  `x_psp`, `x_snes`, `x_saturn` (Vulkan only)
 - `this frame navigates on drafts (Near Clip: Reject (whole-triangle rejection))`  
   `v_psx`, `v_psx_game`, `v_psx_hires`, `v_ps2`, `v_renderware_ps2`,
   `v_gta_ps2`
@@ -320,21 +367,21 @@ arm was one of the designed fallbacks, named in the panel and on the console:
 All at a 1280 x 720 region with Preview Scale 1 (frames of 1280 x 720), 16 + 8
 steps and a six-second stream each.
 
-| case | what | at the first rest | geometry programs | N ms, OpenGL: median (min-max) | of N, CPU preparation ms | views compared, OpenGL: pixels over 0.03 (of them on a same triangle) |
-| --- | --- | --- | --- | --- | --- | --- |
-| `v_ortho` | an orthographic view | armed | IDS | 134 (122-183) | 3.0 (2.7-4.2) | 6 (0), 1 (0), 6 (0), 5 (0) |
-| `v_vertex` | Shading Rate: Vertex | not armed | -- | -- | -- | -- |
-| `v_vertex_light` | ... on three meshes (974 triangles, 3 materials) | not armed | -- | -- | -- | -- |
-| `v_face` | Shading Rate: Face | not armed | -- | -- | -- | -- |
-| `v_face_light` | ... on three meshes | armed | IDS | 53 (50-61) | 11.8 (11.0-15.4) | 13 (0), 11 (0), 14 (0) |
-| `v_painters` | Depth Method: Painter's algorithm | armed | IDS_P | 119 (110-141) | 3.6 (3.4-10.6) | 3 (0), 8 (0), 1 (0) |
-| `v_principled` | Principled BSDF materials | armed | IDS | 113 (109-132) | 2.7 (2.5-3.8) | 19 (0), 19 (0), 25 (0) |
-| `v_psx` | preset PlayStation | not armed | -- | -- | -- | -- |
-| `v_psx_game` | ... with Convert to Game > From Preset | not armed | -- | -- | -- | -- |
-| `v_psx_hires` | preset PlayStation high-res | not armed | -- | -- | -- | -- |
-| `v_ps2` | preset PlayStation 2 | not armed | -- | -- | -- | -- |
-| `v_renderware_ps2` | preset RenderWare on PlayStation 2 | not armed | -- | -- | -- | -- |
-| `v_gta_ps2` | preset GTA-era PS2 | not armed | -- | -- | -- | -- |
+| case | what | at the first rest | geometry programs | N ms, OpenGL: median (min-max) | N ms, Vulkan: median (min-max) | of N, CPU preparation ms | views compared, OpenGL: pixels over 0.03 (of them on a same triangle) | views compared, Vulkan: pixels over 0.03 (of them on a same triangle) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `v_ortho` | an orthographic view | armed | IDS | 134 (122-183) | 140 (127-179) | 3.0 (2.5-7.4) | 6 (0), 1 (0), 6 (0), 5 (0) | 6 (0), 1 (0), 6 (0), 3 (0) |
+| `v_vertex` | Shading Rate: Vertex | not armed: the 25 ms budget | -- | -- | -- | -- | -- | -- |
+| `v_vertex_light` | ... on three meshes (974 triangles, 3 materials) | OpenGL: not armed: the 25 ms budget / Vulkan: armed | IDS | -- | 58 (55-68) | 13.9 (13.3-16.6) | -- | 5 (0), 9 (0), 5 (0) |
+| `v_face` | Shading Rate: Face | not armed: the 25 ms budget | -- | -- | -- | -- | -- | -- |
+| `v_face_light` | ... on three meshes | armed | IDS | 53 (50-61) | 58 (54-70) | 11.7 (10.8-15.4) | 13 (0), 11 (0), 14 (0) | 13 (0), 11 (0), 14 (0) |
+| `v_painters` | Depth Method: Painter's algorithm | armed | IDS_P | 119 (110-141) | 125 (114-216) | 3.6 (3.3-10.6) | 3 (0), 8 (0), 1 (0) | 3 (0), 8 (0), 2 (0) |
+| `v_principled` | Principled BSDF materials | armed | IDS | 113 (109-132) | 131 (123-182) | 2.7 (2.5-4.0) | 19 (0), 19 (0), 25 (0) | 19 (0), 19 (0), 21 (0) |
+| `v_psx` | preset PlayStation | not armed: Near Clip: Reject | -- | -- | -- | -- | -- | -- |
+| `v_psx_game` | ... with Convert to Game > From Preset | not armed: Near Clip: Reject | -- | -- | -- | -- | -- | -- |
+| `v_psx_hires` | preset PlayStation high-res | not armed: Near Clip: Reject | -- | -- | -- | -- | -- | -- |
+| `v_ps2` | preset PlayStation 2 | not armed: Near Clip: Reject | -- | -- | -- | -- | -- | -- |
+| `v_renderware_ps2` | preset RenderWare on PlayStation 2 | not armed: Near Clip: Reject | -- | -- | -- | -- | -- | -- |
+| `v_gta_ps2` | preset GTA-era PS2 | not armed: Near Clip: Reject | -- | -- | -- | -- | -- | -- |
 
 - **An orthographic view arms** and compares like the perspective one. So does
   switching between the two in one session, with one thing to know: see
@@ -347,8 +394,8 @@ steps and a six-second stream each.
   scene compiles three) and the comparison is the Halcyon Shader scene's.
 - **Shading Rate: Vertex and Face are a matter of the 25 ms budget**, which is
   a budget of this machine's CPU: on the six-material scene they were refused,
-  by name, in 3 of 3 sessions; on three meshes (974 triangles, three
-  materials) they armed in 1 of 2 and then compare like the rest. See finding
+  by name, in 9 of 9 sessions; on three meshes (974 triangles, three
+  materials) they armed in 3 of 4 and then compare like the rest. See finding
   3.
 - **The PlayStation family is refused by name and navigates on drafts, as in
   1.92**:
@@ -359,31 +406,31 @@ steps and a six-second stream each.
 **Beyond the list**, because the four geometry programs carry more than the
 default scene asks of them:
 
-| case | what | at the first rest | geometry programs | N ms, OpenGL: median (min-max) | of N, CPU preparation ms | views compared, OpenGL: pixels over 0.03 (of them on a same triangle) |
-| --- | --- | --- | --- | --- | --- | --- |
-| `x_cull` | Backface Cull: the winding | armed | IDS | 109 (104-123) | 2.9 (2.6-3.6) | 11 (0), 15 (0), 22 (0) |
-| `x_z16` | Z-Buffer Bits 16: the rounded depth | armed | IDS | 116 (106-160) | 3.0 (2.8-4.0) | 23 (0), 46 (0), 54 (0) |
-| `x_texture` | a checker on the floor, perspective correct | armed | IDS | 112 (107-120) | 2.9 (2.8-3.4) | 19 (0), 21 (2), 26 (1) |
-| `x_affine` | ... with Perspective Correction off (the no_perspective program) | armed | IDS, LIN | 118 (113-131) | 2.9 (2.7-4.0) | 19 (0), 21 (2), 31 (2) |
-| `x_painters_affine` | ... and Painter's algorithm | armed | IDS_P, LIN_P | 126 (117-146) | 3.9 (3.6-4.9) | 3 (0), 10 (2), 10 (0) |
-| `x_glow` | Glow: a stage moving frames leave out | armed | IDS | 114 (108-130) | 3.0 (2.7-7.5) | 19 (0), 19 (0), 27 (0) |
-| `x_snap` | Vertex Snapping, 2 px grid; the floor crosses the near plane | armed | IDS | 118 (109-146) | 3.1 (2.8-4.5) | 187 (21), 160 (13), 234 (4) |
-| `x_snap_far` | ... from far enough that nothing crosses the near plane | armed | IDS | 69 (66-82) | 3.0 (2.7-3.8) | 85 (0), 97 (0), 149 (0) |
-| `x_saturn` | preset Saturn: Painter's, affine textures, culling, a 1 px vertex grid | armed | IDS_P, LIN_P | 80 (74-99) | 21.0 (19.3-28.0) | 308 (0), 383 (0), 595 (0) |
-| `x_snes` | preset SNES: Painter's, an adaptive 8-bit palette | not armed | -- | -- | -- | -- |
-| `x_dreamcast` | preset Dreamcast (vertex rate) | not armed | -- | -- | -- | -- |
-| `x_dreamcast_light` | ... on three meshes | armed | IDS | 59 (55-71) | 14.9 (13.6-20.3) | 7 (1), 9 (0), 7 (0) |
-| `x_psp` | preset PSP (vertex rate, culling) | not armed | -- | -- | -- | -- |
-| `x_psp_light` | ... on three meshes | armed | IDS | 64 (53-102) | 15.3 (13.5-19.3) | 3 (0), 6 (1), 2 (0) |
-| `x_n64` | preset N64: expected refused (coverage) | not armed | -- | -- | -- | -- |
-| `x_gamecube` | preset GameCube: expected refused (depth encoding) | not armed | -- | -- | -- | -- |
-| `x_decal` | a 2.6 unit plane lying in the floor's own plane (coincident surfaces) | armed | IDS | 125 (119-143) | 3.1 (2.9-4.7) | 18043 (0), 5682 (0), 24700 (0) |
-| `x_decal_big` | ... 7 units | not armed | -- | -- | -- | -- |
+| case | what | at the first rest | geometry programs | N ms, OpenGL: median (min-max) | N ms, Vulkan: median (min-max) | of N, CPU preparation ms | views compared, OpenGL: pixels over 0.03 (of them on a same triangle) | views compared, Vulkan: pixels over 0.03 (of them on a same triangle) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `x_cull` | Backface Cull: the winding | armed | IDS | 109 (104-123) | 147 (122-170) | 3.0 (2.6-5.6) | 11 (0), 15 (0), 22 (0) | 11 (0), 15 (0), 11 (0) |
+| `x_z16` | Z-Buffer Bits 16: the rounded depth | armed | IDS | 116 (106-160) | 134 (120-161) | 3.0 (2.7-4.6) | 23 (0), 46 (0), 54 (0) | 23 (0), 46 (0), 24 (0) |
+| `x_texture` | a checker on the floor, perspective correct | armed | IDS | 112 (107-120) | 127 (117-157) | 2.9 (2.7-4.5) | 19 (0), 21 (2), 26 (1) | 19 (0), 21 (2), 16 (3) |
+| `x_affine` | ... with Perspective Correction off (the no_perspective program) | armed | IDS, LIN | 118 (113-131) | 141 (124-189) | 2.9 (2.7-4.0) | 19 (0), 21 (2), 31 (2) | 19 (0), 21 (2), 23 (0) |
+| `x_painters_affine` | ... and Painter's algorithm | armed | IDS_P, LIN_P | 126 (117-146) | 134 (124-151) | 3.7 (3.2-4.9) | 3 (0), 10 (2), 10 (0) | 3 (0), 10 (2), 10 (1) |
+| `x_glow` | Glow: a stage moving frames leave out | armed | IDS | 114 (108-130) | 126 (114-178) | 2.9 (2.6-7.5) | 19 (0), 19 (0), 27 (0) | 19 (0), 19 (0), 20 (0) |
+| `x_snap` | Vertex Snapping, 2 px grid; the floor crosses the near plane | armed | IDS | 118 (109-146) | 137 (122-175) | 3.0 (2.6-4.5) | 187 (21), 160 (13), 234 (4) | 187 (21), 160 (13), 152 (3) |
+| `x_snap_far` | ... from far enough that nothing crosses the near plane | armed | IDS | 69 (66-82) | 83 (74-96) | 2.9 (2.6-4.2) | 85 (0), 97 (0), 149 (0) | 85 (0), 97 (0), 113 (0) |
+| `x_saturn` | preset Saturn: Painter's, affine textures, culling, a 1 px vertex grid | OpenGL: armed / Vulkan: not armed: the 25 ms budget | IDS_P, LIN_P | 80 (74-99) | -- | 21.0 (19.3-28.0) | 308 (0), 383 (0), 595 (0) | -- |
+| `x_snes` | preset SNES: Painter's, an adaptive 8-bit palette | not armed: the 25 ms budget | -- | -- | -- | -- | -- | -- |
+| `x_dreamcast` | preset Dreamcast (vertex rate) | not armed: the 25 ms budget | -- | -- | -- | -- | -- | -- |
+| `x_dreamcast_light` | ... on three meshes | armed | IDS | 59 (55-71) | 77 (64-91) | 15.3 (13.6-22.9) | 7 (1), 9 (0), 7 (0) | 7 (1), 9 (0), 8 (0) |
+| `x_psp` | preset PSP (vertex rate, culling) | not armed: the 25 ms budget | -- | -- | -- | -- | -- | -- |
+| `x_psp_light` | ... on three meshes | armed | IDS | 64 (53-102) | 71 (67-87) | 14.8 (13.5-22.5) | 3 (0), 6 (1), 2 (0) | 3 (0), 6 (1), 4 (2) |
+| `x_n64` | preset N64: expected refused (coverage) | not armed: N64 coverage | -- | -- | -- | -- | -- | -- |
+| `x_gamecube` | preset GameCube: expected refused (depth encoding) | not armed: the depth encoding | -- | -- | -- | -- | -- | -- |
+| `x_decal` | a 2.6 unit plane lying in the floor's own plane (coincident surfaces) | armed | IDS | 125 (119-143) | 141 (124-182) | 3.1 (2.7-4.7) | 18043 (0), 5682 (0), 24700 (0) | 18043 (0), 5682 (0), 28095 (0) |
+| `x_decal_big` | ... 7 units | not armed: the trial | -- | -- | -- | -- | -- | -- |
 
 - **Backface Cull** arms with the first orientation, and here the trial can
   tell the winding (without culling it cannot): `front_cw False` is right on
   both backends. With the large coincident plane of finding 2 in view the four
-  candidates read 5.9 %, 71 %, 88 % and 72 %.
+  candidates read 5.9 %, 71.4 %, 88.5 %, 72.1 %.
 - **A 16-bit z-buffer** (the `roundEven` path of the fragment stage) arms;
   ties between surfaces one z step apart fall the other way on a few dozen
   more pixels than at 24 bits.
@@ -406,14 +453,19 @@ default scene asks of them:
 | Blender | backend | driver as Blender reports it | cases run | armed where expected | orientation | geometry programs drawn | N at 1280 x 720 ms | the PlayStation preset |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 5.3.1 (6dba84d904e6) | OPENGL | llvmpipe (LLVM 20.1.2, 256 bits), 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 | 9 | 8 of 8 | (False, 1.0) | IDS, IDS_P, LIN, LIN_P | 112 (107-135) | `this frame navigates on drafts (Near Clip: Reject (whole-triangle rejection))` |
+| 5.3.1 (6dba84d904e6) | VULKAN | llvmpipe (LLVM 20.1.2, 256 bits), llvmpipe Mesa 26.0.8-1ubuntu0.3 (LLVM 20.1.2) | 9 | 7 of 8 (not: x_saturn) | (False, 1.0) | IDS, IDS_P, LIN | 123 (113-153) | `this frame navigates on drafts (Near Clip: Reject (whole-triangle rejection))` |
 
 OpenGL and Vulkan agree in everything that was looked at: what arms, the
 orientation, the programs, the refusals and their words, and -- because the
 rasteriser behind both is llvmpipe -- nearly to the pixel in the comparisons
-(one backend only in this set). The one place they part is the first frame of
-a session: OpenGL: 3 programs in 27 ms inside the first refine, at rest 1.6 s
-after the switch to Rendered. What the Vulkan run adds is that Blender's
-Vulkan backend takes the same CreateInfos (`depth_write: ANY`,
+(of the 53 views both reached by the same waited-for steps, 53 have the same
+count of pixels over 0.03 on the two backends, and 34 the same count of pixels
+that are not equal at all). The very first session a machine runs on each
+backend pays the shader compiler: the first refine's split line read
+`COMPILE 3x 349` (ms) on OpenGL and `COMPILE 3x 1047` on Vulkan in the first
+sessions of all (on the earlier host), and about 20 ms in every session since,
+out of the drivers' shader caches on disk. What the Vulkan run adds is that
+Blender's Vulkan backend takes the same CreateInfos (`depth_write: ANY`,
 `no_perspective`, a `flat` interface, a sampler read in the vertex stage),
 that a written depth and the power-of-two scale behave the same there, and
 that the Y direction needs no flip on either. Metal could not be tried.
@@ -468,14 +520,13 @@ to the trial and the audits is new.
 - *Seen in* `x_decal`: a 2.6-unit plane lying exactly in the floor's own
   plane, made after it. At rest the CPU's fill z-fights the two into a
   speckle; a moving frame z-fights them into bands. The pictures differ on 0.6
-  to 2.7 % of the frame, depending on the view.
+  to 3.0 % of the frame, depending on the view.
 - *The 2 % limits then decide by the view.* With that small plane the trial
   passed at 1.89 % and the two audits at 1.96 % and 0.62 %; the next view
-  compared was 2.7 % apart and nobody was looking any more (a kit is audited
-  at its first two rests). The same scene from a little nearer would have been
-  refused at any of the three.
-- *A larger one is refused* (`x_decal_big`, 7 units, about an eighth of the
-  frame): the panel reads
+  compared was OpenGL 2.7 %; Vulkan 3.0 % apart and nobody was looking any
+  more (a kit is audited at its first two rests). The same scene from a little
+  nearer would have been refused at any of the three.
+- *A larger one is refused* (`x_decal_big`, 7 units): the panel reads
   `this frame navigates on drafts (the hardware G-buffer differs from the CPU's on 13.4% of pixels (barycentric gap 0.004))`,
   and the console
 
@@ -502,11 +553,13 @@ to the trial and the audits is new.
   learnt, the count of misses was cleared, and the same plane cost nothing
   more.
 - *What would tell the two apart* (described, not done): the pixels at issue
-  are exactly those where the CPU's own fill had two triangles within one z
-  step of each other. A trial that leaves such pixels out of its share, or
-  that counts no miss toward the session when they explain the difference,
-  would keep both the verdict on a driver that draws wrong and this scene's
-  navigation.
+  are the plane's own footprint -- in the first view compared, 18,070 of the
+  18,106 pixels where the two roads name another triangle are pixels where one
+  of them shows the plane and the other the floor -- which is where the CPU's
+  own fill had two triangles at one depth. A trial that leaves such pixels out
+  of its share, or that counts no miss toward the session when they explain
+  the difference, would keep both the verdict on a driver that draws wrong and
+  this scene's navigation.
 
 ![A plane lying in the floor's plane](../../docs/r255_driver_decal.png)
 
@@ -517,9 +570,9 @@ speckle at rest; red where the two name another triangle.*
 a scene at its edge arms in one session and not in the next.**
 
 - *Shading Rate: Vertex and Face.* On the six-material scene (3,156 triangles)
-  the two rates were refused in 3 of 3 sessions, with a measure of 26 to 32
-  ms. On three meshes (974 triangles, three materials) they armed in 1 of 2,
-  and their moving frames then spend 11 to 15 ms of CPU each. A refusal reads
+  the two rates were refused in 9 of 9 sessions, with a measure of 25 to 32
+  ms. On three meshes (974 triangles, three materials) they armed in 3 of 4,
+  and their moving frames then spend 11 to 17 ms of CPU each. A refusal reads
 
   ```
   [Halcyon viewport] real-time navigation: this frame takes the standard road (the corner light of 6 vertex-rate materials is relit for each camera and costs 32 ms of CPU work a frame at 3156 triangles (the budget is 25))
@@ -532,37 +585,39 @@ a scene at its edge arms in one session and not in the next.**
   ms of CPU work, over all its sessions on this host (the presets cut the
   floor into a grid: 4,306 triangles):
 
-  | case | armed, OpenGL (sessions) | the measure when refused, ms | CPU work of a moving frame when armed, ms |
-  | --- | --- | --- | --- |
-  | Shading Rate: Vertex, six materials (`v_vertex`) | 0 of 2 | 27 to 32 | -- |
-  | Shading Rate: Face, six materials (`v_face`) | 0 of 1 | 26 | -- |
-  | Vertex, three meshes (`v_vertex_light`) | 0 of 1 | 25 | -- |
-  | Face, three meshes (`v_face_light`) | 1 of 1 | -- | 11 to 15 |
-  | preset Saturn (`x_saturn`) | 1 of 2 | 27 | 19 to 28 |
-  | preset SNES (`x_snes`) | 1 of 2 | 26 | 19 to 25 |
-  | preset Dreamcast (`x_dreamcast`) | 0 of 2 | 27 to 28 | -- |
-  | preset PSP (`x_psp`) | 0 of 2 | 26 to 29 | -- |
-  | Dreamcast, three meshes (`x_dreamcast_light`) | 1 of 1 | -- | 14 to 20 |
-  | PSP, three meshes (`x_psp_light`) | 1 of 1 | -- | 13 to 19 |
+  | case | armed, OpenGL (sessions) | armed, Vulkan (sessions) | the measure when refused, ms | CPU work of a moving frame when armed, ms |
+  | --- | --- | --- | --- | --- |
+  | Shading Rate: Vertex, six materials (`v_vertex`) | 0 of 5 | 0 of 2 | 25 to 32 | -- |
+  | Shading Rate: Face, six materials (`v_face`) | 0 of 1 | 0 of 1 | 25 to 26 | -- |
+  | Vertex, three meshes (`v_vertex_light`) | 0 of 1 | 1 of 1 | 25 | 13 to 17 |
+  | Face, three meshes (`v_face_light`) | 1 of 1 | 1 of 1 | -- | 11 to 15 |
+  | preset Saturn (`x_saturn`) | 3 of 5 | 0 of 2 | 27 to 29 | 19 to 31 |
+  | preset SNES (`x_snes`) | 2 of 5 | 0 of 2 | 25 to 27 | 19 to 25 |
+  | preset Dreamcast (`x_dreamcast`) | 0 of 5 | 0 of 2 | 26 to 28 | -- |
+  | preset PSP (`x_psp`) | 0 of 5 | 0 of 2 | 26 to 29 | -- |
+  | Dreamcast, three meshes (`x_dreamcast_light`) | 1 of 1 | 1 of 1 | -- | 14 to 23 |
+  | PSP, three meshes (`x_psp_light`) | 1 of 1 | 1 of 1 | -- | 13 to 22 |
 
   A refused scene is remembered for the session at its triangle count
   (`heavy`), so which of the two a user gets is decided once, at the first
-  rest.
+  rest. On the faster host of a week earlier (OpenGL) the same cases armed in:
+  Vertex on six materials 0 of 4, Saturn 4 of 4, SNES 2 of 3, Dreamcast 3 of
+  4, PSP 1 of 4 sessions -- the edge moves with the CPU.
 - *The measure is one sample, taken cold.* `realtime._settle_vlight` relights
   each material once while the kit is built and stops when the sum passes 25
   ms; the trial's own measure of `prep_ms` is taken again when it is over,
   this one is not. So a hiccup while a kit is built is a verdict for the
   session: a session of the three-mesh scene was refused with
   `the corner light of 2 vertex-rate materials is relit for each camera and costs 25 ms of CPU work a frame at 974 triangles (the budget is 25)`,
-  where the sessions that armed spend 11 to 15 ms on all three materials in
+  where the sessions that armed spend 11 to 17 ms on all three materials in
   every moving frame.
 - *The budget is asked once.* A kit that passed is not measured again: armed
-  kits of `x_saturn` drew moving frames of up to 28 ms of CPU work and nothing
+  kits of `x_saturn` drew moving frames of up to 31 ms of CPU work and nothing
   withdrew them (the 200 ms valve looks at the whole frame, not at the CPU's
   share).
 - *About the words.* Under Shading Rate: Face the line still says
   `vertex-rate materials`. The number of materials in it is how many had been
-  measured when the budget was passed (3, 4 or 6 for the one six-material
+  measured when the budget was passed (3, 4, 5 or 6 for the one six-material
   scene, from session to session), not how many the scene has. And a measure
   that is over the budget by less than half a millisecond prints as the budget
   itself:
@@ -572,13 +627,15 @@ a scene at its edge arms in one session and not in the next.**
 
 - At the first rest the line already reads `on -- N ms a moving frame`, before
   anything has moved: N is the trial's replay, which reads whole frames back.
-  At 1920 x 1080 it read `on -- 282 ms a moving frame` where the moving frames
-  that followed took 240 to 253 ms.
+  At 1920 x 1080 it read OpenGL `on -- 282 ms a moving frame`; Vulkan
+  `on -- 389 ms a moving frame` where the moving frames that followed took 240
+  to 297 ms.
 - After a kit is built again for a structure the session already trusts
   (another size, a setting changed and changed back) the line keeps the
-  previous kit's last frame until something moves: at 960 x 540 it read
-  `on -- 240 ms a moving frame`, the last 1920 x 1080 frame, and the first
-  moving frame there took 70 ms.
+  previous kit's last frame until something moves: at 960 x 540 it read OpenGL
+  `on -- 240 ms a moving frame`; Vulkan `on -- 264 ms a moving frame`, the
+  last 1920 x 1080 frame, and the first moving frame there took OpenGL 70 ms;
+  Vulkan 97 ms.
 - Both come from `realtime.LAST`: `frames` counts every `Kit._submit`, the
   trial's included, and arming a trusted structure leaves `prep_ms` and
   `gpu_ms` as they were. The first moving frame puts the line right.
@@ -610,7 +667,7 @@ viewport sessions on a driver.
 
 **7. Small things, for the record.** Every session ended in an orderly quit
 (`addon unregistered (clean shutdown)` in the add-on's fault log,
-`Blender quit`, exit code 0) on both backends: 48 of 48 sessions. The
+`Blender quit`, exit code 0) on both backends: 111 of 111 sessions. The
 black-frame guard never fired (`guard 0` in every run). The add-on's own Run
 Self Test has no real-time section yet, though `device.LAST_MESH` is kept "for
 the field test"; the tool beside this file is what such a section would do.
@@ -622,7 +679,7 @@ the field test"; the tool beside this file is what such a section would do.
 | the fill rule against the CPU's on shared edges | measured on llvmpipe: 0.003 to 0.019 % of pixels name another triangle at default settings, all edge and depth ties; more on a vertex grid (finding 1's table). A hardware rasteriser follows the same top-left rule but breaks its own ties: **still to be seen on a card** |
 | the depth it writes, scaled by a power of two | holds: no surface is lost to the clear in any view (perspective, orthographic, 24 and 16 bits); between coincident surfaces the two roads differ (finding 2) |
 | a written depth and `no_perspective` on every backend | honoured on OpenGL and Vulkan; **Metal not tried** |
-| what forty full-screen passes cost at 1920 x 1080 | **not answered**: nine passes cost a CPU rasteriser about 210 ms here |
+| what forty full-screen passes cost at 1920 x 1080 | **not answered**: the geometry pass, nine recorded passes and the present pass cost a CPU rasteriser OpenGL 248; Vulkan 264 ms here |
 | whether the zero-delay timer runs before the redraw it feeds | it does: section 3 |
 | the near clip by `min(c.z, c.w)` | holds: the floor crosses the near plane in every default view and its barycentrics agree to 9e-8 |
 | a snapped vertex on a triangle that crosses the near plane | **differs**: finding 1 |
@@ -653,26 +710,27 @@ real-time road first.
 
 | the line, as it was printed once | times | in |
 | --- | --- | --- |
-| `[Halcyon viewport] real-time navigation is off for this frame structure: the hardware G-buffer differs from the CPU's on 13.4% of pixels (barycentric gap 0.004). The standard road draws it` | 5 | `x_decal_big`, `x_decal_session`, `x_decal_dead` |
-| `[Halcyon viewport] real-time navigation is off for this session: the hardware G-buffer matched the CPU's on none of 3 different frames; the last: the hardware G-buffer differs from the CPU's on 15.9% of pixels (barycentric gap 0.000). The standard road draws every frame` | 1 | `x_decal_dead` |
-| `[Halcyon viewport] real-time navigation stopped: a moving frame takes 240 ms at 1920x1080 on this machine, which holds the interface; drafts leave it free` | 1 | `s_1080_ps1` |
-| `[Halcyon viewport] real-time navigation stopped: the frame plan is gone (no cached plan covers this frame). The standard road draws the view` | 1 | `x_session` |
-| `[Halcyon viewport] real-time navigation: motion frames leave out glow (the frame at rest has them)` | 1 | `x_glow` |
-| `[Halcyon viewport] real-time navigation: this frame takes the standard road (N64 coverage anti-aliasing)` | 1 | `x_n64` |
-| `[Halcyon viewport] real-time navigation: this frame takes the standard road (Near Clip: Reject (whole-triangle rejection))` | 6 | `v_psx`, `v_psx_game`, `v_psx_hires`, `v_ps2`, `v_renderware_ps2`, `v_gta_ps2` |
-| `[Halcyon viewport] real-time navigation: this frame takes the standard road (a moving frame takes 240 ms at 1920x1080 on this machine, which holds the interface; drafts leave it free)` | 1 | `s_1080_ps1` |
-| `[Halcyon viewport] real-time navigation: this frame takes the standard road (the GC_14E2 depth encoding)` | 1 | `x_gamecube` |
-| `[Halcyon viewport] real-time navigation: this frame takes the standard road (the corner light of 6 vertex-rate materials is relit for each camera and costs 26 ms of CPU work a frame at 3156 triangles (the budget is 25))` | 12 | `v_vertex`, `v_vertex_light`, `v_face`, `x_dreamcast`, `x_saturn`, `x_psp` and 2 more |
-| `[Halcyon viewport] real-time navigation: this frame takes the standard road (the hardware G-buffer differs from the CPU's on 13.4% of pixels (barycentric gap 0.004))` | 5 | `x_decal_big`, `x_decal_session`, `x_decal_dead` |
-| `[Halcyon viewport] split (ms): gbuf MISS(first), export meshes 6x 5 (+0 cached) dirt 14u. Paste this line.` | 1 | `s_720_ps1_cpu` |
-| `[Halcyon viewport] split (ms): plan 114, pack_upload 101, draw_read 260, composite 294, burst 4+255, COMPILE 3x 31, raster 288, gbuf MISS(first), export meshes 6x 5 (+0 cached) dirt 14u, marshal 22x exec 747 wait 123. Paste this line.` | 22 | `s_720_ps4`, `s_720_ps1`, `s_1080_ps4`, `s_1080_ps1`, `s_720_ps1_pure`, `s_720_ps1_off` and 16 more |
-| `[Halcyon viewport] split (ms): plan 60, pack_upload 46, draw_read 112, composite 264, burst 4+107, COMPILE 3x 34, raster 154, gbuf off(painters), export meshes 6x 5 (+0 cached) dirt 14u, marshal 22x exec 401 wait 77. Paste this line.` | 2 | `v_painters`, `x_painters_affine` |
-| `[Halcyon viewport] split (ms): plan 58, pack_upload 108, draw_read 54, composite 36, burst 0+53, raster 144, gbuf MISS(first), export meshes 6x 6 (+0 cached) dirt 14u, marshal 24x exec 291 wait 99. Paste this line.` | 17 | `v_vertex`, `v_vertex_light`, `v_face`, `v_face_light`, `v_ps2`, `v_renderware_ps2` and 7 more |
-| `[Halcyon viewport] split (ms): plan 48, pack_upload 117, draw_read 53, composite 46, burst 0+51, raster 213, gbuf off(painters), export meshes 6x 6 (+0 cached) dirt 14u, marshal 21x exec 304 wait 68. Paste this line.` | 7 | `v_psx`, `v_psx_game`, `v_psx_hires`, `x_saturn`, `x_snes` |
-| `[Halcyon GPU] post: the frame was not kept on the GPU (framebuffer format); uploaded once` | 4 | `v_ps2`, `v_renderware_ps2`, `v_gta_ps2`, `x_gamecube` |
-| `[Halcyon GPU] raster tie referral: 267 of 40983 covered pixels replayed with the CPU fill's arithmetic` | 102 | `x_n64`, `x_gamecube`, `x_snap`, `x_snap_far`, `x_z16` |
-| `[Halcyon GPU] shadow bake: 1 map face(s) on the device; host 3 ms, upload 88 ms, dispatch 36 ms, read 1 ms` | 33 | `s_720_ps4`, `s_720_ps1`, `s_1080_ps4`, `s_1080_ps1`, `s_720_ps1_pure`, `s_720_ps1_off` and 24 more |
-| `[Halcyon convert] Material: Sony PlayStation / Gouraud, textured, 21 inputs carried (Toon Smooth has no console equivalent; Rim Light has no console equivalent)` | 6 | `v_psx_game` |
+| `[Halcyon viewport] real-time navigation is off for this frame structure: the hardware G-buffer differs from the CPU's on 13.4% of pixels (barycentric gap 0.004). The standard road draws it` | 10 | `x_decal_big`, `x_decal_session`, `x_decal_dead` |
+| `[Halcyon viewport] real-time navigation is off for this session: the hardware G-buffer matched the CPU's on none of 3 different frames; the last: the hardware G-buffer differs from the CPU's on 15.9% of pixels (barycentric gap 0.000). The standard road draws every frame` | 2 | `x_decal_dead` |
+| `[Halcyon viewport] real-time navigation stopped: a moving frame takes 240 ms at 1920x1080 on this machine, which holds the interface; drafts leave it free` | 2 | `s_1080_ps1` |
+| `[Halcyon viewport] real-time navigation stopped: the frame plan is gone (no cached plan covers this frame). The standard road draws the view` | 2 | `x_session` |
+| `[Halcyon viewport] real-time navigation: motion frames leave out glow (the frame at rest has them)` | 2 | `x_glow` |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (N64 coverage anti-aliasing)` | 2 | `x_n64` |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (Near Clip: Reject (whole-triangle rejection))` | 12 | `v_psx`, `v_psx_game`, `v_psx_hires`, `v_ps2`, `v_renderware_ps2`, `v_gta_ps2` |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (a motion frame needs 27 ms of CPU work on the main thread at 4306 triangles (the budget is 25))` | 3 | `x_dreamcast`, `x_psp` |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (a moving frame takes 240 ms at 1920x1080 on this machine, which holds the interface; drafts leave it free)` | 2 | `s_1080_ps1` |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (the GC_14E2 depth encoding)` | 2 | `x_gamecube` |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (the corner light of 6 vertex-rate materials is relit for each camera and costs 26 ms of CPU work a frame at 3156 triangles (the budget is 25))` | 33 | `v_vertex`, `v_vertex_light`, `v_face`, `x_dreamcast`, `x_saturn`, `x_psp` and 2 more |
+| `[Halcyon viewport] real-time navigation: this frame takes the standard road (the hardware G-buffer differs from the CPU's on 13.4% of pixels (barycentric gap 0.004))` | 10 | `x_decal_big`, `x_decal_session`, `x_decal_dead` |
+| `[Halcyon viewport] split (ms): gbuf MISS(first), export meshes 6x 5 (+0 cached) dirt 14u. Paste this line.` | 2 | `s_720_ps1_cpu` |
+| `[Halcyon viewport] split (ms): plan 114, pack_upload 101, draw_read 260, composite 294, burst 4+255, COMPILE 3x 31, raster 288, gbuf MISS(first), export meshes 6x 5 (+0 cached) dirt 14u, marshal 22x exec 747 wait 123. Paste this line.` | 44 | `s_720_ps4`, `s_720_ps1`, `s_1080_ps4`, `s_1080_ps1`, `s_720_ps1_pure`, `s_720_ps1_off` and 16 more |
+| `[Halcyon viewport] split (ms): plan 60, pack_upload 46, draw_read 112, composite 264, burst 4+107, COMPILE 3x 34, raster 154, gbuf off(painters), export meshes 6x 5 (+0 cached) dirt 14u, marshal 22x exec 401 wait 77. Paste this line.` | 4 | `v_painters`, `x_painters_affine` |
+| `[Halcyon viewport] split (ms): plan 58, pack_upload 108, draw_read 54, composite 36, burst 0+53, raster 144, gbuf MISS(first), export meshes 6x 6 (+0 cached) dirt 14u, marshal 24x exec 291 wait 99. Paste this line.` | 42 | `v_vertex`, `v_vertex_light`, `v_face`, `v_face_light`, `v_ps2`, `v_renderware_ps2` and 7 more |
+| `[Halcyon viewport] split (ms): plan 48, pack_upload 117, draw_read 53, composite 46, burst 0+51, raster 213, gbuf off(painters), export meshes 6x 6 (+0 cached) dirt 14u, marshal 21x exec 304 wait 68. Paste this line.` | 20 | `v_psx`, `v_psx_game`, `v_psx_hires`, `x_saturn`, `x_snes` |
+| `[Halcyon GPU] post: the frame was not kept on the GPU (framebuffer format); uploaded once` | 8 | `v_ps2`, `v_renderware_ps2`, `v_gta_ps2`, `x_gamecube` |
+| `[Halcyon GPU] raster tie referral: 267 of 40983 covered pixels replayed with the CPU fill's arithmetic` | 201 | `x_n64`, `x_gamecube`, `x_snap`, `x_snap_far`, `x_z16` |
+| `[Halcyon GPU] shadow bake: 1 map face(s) on the device; host 3 ms, upload 88 ms, dispatch 36 ms, read 1 ms` | 69 | `s_720_ps4`, `s_720_ps1`, `s_1080_ps4`, `s_1080_ps1`, `s_720_ps1_pure`, `s_720_ps1_off` and 24 more |
+| `[Halcyon convert] Material: Sony PlayStation / Gouraud, textured, 21 inputs carried (Toon Smooth has no console equivalent; Rim Light has no console equivalent)` | 12 | `v_psx_game` |
 
 ## Files
 
