@@ -101,6 +101,13 @@ CALIBRATION_MISSES = 3
 # finished refine, and the viewport starts no frame under it: it stops
 # and names itself past this much time.
 SETTLE_BUDGET_MS = 600.0
+# R261: how far the corner light a refine DREW (the corners of the
+# triangles in view, lit in the CPU road's one run) may stand from the
+# light of the whole material (every triangle, a material at a time --
+# all a motion frame can light before the hardware says what is in
+# view). The suite's own tolerance for a frame: past it the two are not
+# one picture, and the kit declines by name (_view_bound_vlight).
+VLIGHT_VIEW_TOL = 1e-4
 
 #: CPU post stages a motion frame is drawn WITHOUT (the refine brings
 #: them back): additive glare over the finished picture, which the
@@ -1157,6 +1164,11 @@ def _build(rec, frame_last, chain_last):
             if b[0] == 'vlight':
                 vl[b[1]] = b[2]
     if vl:
+        # R261: a corner light that is the VIEW's is no motion frame's
+        why = _view_bound_vlight(rec)
+        if why:
+            kit.release()
+            return None, why
         why, heavy = _settle_vlight(kit, vl, _recorded_vlight(rec))
         if why:
             if heavy:
@@ -1167,15 +1179,59 @@ def _build(rec, frame_last, chain_last):
 
 
 def _recorded_vlight(rec):
-    """material id -> the corner-light image the recorded refine
-    uploaded (shade_frame leaves it on the record's note while a frame
-    records): the probe's 'before' picture, already paid for."""
+    """material id -> the corner light of the WHOLE material at the
+    recorded refine's camera (shade_frame leaves it on the record's note
+    while a frame records): the probe's 'before' picture, already paid
+    for.
+
+    R261: until this round it was the image the refine itself uploaded.
+    The refine now draws the corners of the triangles in view, lit in
+    the CPU road's one run (gpu/shade._frame_vlight), which is no
+    picture of a material a moved camera can be compared with; the
+    recorded frame runs the whole-material light for the record."""
     out = {}
     for _tex, kind, payload in rec.notes.values():
         if kind == 'vlight' and payload is not None and len(payload) > 3 \
                 and payload[3] is not None:
             out[int(payload[0])] = payload[3]
     return out
+
+
+def _view_bound_vlight(rec):
+    """R261: why this frame's corner light is not one a motion frame can
+    light, or None.
+
+    The CPU road lights the corners of the triangles a frame SHOWS, every
+    vertex-rate material in one run, and the standard road draws exactly
+    that. A motion frame cannot: its view is the hardware's, decided
+    after the corner light is uploaded, so it lights every triangle of
+    each material. The two agree wherever a corner's light is the
+    corner's own -- and part where it is the run's: ambient occlusion,
+    the radiosity gather and a soft traced shadow draw from the job's
+    sequential stream at a corner, and a shared vertex takes its face
+    normal (Normal Source: Face, a flat face) from the last triangle of
+    the run that holds it. The recorded refine measured both and left
+    the distance on its note; past VLIGHT_VIEW_TOL the frame is the
+    standard road's, by name. No measurement (a record past its byte
+    bound) is no verdict: the trial and the audits have the frame."""
+    worst = None
+    for _tex, kind, payload in rec.notes.values():
+        if kind != 'vlight' or payload is None or len(payload) <= 4 \
+                or payload[4] is None:
+            continue
+        gap = float(payload[4])
+        if gap <= VLIGHT_VIEW_TOL:
+            continue
+        if worst is None or not gap <= worst[1]:
+            worst = (str(payload[1]), gap)
+    if worst is None:
+        return None
+    return (f"the corner light of '{worst[0]}' depends on which triangles "
+            f'are in view ({worst[1]:.2g} from the light of the whole '
+            'material): ambient occlusion, radiosity, a soft traced shadow '
+            "or a face's own normal at a vertex or face rate is lit for "
+            'the triangles a frame shows, and a motion frame\'s are the '
+            "hardware's to decide")
 
 
 def _settle_vlight(kit, specs, recorded=None):
@@ -1463,6 +1519,16 @@ def arm(rec, frame_last, chain_last, out, prior=None):
         LAST.update(status='refused', why=_session()['dead'])
         return None, _session()['dead']
     if prior is not None and prior.dead is None:
+        # R261: the kit was armed from another refine of this scene; a
+        # corner light that follows the VIEW shows at the camera that
+        # hides a triangle, which may be this one
+        why = _view_bound_vlight(rec)
+        if why:
+            prior.release()
+            _say(f'real-time navigation: this frame takes the standard '
+                 f'road ({why})')
+            LAST.update(status='refused', why=why)
+            return None, why
         if prior.audits_left > 0 and prior.frames > 0:
             why = audit(prior, rec, out)
             if why:

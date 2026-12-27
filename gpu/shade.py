@@ -5243,6 +5243,11 @@ def _vlight_image(job, spec):
     lighting at the corners (rate_mode LIGHT), so the driver's picture
     stands on the same numbers the CPU picture stands on and the seam
     is the interpolation arithmetic alone.
+
+    R261: this is the light of EVERY triangle of the material, lit a
+    material at a time -- what a frame needs before anyone knows which
+    triangles it shows (a real-time motion frame, and the record its
+    probe compares). A frame with a G-buffer takes `_frame_vlight`.
     """
     from ..core.render import vertex_light_corners
     arr = vertex_light_corners(job, int(spec['mat']), str(spec['rate']),
@@ -5251,6 +5256,100 @@ def _vlight_image(job, spec):
     img = np.zeros((side * side, 4), np.float32)
     img[:arr.shape[0]] = arr
     return img.reshape(side, side, 4)
+
+
+def _corner_rates_why(job, passes):
+    """R261: None when every pass shades at the rate the CPU road gives
+    its material, else the refusal.
+
+    The planner reads a pass's rate off the model its probe's closure
+    names; `_shade_all` reads it off `material_model`. One material, two
+    readings -- and a material-level model override over a node that
+    names another model split them: the CPU lit the corners (the
+    override's Gouraud) with the node's formula, the pass lit every
+    pixel, and the frame engaged 0.81 from the CPU's. The corner light
+    below is lit by the CPU's table, so a pass built for another rate
+    would also fetch rows nobody lit."""
+    from ..core.render import _frag_rates
+    st = job.settings
+    ids = np.array([int(p[0]) for p in passes], np.int64)
+    cpu_rates = _frag_rates(job.scene, st, ids) if ids.size else ()
+    for (mi, name, _src, binds), cpu in zip(passes, cpu_rates):
+        spec = (binds or {}).get('vlight')
+        mine = str(spec['rate']) if spec else 'PIXEL'
+        cpu = str(cpu)
+        if mine != cpu:
+            return (f"'{name}' shades at the {cpu} rate on the CPU and its "
+                    f'pass was built for the {mine} rate (the model its '
+                    'closure names is not the model the material names: a '
+                    'material override over a node of another model does '
+                    'that)')
+    return None
+
+
+def _own_rows(mesh, spec, seen=None):
+    """(T*3,) bool: the corner rows of one pass's material (of its
+    triangles in `seen`, when given)."""
+    T = int(mesh.tris.shape[0])
+    own = np.ones(T, bool) if mesh.mat_index is None else \
+        (np.asarray(mesh.mat_index) == int(spec['mat']))
+    if seen is not None:
+        own = own & seen
+    return np.repeat(own, 3)
+
+
+def _frame_vlight(job, gbuf, passes, covered=None):
+    """R261: the corner-light images of a FRAME's vertex- and face-rate
+    passes: ({material id: image}, seen). Empty when no pass reads one.
+
+    One CPU run for the frame, not one a pass: `frame_corner_light`
+    lights the corners of the triangles the frame shows exactly as the
+    CPU road's `_shade_all` would -- the same triangles, the same order,
+    the job's own random stream -- and every pass takes its material's
+    rows of that one answer. `covered` is the fragment set the CPU road
+    would shade (render() hands its own: a refine pass's flagged pixels,
+    a region's rect); the whole G-buffer when not given.
+
+    What `_vlight_image` did here until this round was light every
+    triangle of each material, a material at a time. A corner's light is
+    not always a function of the corner: the radiosity gather and the
+    ambient occlusion draw from the job's SEQUENTIAL stream there (a
+    corner has no pixel to hash), and a shared vertex is lit through the
+    last triangle of the call that holds it, with that triangle's face
+    normal under Normal Source: Face. Engaged, and up to 0.59 from the
+    CPU's frame."""
+    from ..core.render import frame_corner_light
+    specs = [(int(mi), b['vlight']) for mi, _n, _s, b in passes
+             if (b or {}).get('vlight')]
+    if not specs:
+        return {}, None
+    mesh = job.scene.mesh
+    cov = gbuf.mask() if covered is None else covered
+    py, px = np.nonzero(cov)
+    rows, seen = frame_corner_light(job, gbuf.tri[py, px], job.settings)
+    out = {}
+    for mi, spec in specs:
+        side = int(spec['side'])
+        img = np.zeros((side * side, 4), np.float32)
+        own = _own_rows(mesh, spec)
+        img[:rows.shape[0]][own] = rows[own]
+        out[mi] = img.reshape(side, side, 4)
+    return out, seen
+
+
+def _vlight_gap(mesh, spec, img, whole, seen):
+    """R261: how far the corner light a frame drew (`img`, the triangles
+    in view lit in the CPU road's one run) stands from the light of the
+    whole material (`whole`, `_vlight_image`), over the rows the frame
+    lit. Zero -- to rounding -- where a corner's light is the corner's
+    alone; the real-time kit reads it (gpu/realtime._view_bound_vlight)."""
+    own = _own_rows(mesh, spec, seen)
+    if not own.any():
+        return 0.0
+    n = own.size
+    a = np.asarray(img, np.float32).reshape(-1, 4)[:n][own]
+    b = np.asarray(whole, np.float32).reshape(-1, 4)[:n][own]
+    return float(np.abs(a - b).max())
 
 
 def _sim_radfield(radfield, job, ids_arr, tex_by_name, side, tside):
@@ -5297,7 +5396,8 @@ def _sim_radfield(radfield, job, ids_arr, tex_by_name, side, tside):
                    wrap='EXTEND'), None
 
 
-def simulate(job, gbuf, passes=None, atlases=None, region=None):
+def simulate(job, gbuf, passes=None, atlases=None, region=None,
+             covered=None):
     """Run the frame passes through Halcyon's own GLSL front-end.
 
     This is the proof that does not need a GPU: the same sources the driver
@@ -5310,6 +5410,10 @@ def simulate(job, gbuf, passes=None, atlases=None, region=None):
     scatters into a zero frame, the sky lands inside the box only. The
     box's pixels equal the full simulation's bitwise (the same lanes
     see the same uniforms); outside is zero and `hit` False.
+
+    R261: `covered` is shade_frame's -- the fragment set the CPU road
+    would shade, which decides the corner light of the vertex- and
+    face-rate passes (`_frame_vlight`); the whole G-buffer by default.
     """
     from ..core.texture import Texture
     from ..shaders.compiler import try_compile
@@ -5342,6 +5446,12 @@ def simulate(job, gbuf, passes=None, atlases=None, region=None):
                              ' (no pass in the plan)')
                           for mi in missing[:4]))
     passes = [p for p in passes if int(p[0]) in present]
+    # R261: the driver road's own two steps, mirrored -- the rates agree
+    # with the CPU's, and the corner light is the frame's one CPU run
+    _rates_why = _corner_rates_why(job, passes)
+    if _rates_why:
+        return None, _rates_why
+    _vl_imgs, _vl_seen = _frame_vlight(job, gbuf, passes, covered)
     ids, attrs, side, tris, tside = _textures(job, gbuf)
     if region is not None:
         yy, xx = np.mgrid[region[1]:region[1] + region[3],
@@ -5399,9 +5509,9 @@ def simulate(job, gbuf, passes=None, atlases=None, region=None):
     def fill_base(uni, ids_texture, binds):
         uni['hal_gb_ids'] = ids_texture
         if binds.get('vlight'):
-            uni['hal_vlight'] = Texture(_vlight_image(job, binds['vlight']),
-                                        colorspace='Non-Color',
-                                        filt='NEAREST', wrap='EXTEND')
+            uni['hal_vlight'] = Texture(
+                _vl_imgs[int(binds['vlight']['mat'])],
+                colorspace='Non-Color', filt='NEAREST', wrap='EXTEND')
         for sname, key in (binds.get('textures') or {}).items():
             # the manual sampler fetches texel centres, so the binding's
             # own filter and wrap never fire; the arithmetic is in the
@@ -5596,7 +5706,7 @@ def simulate(job, gbuf, passes=None, atlases=None, region=None):
     return out, hit
 
 
-def shade_frame(job, gbuf, region=None):
+def shade_frame(job, gbuf, region=None, covered=None):
     """The driver path: upload the G-buffer, draw each material's pass.
 
     Returns (image (H,W,3), covered mask) or (None, why). Every failure --
@@ -5611,6 +5721,13 @@ def shade_frame(job, gbuf, region=None):
     inside the box are bitwise the full frame's; outside, the frame
     holds the cleared target's zeros, `hit` is False and the unshaded-
     pixel refusal below looks only inside the box.
+
+    R261: `covered` (H, W bool) is the fragment set the CPU road would
+    shade for this frame -- render() hands the one it computed (the
+    G-buffer's mask, less what a refine pass or a render region leaves
+    out). It decides nothing the passes draw; it decides which
+    triangles' corners the CPU lights for the vertex- and face-rate
+    passes (`_frame_vlight`). The whole G-buffer when not given.
     """
     from . import device
 
@@ -5665,6 +5782,12 @@ def shade_frame(job, gbuf, region=None):
         # pixel writes nothing, so the frame itself is bit-identical
         # (R248's own argument, read the other way)
         passes = list(all_passes)
+    # R261: a pass and the CPU road must agree on the material's rate
+    # before anything is lit or drawn (by name: the frame shades on the
+    # CPU, at the CPU's rate)
+    _rates_why = _corner_rates_why(job, passes)
+    if _rates_why:
+        return None, _rates_why
     ids = GB.pack_ids(gbuf)                    # camera-dependent: every frame
     side_holder = {}
 
@@ -5742,21 +5865,53 @@ def shade_frame(job, gbuf, region=None):
         # one small texture per material. Fresh each frame: the corners
         # move with the lights, and caching them is a later economy
         vlight_tex = {}
+        # R261: lit ONCE for the frame, by the CPU road's own call over
+        # the triangles the frame shows (`_frame_vlight`); each pass
+        # uploads its material's rows. A recorded frame forks the job's
+        # stream first: the record's images below draw from the fork, so
+        # recording a frame never moves the numbers it is lit with
+        _vfork = None
+        if device.recording() and any((b or {}).get('vlight')
+                                      for _m, _n, _s, b in passes):
+            from ..core.render import rng_fork
+            _vfork = rng_fork(job.rng)
+        _vimgs, _vseen = _frame_vlight(job, gbuf, passes, covered)
         # R255: a RECORDED frame leaves each image on its note -- the
         # real-time kit's corner-light probe (gpu/realtime._settle_vlight)
         # compares it with a moved camera's instead of running this
         # lighting a second time. Bounded: past VLIGHT_KEEP_BYTES the
         # record holds none and the probe recomputes
+        # R261: what the probe compares is the light of the WHOLE
+        # material (`_vlight_image`: a motion frame lights every
+        # triangle, its view is the hardware's), which the frame no
+        # longer computes for itself -- so a recorded frame runs it for
+        # the record, in the pass order the probe repeats, and notes how
+        # far it stands from the light the frame drew
         _vkeep = VLIGHT_KEEP_BYTES if device.recording() else 0
         for _vmi, _vn, _vs, binds in passes:
             spec = binds.get('vlight')
             if spec:
-                _vimg = _vlight_image(job, spec)
+                _vimg = _vimgs[int(_vmi)]
                 vlight_tex[int(_vmi)] = device.upload(_vimg)
                 _vkeep -= int(_vimg.nbytes)
+                _vall = _vgap = None
+                if _vfork is not None and _vkeep >= 0:
+                    _vreal = job.rng
+                    job.rng = _vfork
+                    try:
+                        _vall = _vlight_image(job, spec)
+                        _vgap = _vlight_gap(mesh, spec, _vimg, _vall,
+                                            _vseen)
+                    except Exception:                           # noqa: BLE001
+                        # the record's own work never costs the frame:
+                        # no image, no distance, and the probe (which
+                        # lights both cameras itself then) names what
+                        # it meets
+                        _vall = _vgap = None
+                    finally:
+                        job.rng = _vreal
                 device.note(vlight_tex[int(_vmi)], 'vlight',
-                            (int(_vmi), _vn, spec,
-                             _vimg if _vkeep >= 0 else None))
+                            (int(_vmi), _vn, spec, _vall, _vgap))
     except Exception as exc:                                    # noqa: BLE001
         # R250: an unexpected exception here is a reason AND a traceback
         # (the field's 'object() takes no arguments' named nothing)

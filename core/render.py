@@ -6296,17 +6296,29 @@ def render(scene, settings=None, progress=None, band=None):
             # base and refines now also shade on the SAME device
             LAST_GPU_VERDICT.update(wanted=True, engaged=False, why='')
             from ..gpu import shade as _gpu_shade
+            # R261: a vertex- or face-rate pass reads corner light the
+            # CPU computes before the passes draw, from the job's own
+            # sequential random stream (`frame_corner_light`). A frame
+            # that refuses AFTER that is shaded below from the stream as
+            # it stood here -- or a refused frame with ambient occlusion
+            # at the corners was not the CPU device's frame
+            _rng_was = job.rng.bit_generator.state
             with ST.track('shade (GPU)'):
                 try:
                     # R253: a region frame scissors the material passes
                     # and the readback to the rect's box (pure transport,
                     # the per-rank scissor road); the readback comes back
                     # zero-padded to the frame
+                    # R261: `covered` is the fragment set `_shade_all`
+                    # would be handed (a refine pass's flagged pixels, a
+                    # region's rect): the corner light is lit for exactly
+                    # the triangles it shows
                     got, why = _gpu_shade.shade_frame(
-                        job, gbuf, region=_region_box_px)
+                        job, gbuf, region=_region_box_px, covered=covered)
                 except Exception as exc:                        # noqa: BLE001
                     got, why = None, str(exc)
             if got is None:
+                job.rng.bit_generator.state = _rng_was
                 LAST_GPU_VERDICT['why'] = str(why or '')
                 print(f'[Halcyon GPU] shading on the CPU: {why}')
                 try:
@@ -8103,6 +8115,36 @@ def _bump_height_fields(job, mat, mi, tri_m, bary_m, px_m, py_m, front_m,
     return fields
 
 
+def material_rates(scene, st):
+    """The shading rate each material's fragments take, by material index:
+    the table `_shade_all` dispatches by, in one place.
+
+    R261: the deferred planner decides a pass's rate from the model its
+    probe's closure names; the CPU decides it here, from `material_model`.
+    The two are the same for every material that names its model in one
+    place, and the GPU road now checks that they are before it draws
+    (gpu/shade._corner_rates_why) -- a material override over a node that
+    names another model shaded at one rate on the CPU and at another in
+    its pass."""
+    rates = {}
+    for i, mat in enumerate(scene.materials):
+        model = material_model(mat, st)
+        rates[i] = (CB.rate_for_model(model, st, mat)
+                    or RATE_FOR_MODEL.get(model, st.shading_rate)) if model \
+            else st.shading_rate
+    return rates
+
+
+def _frag_rates(scene, st, mat_idx):
+    """`material_rates` for an array of material indices (an object array
+    of rate names): an index past the list is clipped onto it, and a scene
+    with no material takes the scene's own rate."""
+    rates = material_rates(scene, st)
+    per_frag = np.array([rates.get(int(m), st.shading_rate) for m in
+                         range(max(len(scene.materials), 1))], dtype=object)
+    return per_frag[np.clip(mat_idx, 0, per_frag.size - 1)]
+
+
 def _shade_all(job, tri_idx, bary, px, py, front, blin, st, progress=None):
     """Dispatch fragments to the right shading rate, per material.
 
@@ -8116,15 +8158,7 @@ def _shade_all(job, tri_idx, bary, px, py, front, blin, st, progress=None):
     out = np.zeros((n, 4), np.float32)
     mat_idx = mesh.mat_index[tri_idx] if mesh.mat_index is not None else \
         np.zeros(n, np.int32)
-    rates = {}
-    for i, mat in enumerate(scene.materials):
-        model = material_model(mat, st)
-        rates[i] = (CB.rate_for_model(model, st, mat)
-                    or RATE_FOR_MODEL.get(model, st.shading_rate)) if model \
-            else st.shading_rate
-    per_frag = np.array([rates.get(int(m), st.shading_rate) for m in
-                         range(max(len(scene.materials), 1))], dtype=object)
-    frag_rate = per_frag[np.clip(mat_idx, 0, per_frag.size - 1)]
+    frag_rate = _frag_rates(scene, st, mat_idx)
     for rate in ('PIXEL', 'VERTEX', 'FACE'):
         sel = np.nonzero(frag_rate == rate)[0]
         if sel.size == 0:
@@ -8422,6 +8456,89 @@ def vertex_light_corners(job, mi, rate, st):
         for c in range(3):
             out[sel * 3 + c] = col[lookup[tris[:, c]]]
     return out
+
+
+def frame_corner_light(job, tri_idx, st):
+    """R261: the corner light of a FRAME -- `_shade_all`'s own LIGHT
+    half, run once for the deferred pass. Returns (rows, seen): `rows`
+    is (T*3, 4) float32 in `vertex_light_corners`' layout, `seen` (T,)
+    bool marks the triangles whose three rows were lit (the others stay
+    zero: no fragment of this frame reads them).
+
+    `vertex_light_corners` lights every triangle of ONE material, and the
+    deferred road ran it once a pass. The CPU road never does that: per
+    RATE it lights the corners of the triangles the frame SHOWS, of every
+    material at that rate, in one `shade_vertex_rate` call (VERTEX, then
+    FACE -- `_shade_all`'s order). The two answers are the same numbers
+    only while a corner's light is a function of the corner alone, and
+    two things make it a function of the call:
+
+    * the job's SEQUENTIAL random stream. A corner has no pixel, so the
+      radiosity gather, the ambient occlusion, a soft traced shadow and a
+      blurred reflection draw from `job.rng` there instead of from the
+      per-pixel hash streams -- which corner gets which numbers is the
+      order and the size of the call;
+    * the vertex's OWNER. `shade_vertex_rate` lights a shared vertex once,
+      through the last triangle of the call that holds it, and whatever
+      that triangle alone carries goes with it: its face normal (Normal
+      Source: Face, a flat face, a master's Faceted), its material.
+
+    So this is that call and no other: the same triangles (`tri_idx` are
+    the frame's shaded fragments, exactly what `_shade_all` is handed),
+    the same rate table, the same order, on the job's own stream. The
+    pixel-rate fragments `_shade_all` shades first never touch that
+    stream (every one carries its pixel, and a traced hit its spawning
+    pixel's), so the stream stands where the CPU road's would."""
+    scene = job.scene
+    mesh = scene.mesh
+    T = int(mesh.tris.shape[0])
+    rows = np.zeros((T * 3, 4), np.float32)
+    seen = np.zeros(T, bool)
+    tri_idx = np.asarray(tri_idx)
+    # `_shade_all` asks every FRAGMENT for its material's rate and takes
+    # np.unique of each rate's triangles. A triangle has one material, so
+    # that is the frame's distinct triangles (ascending, as np.unique
+    # leaves them) asked once each -- the same arrays without a
+    # per-fragment pass, which a card's frame would pay for nothing
+    shown = np.zeros(T, bool)
+    shown[tri_idx] = True
+    tri_all = np.nonzero(shown)[0].astype(tri_idx.dtype, copy=False)
+    mat_all = mesh.mat_index[tri_all] if mesh.mat_index is not None else \
+        np.zeros(tri_all.size, np.int32)
+    tri_rate = _frag_rates(scene, st, mat_all)
+    for rate in ('VERTEX', 'FACE'):
+        uniq = tri_all[np.nonzero(tri_rate == rate)[0]]
+        if uniq.size == 0:
+            continue
+        # _shade_interpolated's own statements from here to the pack
+        saved = getattr(job, 'rate_mode', None)
+        try:
+            job.rate_mode = 'LIGHT'
+            col, lookup = shade_vertex_rate(job, uniq, rate, st)
+        finally:
+            job.rate_mode = saved
+        if rate == 'FACE':
+            mats = mesh.mat_index[uniq] if mesh.mat_index is not None else \
+                np.zeros(uniq.size, np.int32)
+            for mi in np.unique(mats):
+                own = mats == mi
+                CB.pack_face_corners(rows, uniq[own], col[own], job, st,
+                                     int(mi))
+        else:
+            tris = mesh.tris[uniq]
+            for c in range(3):
+                rows[uniq * 3 + c] = col[lookup[tris[:, c]]]
+        seen[uniq] = True
+    return rows, seen
+
+
+def rng_fork(rng):
+    """R261: a generator in `rng`'s present state that leaves `rng`
+    where it stands (the record's all-triangle corner light draws from
+    one, so a recorded frame's own stream is the unrecorded frame's)."""
+    bit = type(rng.bit_generator)()
+    bit.state = rng.bit_generator.state
+    return np.random.Generator(bit)
 
 
 def polygon_depths(mesh, view, eye, mode='CENTROID', ot=None):

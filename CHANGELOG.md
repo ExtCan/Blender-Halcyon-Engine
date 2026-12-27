@@ -4,6 +4,20 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.99.0] — 2026-12-27
+
+### The corner light of a vertex- or face-rate pass is the CPU road's (R261)
+
+- **What was asked.** "Make Halcyon's GPU device draw the CPU device's
+  picture, or refuse by name, in three cases where it engages today and draws
+  another picture": Radiosity, and ambient occlusion, at Shading Rate Vertex
+  or Face or under a light model that shades at the corners, and Normal
+  Source: Face at Shading Rate Vertex or under such a model.
+- **What was done.** The code and its tests are in this commit. The account
+  -- this entry in full, the README's *Known limitations* and
+  `docs-dev/r261/corner-light.md` -- follows in the next one, with the final
+  numbers of the suite and the sweeps.
+
 ## [1.94.0] — 2026-12-06
 
 ### A Principled BSDF's maps shade on the card (R256)

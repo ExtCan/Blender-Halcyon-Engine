@@ -95,6 +95,8 @@ def run_tests():
     from . import test_r255_principled
     # R256 (1.94.0): a Principled BSDF's maps on the driver
     from . import test_r256_principled
+    # R261 (1.99.0): the corner light of a vertex- or face-rate pass
+    from . import test_r261_corner_light
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -364,6 +366,11 @@ def run_tests():
     print('R256 PRINCIPLED (A PRINCIPLED BSDF\'S MAPS ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r256_principled.main()
+    print()
+    print('=' * 66)
+    print('R261 CORNER LIGHT (THE CPU ROAD\'S OWN, ON THE DRIVER)')
+    print('=' * 66)
+    rc |= test_r261_corner_light.main()
     return rc
 
 
