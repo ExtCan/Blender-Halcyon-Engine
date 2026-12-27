@@ -29,17 +29,20 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
   are `tests/test_r255_realtime.py` (82 tests) and
-  `tests/test_r255_principled.py` (17 tests), registered in
-  `tests/run_all.py`. The whole suite on this tree:
-  16,178 checks pass, and the 32 that pin frames against the 1.89.0 release
+  `tests/test_r255_principled.py` (22 tests), registered in
+  `tests/run_all.py`; `tests/fuzz_r255_trees.py` draws random node trees on
+  both devices and is run by hand. The whole suite on this tree:
+  16,412 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,210 checks in all).
+  before (16,444 checks in all).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
-  here), "What reading the fixes found" (the fixes were reviewed too),
-  "What changes when you update" and "Not right yet". The numbers were
+  here), "What reading the fixes found" (the fixes were reviewed too), "A
+  shader node's own linked socket" (an item this entry first left under
+  "Not right yet", closed since), "What changes when you update" and "Not
+  right yet". The numbers were
   measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
@@ -218,8 +221,8 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   rate and one combine (Phong with Toon, Lambert with Phong) blend on the
   card in either order. Older than this round for master shaders.
 - **What still shades on the card.** A blend of master shaders alone with
-  every socket linked, as before, where its weights are constant, or the
-  masters differ only in colour and in what the CPU never blends (the
+  every shader socket linked, as before, where its weights are constant, or
+  the masters differ only in colour and in what the CPU never blends (the
   shading model, among models of one shading rate and one combine). A Mix
   Shader,
   a Max Blend, Double Sided, Top/Bottom or a Composite Mix layer whose
@@ -232,7 +235,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   it keeps: a Fac or a Mix Amount at 0 or 1, a Color Blend at 0, a Composite
   layer at Amount 0 or a Mix layer at its default Amount 1, unlinked or fed
   by a Value node. One node alone under a Max Blend, Shellac or Composite
-  layer whose amount is not linked and does not scale it.
+  layer whose amount is not linked and does not scale it. (What a shader
+  node's own sockets are linked to is read from the tree as well: "A
+  shader node's own linked socket", below.)
 - **An empty socket is weighed as the CPU weighs it, or refused.** The CPU
   gives an empty side its share of the weight and weighs what is left back
   to full strength (or scales the colour by a total above one); the frame
@@ -566,6 +571,137 @@ colour sits exactly on a half step of the texel under Decal by texel alpha
 at the Face rate (the same on 1.92.0: see "Not right yet"). On
 the tree this reading began with, seven engaged apart, by up to 2.8.
 
+#### A shader node's own linked socket (the item left open)
+
+This entry first went out with this under "Not right yet": a shader node's
+own linked socket is still judged on sixteen fragments. It is closed here;
+the write-up's section 6c has the measurements.
+
+- **What was open.** The frame pass carries one colour chain for a material
+  and bakes every other field as one number, read from sixteen probed
+  fragments. The blend rule above reads from the node tree what a blend's
+  WEIGHTS do to those numbers; what a shader node's own socket does to them
+  was still the sample's to say. A Diffuse, Glossy or Specular BSDF's linked
+  Roughness or Specular colour, and any linked socket of a master shader
+  inside a blend (where no chain per pixel is emitted for it): where the
+  sixteen fragments saw one value the frame engaged with it, and the plan,
+  which holds no camera, served every later view. Measured on the tree as it
+  stood, on the demo scene's Ball under a mask by position: a Specular BSDF
+  whose Specular colour is the mask, planned from the side the mask does not
+  show and then seen from the other, 1.705 from the CPU device's frame on 56
+  pixels; Mix Shader at 0.5 of two Halcyon Shaders with the mask on one's
+  Specular Level, 0.82 on 46. From ONE view, the mask on 11 of the Ball's
+  152 pixels and on none of the sixteen: a Specular BSDF's Emissive Color
+  1.000 on all 11, a Glossy BSDF's Roughness 1.73 on 6, a mixed Halcyon
+  Shader's Self-Illumination 0.50 on 11 and Diffuse Level 0.60 on 7, one
+  Halcyon Shader's Ambient 0.11 on 11 and Rim Amount 0.17 on 10.
+- **It is read from the node tree now**, last in the frame probe
+  (`gpu/shade._socket_block`), in two questions the sample has no part in.
+  *Can the socket vary across the surface?* By what feeds it
+  (`gpu/material._can_vary`, the idiom of the blend rule's
+  `_held_constant`): nothing, a Value or an RGB node, a clock, or arithmetic
+  over those is one value for the whole surface; anything else can vary --
+  an image, a coordinate, a mask, Layer Weight -- whatever it reads at
+  sixteen fragments. *Which baked field does it land in?* No table restates
+  that. The rule asks the two functions that decide it on the CPU, the
+  node's own evaluator and the collapse of its closure into a surface
+  (`core/render.closure_to_surface`), on a stand-in surface of 64 points
+  where every such link, the mesh's colour layer and the frame a Max
+  Top/Bottom or Double Sided weighs by run through values of their own, and
+  reads which baked fields come out as more than one value. So it holds for
+  every shader node under every property at once, and a socket its node
+  does not read refuses nothing (a BI Material's Alpha with the transparency
+  panel off).
+- **The refusal names the node, the socket and the field**: `a Specular
+  BSDF's Specular is linked to ShaderNodeTexImage, which can vary across the
+  surface, and the frame pass bakes specular as one value for the material
+  -- this material shades on the CPU exactly (Convert to Halcyon Shader
+  carries the socket per pixel)`. The last words are added for one of
+  Blender's own nodes alone whose socket the converter moves to a Halcyon
+  Shader socket. The mesh's colour layer is named the same way where a
+  shader node reads it into a baked field inside a blend (a BI Material's
+  Vertex Color Light, an Anime Shader's Vertex Occlusion). What the sixteen
+  fragments do see keeps the words it had (`specular_level varies across
+  the frame`).
+- **What stays on the card** is what was right from every view. A socket
+  fed by a Value or an RGB node, by a clock (an Oscillator on a Fresnel
+  Color still refreshes each frame) or by arithmetic over them. One master
+  shader with the link on its own sockets: those are a chain per pixel. An
+  image on any colour the one chain carries (a Diffuse Color inside a Mix, a
+  Glossy BSDF's Color). The side a blend held at an end drops, whatever is
+  linked there.
+- **At the Vertex and Face shading rates the pass is handed its alpha and
+  no more.** There -- the rates themselves, Override Gouraud, every console
+  shading model -- the pass lights nothing: the CPU lights the corners of
+  each triangle with the surface it evaluates at the corner, every socket at
+  its own value, and the pass interpolates that light over the colour chain.
+  Of all the probe bakes, such a pass reads the Opacity its alpha is made of
+  (`gpu/shade._corner_reads`). So a linked Specular Level, Self-Illumination
+  or Edge Opacity inside a blend was right from every view at those rates
+  and stays on the card (0.0000 from the CPU's frame from a second view on
+  the first one's plan, at both rates and under the PlayStation combine),
+  and a linked Opacity inside a blend is refused by name: under Screen Door
+  it was 1.000 from the CPU's frame on 4 pixels from the one view and on 88
+  from a second.
+- **What it costs.** A link that can vary by its kind but is one value in
+  fact -- an image of one colour, a Math node over a texture that comes to a
+  constant -- sat on the card before and shades on the CPU now, on any
+  socket the pass bakes; so does a Diffuse BSDF's linked Roughness under
+  the default model, where it was 0.000 from the CPU's frame (0.49 under
+  Override Oren-Nayar). In time: 0.6 to 2.2 ms for the first probe of a
+  material with something to ask (nothing for one shader node with no link
+  on a mesh with no colour layer), then 0.02 ms for as long as nothing the
+  answer reads has changed -- the tree, the colour layer, what the pass
+  carries per pixel, the rate; the clock for a tree that holds one.
+- **How it is held.** Five tests of `tests/test_r255_principled.py`
+  (`test_q12` to `test_q16`, 234 checks): frames in the style of
+  `test_q4` (a mask the sixteen fragments miss; a second view on the first
+  view's plan), the names, the rule's edges one by one, the corner rates. On
+  the tree as it stood 44 of them fail, 40 as pictures (`engaged True,
+  1.705 apart on 56 pixels`) and four because the rule is not there to ask.
+  42 mutants of the rule each fail at least one check. Every socket of every
+  shader node -- the seven master shaders alone and in a Mix under several
+  sets of properties, and Blender's own BSDF nodes: 1,357 sockets -- gets
+  from the tree the answer the probe itself gives when it is shown every
+  pixel of the Ball, but for eight where the tree says more (a cel key's
+  Light Azimuth and Elevation, which the node takes from the first fragment
+  of a batch, so no sample could show it move).
+- **Random trees.** The reviewers' two generators are not in the
+  repository, so a third was written and is: `tests/fuzz_r255_trees.py`
+  (not part of `run_all`). It draws Blender's seven shader nodes, Halcyon
+  Shaders of several models and the other master shaders with every socket
+  their class declares, under blends three deep; links a quarter of their
+  sockets to a Value node (bare, behind a Reroute, through a Math node), an
+  RGB node, a clock, a mask on 11 or on 81 of the Ball's pixels, an image
+  or its alpha, Layer Weight, or arithmetic over a mask that comes to one
+  number; flags each material see-through as the exporter does; and renders
+  it on both devices from two views, the second on the first view's plan.
+  Four runs of 700 trees (seed 11 at default settings, seeds 12 and 31 with
+  the settings drawn too, seed 13 with nothing linked), 5,600 frames. On
+  the tree as it stood 28 engaged apart from the CPU's frame, 2,976 engaged
+  within 0.0001 and 2,596 were refused with the CPU's frame bit for bit;
+  with the rule 12, 2,784 and 2,804. The sixteen that went each hold a link
+  that can vary on a field the pass bakes (up to 2.25 from the CPU's
+  frame): fifteen are refused by name, and one is drawn right, because the
+  layer pass of its see-through material is refused and the frame keeps its
+  GPU. The twelve that stay are the same twelve on the tree as it stood,
+  and none is about a link (the next item). The run with nothing linked is
+  the same, frame for frame, on both trees. And the cost shows: 193 frames
+  that were within 0.0001 before are refused now, in 104 trees, each of
+  which holds a link that can vary by its kind; in 63 of them every such
+  link is one value in fact (a mask on none or all of the pixels, the alpha
+  of an opaque image, arithmetic that comes to one number -- the generator
+  draws those on purpose).
+- **Found by that generator, older than this entry, and left.** Four
+  things, none of them about a linked socket and each the same on the tree
+  as it stood: a master shader that a blend holds at zero weight changes
+  the CPU device's own picture of the Blender BSDF node the blend keeps; a
+  Brilliance of exactly 0 is another picture on the driver where a face is
+  turned away from a lamp; a Halcyon Shader mixed with a Max material
+  engages up to 0.81 from the CPU's frame from one view; and a Roughness of
+  exactly 0 under Override Cook-Torrance is one pixel apart. Each is under
+  "Not right yet" with its numbers.
+
 #### What changes when you update
 
 - **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
@@ -595,6 +731,31 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
   but constant in fact (an image whose alpha is 1 everywhere) -- a Value
   node is read as the constant it is. One Halcyon Shader with the mask on
   its own sockets shades on the card.
+- **...and a third: a material with a linked socket the pass bakes.** Where
+  a field the frame pass bakes is fed, through a shader node's own socket,
+  by something that can vary across the surface -- an image, a coordinate
+  or a mask on a Specular BSDF's Specular colour, Emissive Color or
+  Transparency, on a Glossy, Metallic or Diffuse BSDF's Roughness, or on
+  any socket but the colour of a master shader inside a blend -- the
+  material shades on the CPU where it could shade on the card, takes the
+  CPU device's picture from every view and the CPU's shading time for the
+  frame. Such a material was refused before whenever the sixteen probed
+  fragments happened to show the variation, engaged when they did not, and
+  was then right only where there was none to show. The ones a scene will
+  notice are the ones with none to show: a link that can vary by its kind
+  and is one value in fact (an image of one colour, the alpha of an opaque
+  image). Feed such a socket
+  from a Value or an RGB node, which are read as the constants they are,
+  or put the texture on one Halcyon Shader's own sockets, which are a
+  chain per pixel (Convert to Halcyon Shader does that for one of
+  Blender's BSDF nodes alone). At the Vertex and Face shading rates and
+  under the console shading models only a linked Opacity inside a blend
+  changes road. The same goes for the one colour the planner reads as a
+  constant: a refracting material whose base colour is linked to
+  something that can vary is not tinted by the colour sixteen fragments
+  agreed on, and shades on the CPU by name. A see-through material drawn
+  as layers (Sorted, A-Buffer) keeps the frame on the card and has its
+  layers shaded on the CPU, by name.
 - **The decal shading models on Device: GPU** follow Opacity, as on the CPU
   device, never the colour's alpha: a scene that relied on the texel-alpha
   look the GPU device drew under Decal (Nintendo DS), Decal by texel alpha
@@ -661,14 +822,54 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
   material takes the whole frame with it: no real-time navigation for that
   scene until it is converted. The Principled emitter itself has run on the
   simulator only, like the rest of this round.
-- **A shader node's own linked socket is still judged on sixteen
-  fragments.** The rule above reads blends from the tree. A single node whose
-  Roughness or Specular colour is linked (a Diffuse or a Specular BSDF; the
-  Principled refuses such a link from its sockets), and a master shader's
-  linked socket inside a blend, are still held to the probe's sample: where
-  the sixteen fragments see one value, the frame engages with it, and the
-  plan outlives the view it was made from. A standing risk since 1.92's
-  entry, not closed here.
+- **A linked socket that is one value in fact shades on the CPU.** The
+  socket rule reads what a link CAN do from the kind of node it comes from.
+  An image of one colour, the alpha of an opaque image or arithmetic over a
+  texture that comes to a constant, on a socket the frame pass bakes, sends
+  its material to the CPU: the right picture, at the CPU's shading time. A
+  Value or an RGB node is read as the constant it is, and one Halcyon
+  Shader carries its own linked sockets per pixel (Convert to Halcyon
+  Shader does that for one of Blender's BSDF nodes alone). Of 4,200 frames
+  of random trees with a quarter of their sockets linked, 193 that were
+  within 0.0001 of the CPU's frame before are refused; in 63 of the 104
+  trees they come from, every link that can vary is one value in fact.
+- **At the Vertex and Face rates the frame probe still refuses a field its
+  sixteen fragments see vary**, though a pass at those rates reads none of
+  them but the Opacity. The picture is right on either device; which one
+  shades it follows what the sample met.
+- **A scene built by hand must flag its see-through materials.** The
+  exporter flags any material with a linked Opacity, and under Sorted and
+  A-Buffer such a material is drawn as layers. A scene built in Python
+  that leaves the flag off one Halcyon Shader whose own Opacity is linked
+  still has its alpha judged on the sixteen fragments in the opaque pass
+  (1.000 from the CPU's frame on 176 pixels where they all read one).
+  Nothing Blender exports reaches this.
+- **A master shader at zero weight changes the CPU's picture of the node
+  beside it.** Mix Shader at Fac 1 of (Halcyon Shader, Diffuse BSDF) keeps
+  the Diffuse BSDF, and on Device: CPU it is not the picture of that
+  Diffuse BSDF alone: 1.45 apart on 136 of the demo Ball's 152 pixels. The
+  CPU blends a master shader's fields by its share of the master weight,
+  and at a share of nothing every one of them comes out 0 -- Brilliance
+  among them, whose neutral value is 1, so the diffuse term stops following
+  the lamp. Under a mask as the Fac, 65 of those 152 pixels are neither
+  side's picture. Both devices draw it (the frame pass bakes what the CPU
+  hands it). Older than this round, found by its random-tree generator (ten
+  of 5,600 frames), and left: it is a question about the CPU's pictures.
+- **A Brilliance of exactly 0 on Device: GPU.** Where a face is turned away
+  from a lamp the driver's frame leaves the CPU's: one Halcyon Shader at
+  Brilliance 0 on the demo Box, 2.23 apart on 19 pixels from one view (2.20
+  on 47 at the Vertex rate; none at Brilliance 0.001). Older than this
+  round; the item above reaches it with no Brilliance socket in sight.
+- **A Halcyon Shader mixed with a Max material on Device: GPU.** Mix Shader
+  (Halcyon Shader, Max Raytrace material) with nothing linked, the Halcyon
+  Shader first and at least as heavy: from one view of the demo scene 0.68
+  to 0.81 from the CPU's frame on 41 pixels under Toon (0.38 with a Max
+  Standard material), 0.005 to 0.008 under Blinn; from the other view, or
+  with the Max material first or the heavier, the same picture. Older than
+  this round, and not looked into.
+- **A Roughness of exactly 0 under Override Cook-Torrance** is 0.13 from the
+  CPU's frame on one pixel of the demo Ball on Device: GPU (at 0.15 and
+  above, the same picture). Older than this round.
 - **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
   at any rate under a console shading model** (their combine runs on the
   same corner road).

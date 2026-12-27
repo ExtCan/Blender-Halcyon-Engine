@@ -46,6 +46,18 @@ surface. And the rule had gone too far in one direction: an amount held
 at an end is no blend, for every compound and not for the Mix Shader
 alone.
 
+One item was left open then and is held by tests q12 to q16: a shader
+node's OWN linked socket. A Specular BSDF's Specular colour, a Glossy
+BSDF's Roughness, any socket of a master shader inside a blend -- a field
+the pass bakes as one number, fed by something the sixteen fragments read
+as one value -- engaged with that value and kept it for every later view
+(1.705 from the CPU's frame on 56 pixels). It is read from the node tree
+now (gpu/shade._socket_block): refused by name where the socket can vary
+and the pass bakes the field, on the driver where it cannot, where the
+pass carries it per pixel, and at the Vertex and Face rates, where the
+pass is handed its alpha and no more. tests/fuzz_r255_trees.py draws the
+trees nobody thought of.
+
     python -m halcyon.tests.test_r255_principled
 """
 import re
@@ -62,7 +74,7 @@ from ..core import nodeeval as NE
 from ..core import raster
 from ..core import render as R
 from ..core.nodeeval import Closure, GraphEvaluator, ShadeContext
-from ..core.scene import Camera, ImageBuffer, Material
+from ..core.scene import Camera, ImageBuffer, Material, clip_road
 from ..core.settings import RenderSettings
 from ..gpu import emit as EM
 from ..gpu import material as GM
@@ -1823,16 +1835,17 @@ def _real(idname, nid='pb', props=None, links=None, **values):
             'inputs': ins, 'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}
 
 
-def _reads(graph, slot=None, paint=False, clock=(0.0, 1)):
+def _reads(graph, slot=None, paint=False, clock=(0.0, 1), corner=None):
     """The socket rule itself (GS._socket_block) on the evaluator's own
     closures: its refusal, or None. No frame, no probe, nothing the
     sixteen fragments could have been lucky with. `slot` is the routed
     chain's ('specular' for a glossy node alone, 'emission'), `paint`
-    whether the mesh has a colour layer."""
+    whether the mesh has a colour layer, `corner` what a vertex- or
+    face-rate pass is handed of the bake (None: the pixel rate)."""
     mat = Material(name='P', index=0, graph=graph)
     why, _plain_colour = GS._socket_block(
         graph, _cache(graph), mat, RenderSettings(), {}, paint,
-        set(GM.per_pixel_fields(graph)), slot, clock=clock)
+        set(GM.per_pixel_fields(graph)), slot, clock=clock, corner=corner)
     return why
 
 
@@ -2712,6 +2725,275 @@ def test_q15_the_socket_rules_edges_are_held_one_by_one():
     check('... fed by a Value node the rule has nothing to say (the '
           'emitter refuses the link from the socket)',
           _reads(_lone(_principled(Roughness=['val', 0]), _VALUE)) is None)
+
+
+def test_q16_a_corner_rate_pass_is_handed_its_alpha_and_no_more():
+    """At the Vertex and the Face rate (the rates themselves, Override
+    Gouraud, every console combine) the pass lights nothing: the CPU
+    lights the corners of each triangle with the surface it evaluates
+    THERE, every socket at the corner's own value, and the pass
+    interpolates that light over the colour chain. Of all the probe
+    bakes, such a pass is handed the Opacity its alpha is made of
+    (gpu/shade._corner_reads) and nothing else, so a linked socket that
+    lands anywhere else was right from every view and stays on the
+    driver -- and one that lands in the Opacity was the sample's to say.
+    On the tree test_q12 was written against, Mix Shader at 0.5 of two
+    Halcyon Shaders with the mask on one's Opacity, at the Vertex rate:
+    under Screen Door 1.000 from the CPU device's frame on 4 pixels from
+    the one view and on 88 from a second view on the first one's plan;
+    under Sorted, where the sample read an Opacity of one, 0.500 on 11
+    and on 176."""
+    red, blue = (0.8, 0.3, 0.2, 1.0), (0.2, 0.4, 0.9, 1.0)
+    m = ['gt', 0]
+    ma = _master('pa', red)
+    inv = _math('inv', 'SUBTRACT', 1.0, m)
+
+    def mixed(sock, src=m, thr=-0.5, *extra):
+        b = _real('HALCYON_ShaderNode', 'pb', {'model': 'PHONG'},
+                  {sock: src}, Diffuse_Color=blue)
+        return _tree(_mix(ma, b), ma, b, inv, *_mask(thr), *extra)
+
+    token = ("a Halcyon Shader's Opacity is linked to ShaderNodeMath, which "
+             'can vary across the surface, and the frame pass bakes opacity')
+    # ---- one view, the mask on 11 pixels the sample does not draw
+    for label, kw in (('the Vertex rate', {'shading_rate': 'VERTEX'}),
+                      ('the Face rate', {'shading_rate': 'FACE'}),
+                      ('Override Gouraud', {'force_model': 'GOURAUD'}),
+                      ('the PlayStation combine',
+                       {'force_model': 'PS1_MODULATE'})):
+        _refuses(f'a mask on a mixed Halcyon Shader\'s Opacity under Screen '
+                 f'Door, {label}', mixed('Opacity'), token,
+                 transparency='STIPPLE', **kw)
+        _agrees(f'... on its Specular Level, {label}',
+                mixed('Specular Level'), **kw)
+    for mode in ('SORTED', 'ABUFFER'):
+        _refuses(f'an Opacity of one wherever the sample looks, the Vertex '
+                 f'rate under {mode}', mixed('Opacity', ['inv', 0]), token,
+                 transparency=mode, shading_rate='VERTEX')
+    _agrees('the same Opacity under Transparency None, the Vertex rate '
+            '(alpha is one on both devices)',
+            mixed('Opacity', ['inv', 0]), transparency='NONE',
+            shading_rate='VERTEX')
+    _agrees('a mask on its Edge Opacity under Screen Door, the Vertex rate '
+            '(no corner-rate picture holds it)',
+            mixed('Edge Opacity', ['inv', 0]), transparency='STIPPLE',
+            shading_rate='VERTEX')
+    _agrees('... under Sorted', mixed('Edge Opacity', ['inv', 0]),
+            transparency='SORTED', shading_rate='VERTEX')
+    _agrees('a mask on its Self-Illumination, the Face rate',
+            mixed('Self-Illumination'), shading_rate='FACE')
+    _agrees('a Specular BSDF whose Specular colour is the mask, the Vertex '
+            'rate',
+            _tree(_link(_with(_specular('pb'), Roughness=1.0), Specular=m),
+                  *_mask()), shading_rate='VERTEX')
+    # ---- two views, the second on the first one's plan (test_q4's)
+    size = (96, 72)
+
+    def two_views(graph, **kw):
+        cpu, _v = _render({1: graph}, 'CPU', size=size, **kw)
+        GS._PLAN_CACHE.clear()
+        with fakedevice.installed():
+            _one, v1 = _render({1: graph}, 'GPU', size=size,
+                               prep=_from((-9.0, 0.2, 2.0)), **kw)
+            h0 = GS.PLAN_STATS['hit']
+            two, v2 = _render({1: graph}, 'GPU', size=size, **kw)
+            hits = GS.PLAN_STATS['hit'] - h0
+        d = np.abs(two - cpu).max(axis=2)
+        return (v1, v2, hits, float(d.max()), int((d > TOL).sum()),
+                np.array_equal(two, cpu))
+
+    for label, graph, kw in (
+            ('the mask on a mixed Halcyon Shader\'s Opacity under Screen '
+             'Door, the Vertex rate', mixed('Opacity', thr=-0.9),
+             {'transparency': 'STIPPLE', 'shading_rate': 'VERTEX'}),
+            ('... the Face rate', mixed('Opacity', thr=-0.9),
+             {'transparency': 'STIPPLE', 'shading_rate': 'FACE'}),
+            ('an Opacity of one on the side the plan is made from, the '
+             'Vertex rate under Sorted',
+             mixed('Opacity', ['inv', 0], thr=-0.9),
+             {'transparency': 'SORTED', 'shading_rate': 'VERTEX'})):
+        v1, v2, _hits, far, px, same = two_views(graph, **kw)
+        check(f'{label}, from the side the mask does not show: refused '
+              'there, from the tree',
+              v1.get('engaged') is False and token in str(v1.get('why')),
+              str(v1.get('why'))[:150])
+        check('... and the view that shows it is the CPU\'s frame',
+              v2.get('engaged') is False and same,
+              f'engaged {v2.get("engaged")}, {far:.3f} apart on {px} pixels')
+    for label, graph, kw in (
+            ('the mask on its Specular Level, the Vertex rate',
+             mixed('Specular Level', thr=-0.9), {'shading_rate': 'VERTEX'}),
+            ('... the Face rate', mixed('Specular Level', thr=-0.9),
+             {'shading_rate': 'FACE'}),
+            ('... Override Gouraud', mixed('Specular Level', thr=-0.9),
+             {'force_model': 'GOURAUD'}),
+            ('... the PlayStation combine under Screen Door',
+             mixed('Specular Level', thr=-0.9),
+             {'force_model': 'PS1_MODULATE', 'transparency': 'STIPPLE'}),
+            ('the mask on its Self-Illumination, the Vertex rate',
+             mixed('Self-Illumination', thr=-0.9),
+             {'shading_rate': 'VERTEX'}),
+            ('the mask on its Edge Opacity, the Vertex rate under Sorted',
+             mixed('Edge Opacity', ['inv', 0], thr=-0.9),
+             {'transparency': 'SORTED', 'shading_rate': 'VERTEX'}),
+            ('a Specular BSDF whose Specular colour is the mask, the '
+             'Vertex rate',
+             _tree(_link(_with(_specular('pb'), Roughness=1.0), Specular=m),
+                   *_mask(-0.9)), {'shading_rate': 'VERTEX'})):
+        v1, v2, hits, far, px, _same = two_views(graph, **kw)
+        check(f'{label}: engages from both views, the second on the first '
+              'one\'s plan, the CPU\'s frame',
+              v1.get('engaged') is True and v2.get('engaged') is True
+              and hits == 1 and far <= TOL,
+              f'{v1.get("engaged")} / {v2.get("engaged")}, hits {hits}, '
+              f'{far:.3f} apart on {px} pixels '
+              f'({str(v2.get("why") or v1.get("why") or "")[:90]})')
+    # ---- the rule itself: what a corner-rate pass is handed
+    st = RenderSettings()
+    plain_mat = Material(name='P', index=0, graph=mixed('Opacity'))
+    got = {}
+    for mode in ('NONE', 'STIPPLE', 'SORTED', 'ABUFFER'):
+        st.transparency = mode
+        got[mode] = GS._corner_reads(st, plain_mat)
+    check('a corner-rate pass is handed the Opacity under Screen Door, '
+          'Sorted and A-Buffer, and nothing under Transparency None',
+          got == {'NONE': (), 'STIPPLE': ('opacity',),
+                  'SORTED': ('opacity',), 'ABUFFER': ('opacity',)}, str(got))
+    # (a cut-out the z-pass resolves: one Halcyon Shader, Alpha Mode Clip)
+    cut = Material(name='P', index=0, graph=_tree(
+        _link(_master('pb'), Opacity=['tex', 1]), _IMAGE))
+    cut.alpha_mode = 'CLIP'
+    on_road = clip_road(cut)[0] is not None
+    for mode in ('STIPPLE', 'SORTED', 'ABUFFER'):
+        st.transparency = mode
+        got[mode] = GS._corner_reads(st, cut)
+    check('... and none where the punch-through z-pass resolves the alpha '
+          'before shading -- but under Screen Door, whose keep or drop the '
+          'pass emits from the bake',
+          on_road and got['SORTED'] == () and got['ABUFFER'] == ()
+          and got['STIPPLE'] == ('opacity',), f'{on_road}: {got}')
+    check('the fields a corner-rate pass holds as one value: what it is '
+          'handed, less what it computes per pixel, and the routed '
+          'chain\'s constant colour',
+          GS._baked_names(set(), None, ()) == []
+          and GS._baked_names(set(), None, ('opacity',)) == ['opacity']
+          and GS._baked_names({'opacity'}, None, ('opacity',)) == []
+          and GS._baked_names(set(), 'specular', ()) == ['diffuse']
+          and GS._baked_names(set(), 'emission', ('opacity',))
+          == ['opacity', 'diffuse']
+          and 'specular_level' in GS._baked_names(set(), None, None))
+    spec = mixed('Specular Level')
+    check('the rule, asked for a corner-rate pass: a mask on a mixed '
+          'Halcyon Shader\'s Specular Level is nothing it holds',
+          _named(_reads(spec)) == ('a Halcyon Shader', 'Specular Level',
+                                   'specular_level')
+          and _reads(spec, corner=('opacity',)) is None
+          and _reads(spec, corner=()) is None, str(_reads(spec))[:120])
+    check('... a mask on its Opacity is, where the pass is handed the '
+          'Opacity',
+          _named(_reads(mixed('Opacity'), corner=('opacity',)))
+          == ('a Halcyon Shader', 'Opacity', 'opacity')
+          and _reads(mixed('Opacity'), corner=()) is None,
+          str(_reads(mixed('Opacity'), corner=('opacity',)))[:120])
+    own = _tree(_link(_master('pb'), Opacity=m), *_mask())
+    check('... and one Halcyon Shader\'s own Opacity is a chain per pixel, '
+          'at either rate',
+          _reads(own, corner=('opacity',)) is None and _reads(own) is None)
+    # (a Glossy BSDF alone: the chain is the specular colour, and the
+    # diffuse colour the pass multiplies the corner light by is a constant)
+    gloss = _tree(_link(_glossy('pb'), Roughness=m), *_mask())
+    check('a corner-rate pass holds nothing of a Glossy BSDF whose '
+          'Roughness is the mask',
+          _named(_reads(gloss, 'specular'))[:2]
+          == ('a Glossy BSDF', 'Roughness')
+          and _reads(gloss, 'specular', corner=()) is None,
+          str(_reads(gloss, 'specular'))[:120])
+    # ---- one material, two rates: two answers, each kept under its own
+    rig = _ball_job()
+    asked = []
+    real_block = GS._socket_block
+
+    def counted(*a, **k):
+        asked.append(k.get('corner'))
+        return real_block(*a, **k)
+
+    GS._SOCKET_VERDICTS.clear()
+    GS._socket_block = counted
+    try:
+        mat = Material(name='P1', index=1, graph=spec)
+        said = [GS._socket_verdict(spec, _cache(spec), mat, rig[1].settings,
+                                   {}, False, set(), None, (0.0, 1),
+                                   corner=c)[0]
+                for c in (None, ('opacity',), None, ('opacity',), ())]
+    finally:
+        GS._socket_block = real_block
+        GS._SOCKET_VERDICTS.clear()
+    check('the answer for a pixel-rate pass is not served to a corner-rate '
+          'one, nor the other way: one asking each',
+          asked == [None, ('opacity',), ()]
+          and [w is None for w in said] == [False, True, False, True, True],
+          f'{asked}: {[str(w)[:40] for w in said]}')
+    # ---- a tree that cannot be read is no answer where there was a
+    # question; a pass that is handed nothing asked none
+    real = GS._unhidden_surface
+    try:
+        GS._unhidden_surface = lambda *a, **k: (None, 'SomeNode: it said no')
+        asked_one = _reads(spec, corner=('opacity',))
+        asked_none = GS._socket_block(
+            spec, _cache(spec), Material(name='P', index=0, graph=spec),
+            RenderSettings(), {}, False, set(), None, corner=())
+    finally:
+        GS._unhidden_surface = real
+    check('a tree that cannot be read refuses a corner-rate pass that is '
+          'handed the Opacity, by name; one that is handed nothing is not '
+          'refused, and its colour is not called flat',
+          'could not be read from the node tree (SomeNode: it said no)'
+          in str(asked_one) and asked_none == (None, False),
+          f'{str(asked_one)[:80]} / {asked_none}')
+    # ---- what moves a field with nothing linked and no blend is the
+    # node's own reading of the frame, and is called that
+    import types
+
+    def turning(*a, **k):
+        n = GS.UNHIDDEN_POINTS
+        return types.SimpleNamespace(
+            n=n, diffuse=np.ones((n, 3), np.float32),
+            opacity=np.linspace(0.0, 1.0, n, dtype=np.float32)), None
+
+    real = GS._unhidden_surface
+    try:
+        GS._unhidden_surface = turning
+        alone = _reads(_lone(_master('pb')), paint=True,
+                       corner=('opacity',))
+        blended = _reads(_tree(_mix(ma, _master('pb', blue)), ma,
+                               _master('pb', blue)), corner=('opacity',))
+    finally:
+        GS._unhidden_surface = real
+    check('one node that moves the Opacity by itself is not called a '
+          'blend; a blend whose weights do is',
+          str(alone).startswith('a shader node of this material moves '
+                                'opacity across the surface with the '
+                                'normal or the side it is seen from, and '
+                                'the frame pass bakes opacity')
+          and str(blended).startswith('the weights of its blend move '
+                                      'opacity across the surface'),
+          f'{str(alone)[:70]} / {str(blended)[:70]}')
+    # ---- the probe itself, shown every pixel of the Ball at the Vertex
+    # rate under Screen Door
+    rig = _ball_job(shading_rate='VERTEX', transparency='STIPPLE')
+    bake, why = _probed(rig, mixed('Specular Level', ['val', 0], -0.5,
+                                   _VALUE))
+    check('the probe at the Vertex rate bakes a mixed Halcyon Shader as '
+          'before', why is None and bake.get('__rate') == 'VERTEX', str(why))
+    bake, why = _probed(rig, mixed('Opacity', thr=50.0))
+    was, was_why = _probed(rig, mixed('Opacity', thr=50.0), rule=False)
+    check('... and refuses a mask on its Opacity that no pixel of the Ball '
+          'is in (the sample\'s answer alone: a bake)',
+          bake is None and token in str(why) and was is not None
+          and was_why is None, f'{str(why)[:100]} / {was_why}')
+    bake, why = _probed(rig, mixed('Specular Level', thr=50.0))
+    check('... but not one on its Specular Level',
+          why is None and bake is not None, str(why))
 
 
 def test_r1_a_principled_scene_navigates_in_real_time():

@@ -430,29 +430,80 @@ def _first_moved(readings, names):
     return None
 
 
-def _baked_names(perpix, route_slot):
+def _corner_reads(st, mat):
+    """The baked fields a VERTEX- or FACE-rate pass reads: all of them.
+
+    Such a pass lights nothing (material.assemble_frame: "NO lighting is
+    emitted at all"). The CPU lights the corners of every triangle with
+    the surface it evaluates THERE -- every socket at the corner's own
+    value, by the renderer's own code (render.vertex_light_corners) --
+    and the pass interpolates that light over the colour chain, exactly
+    as render._shade_interpolated multiplies it by the albedo pass. What
+    is left per PIXEL on the CPU is that pass's alpha (shade_batch, the
+    ALBEDO branch): the Opacity, through the alpha law. So of the
+    hundred-odd numbers the probe bakes, a corner-rate pass is handed
+    one:
+
+    * under Screen Door it emits the keep / drop from the baked Opacity
+      (material._stipple_alpha_lines);
+    * under Sorted and A-Buffer it writes alpha 1.0, which the probe
+      allows because its sample read an Opacity of 1.0 (INERT_FIELDS)
+      -- unless the punch-through z-pass has resolved the alpha before
+      shading (scene.clip_road), where no Opacity reaches the pass;
+    * under Transparency None the alpha is 1.0 on both devices.
+
+    Edge Opacity is not among them: the albedo pass returns before the
+    silhouette blend, so no corner-rate picture holds it on either
+    device. Measured with the rule out, a second view on the first
+    view's plan (96 x 72, Mix Shader at 0.5 of two Halcyon Shaders, one
+    socket of one by a mask the first view does not show): Specular
+    Level, Self-Illumination and Edge Opacity 0.0000 from the CPU's
+    frame at the Vertex and the Face rate and under the PlayStation
+    combine; Opacity 1.000 on 88 pixels under Screen Door and 0.500 on
+    176 under Sorted and A-Buffer."""
+    if str(getattr(st, 'transparency', 'SORTED')) == 'NONE':
+        return ()
+    if str(getattr(st, 'transparency', 'SORTED')) != 'STIPPLE' \
+            and mat is not None:
+        from ..core.scene import clip_road
+        if clip_road(mat)[0] is not None:
+            return ()
+    return ('opacity',)
+
+
+def _baked_names(perpix, route_slot, corner=None):
     """The surface fields the frame pass holds as ONE value for a
     material, in the order _probe_material checks them: its three lists
     and the ambient level, less what the pass computes per pixel (the
     master's granted sockets, the routed chain) -- and the diffuse
-    colour under a routed chain, which is then a constant too."""
+    colour under a routed chain, which is then a constant too.
+
+    `corner` is None for a pixel-rate pass. For a vertex- or face-rate
+    pass it is _corner_reads: the only baked fields such a pass is
+    handed (the rest of the surface is in the corner light, which the
+    CPU computes from the tree itself, corner by corner)."""
     from .material import BAKE_FIELDS
-    names = [name for name in BAKE_FIELDS if name not in perpix]
-    names += [name for name in ('specular', 'emission') + EXTRA_COLORS
-              if name not in perpix and name != route_slot]
-    names += list(EXTRA_SCALARS) + ['ambient']
+    if corner is not None:
+        names = [name for name in corner if name not in perpix]
+    else:
+        names = [name for name in BAKE_FIELDS if name not in perpix]
+        names += [name for name in ('specular', 'emission') + EXTRA_COLORS
+                  if name not in perpix and name != route_slot]
+        names += list(EXTRA_SCALARS) + ['ambient']
     if route_slot in ('specular', 'emission'):
         names.append('diffuse')
     return names
 
 
 def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
-                  route_slot, clock=(0.0, 1)):
+                  route_slot, clock=(0.0, 1), corner=None):
     """(why, plain): `why` is None when no field the frame pass bakes is
     fed, through a shader node of `graph`, by something that can vary
     across the surface -- else the node, the socket and the field.
     `plain` is whether the tree says the base colour is ONE colour.
-    R255 (third reading).
+    `corner` is None for a pixel-rate pass and _corner_reads for a
+    vertex- or face-rate one, which is handed that much of the bake and
+    no more. R255 (third reading).
 
     The pass carries ONE colour chain and bakes every other field as one
     number per material, from sixteen probed fragments. lobe_route_block
@@ -510,12 +561,18 @@ def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
             raise ValueError(bad)
         return surf
 
+    names = _baked_names(perpix, route_slot, corner)
     try:
         # everything at its own values, then every feed at others (with
         # no feed there is no other reading to take)
         plain_reading = read()
         pair = (plain_reading, read(None) if feeds else plain_reading)
     except Exception as exc:                                    # noqa: BLE001
+        if not names:
+            # (a corner-rate pass that is handed no baked field has
+            # nothing the tree could have said against it; the base
+            # colour is not called flat on a tree nobody could read)
+            return None, False
         bad = str(exc) if isinstance(exc, ValueError) \
             else f'{type(exc).__name__}: {exc}'
         return (f'what its shader nodes are linked to could not be read '
@@ -524,7 +581,7 @@ def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
                 f'which cannot answer for the rest of the surface'
                 + tail), False
     plain = not _moves(pair, 'diffuse')
-    field = _first_moved(pair, _baked_names(perpix, route_slot))
+    field = _first_moved(pair, names) if names else None
     if field is None:
         return None, plain
     bakes = (f'the frame pass bakes {field} as one value for the '
@@ -564,6 +621,12 @@ def _socket_block(graph, values, mat, st, textures, has_vcol, perpix,
         return ("the mesh's colour layer, which a shader node of this "
                 'material reads, can vary across the surface, and '
                 + bakes + tail), plain
+    if not blends:
+        # (one shader node, nothing of it linked, no colour layer read:
+        # what is left is the frame the surface was read in)
+        return (f'a shader node of this material moves {field} across the '
+                f'surface with the normal or the side it is seen from, '
+                f'and ' + bakes + tail), plain
     # (what is left is the weights of a blend over sides that differ:
     # lobe_route_block names that first wherever it is asked first)
     return (f'the weights of its blend move {field} across the surface, '
@@ -576,15 +639,16 @@ SOCKET_VERDICTS_MAX = 512
 
 
 def _socket_verdict(graph, values, mat, st, textures, has_vcol, perpix,
-                    route_slot, clock):
+                    route_slot, clock, corner=None):
     """_socket_block, asked once per material for as long as nothing it
     reads has changed: the material (its tree by content, its own
     constants -- _mat_sig), whether the mesh has a colour layer, what
-    the pass carries per pixel, the routed chain; and the clock, for a
-    tree that holds a node which reads it. A scene with ONE animated
-    material plans again at every frame (_scene_time_dependent), and
-    the forty materials that read no clock are the same answer in each.
-    A tree that could not be read is asked again every time."""
+    the pass carries per pixel, the routed chain, what a corner-rate
+    pass is handed of the bake; and the clock, for a tree that holds a
+    node which reads it. A scene with ONE animated material plans again
+    at every frame (_scene_time_dependent), and the forty materials
+    that read no clock are the same answer in each. A tree that could
+    not be read is asked again every time."""
     clocked = False
     for nd in ((graph or {}).get('nodes') or {}).values():
         bid = str((nd or {}).get('bl_idname', ''))
@@ -593,11 +657,12 @@ def _socket_verdict(graph, values, mat, st, textures, has_vcol, perpix,
             clocked = True
             break
     key = (_mat_sig(mat), bool(has_vcol), tuple(sorted(perpix)), route_slot,
-           (float(clock[0]), float(clock[1])) if clocked else None)
+           (float(clock[0]), float(clock[1])) if clocked else None,
+           None if corner is None else tuple(corner))
     hit = _SOCKET_VERDICTS.get(key)
     if hit is None:
         hit = _socket_block(graph, values, mat, st, textures, has_vcol,
-                            perpix, route_slot, clock=clock)
+                            perpix, route_slot, clock=clock, corner=corner)
         if hit[0] is not None and 'could not be read from the node ' \
                 'tree' in hit[0]:
             return hit
@@ -1111,7 +1176,10 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
             mat.graph, values, mat, st, job.textures,
             getattr(_mesh, 'colors', None) is not None, perpix, route_slot,
             (getattr(job.scene, 'time', 0.0),
-             getattr(job.scene, 'frame', 1)))
+             getattr(job.scene, 'frame', 1)),
+            # (a vertex- or face-rate pass is handed its alpha's Opacity
+            # and nothing else of the bake: the corners carry the rest)
+            corner=None if rate == 'PIXEL' else _corner_reads(st, mat))
         if _blk is not None:
             return None, None, _blk
         if not _plain:

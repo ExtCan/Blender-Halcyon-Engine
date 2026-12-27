@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,210-check test suite.
+without Blender for its 16,444-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,7 +73,7 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,210-check suite that runs without Blender · about 161,000 lines
+16,444-check suite that runs without Blender · about 161,000 lines
 of Python and NumPy (294,000 with the tests), no compiled dependencies.
 
 ---
@@ -1947,8 +1947,13 @@ calls Blender's own `gpu` source takes (a strict stand-in: a name, an argument
 order or an enum word outside it raises), and holds each CPU-road economy to
 the statement it replaces.
 `tests/test_r255_principled.py` holds a Principled BSDF on the driver road to
-the CPU device's frame, its fences by name, and the blends of shader nodes
-the frame pass refuses.
+the CPU device's frame, its fences by name, the blends of shader nodes
+the frame pass refuses, and a shader node's own linked sockets, read from
+the node tree: a mask the frame probe's sixteen fragments miss, a second
+view on the first view's plan, and every socket of every shader node
+against the probe shown every pixel. `tests/fuzz_r255_trees.py` draws
+random trees of shader nodes on both devices from two views; it is run by
+hand, not by `run_all`.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2240,8 +2245,8 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   blends engaged before 1.93 and drew another picture than the CPU device,
   0.23 to 2.2 apart on the demo scene's Ball (the table is in
   `docs-dev/r255/realtime.md`). **Still on the device:** a blend of master
-  shaders alone with every socket linked; a Mix Shader, a Max Blend, Double
-  Sided, Top/Bottom or a
+  shaders alone with every shader socket linked; a Mix Shader, a Max Blend,
+  Double Sided, Top/Bottom or a
   Composite Mix layer whose Blender BSDF leaves are one kind of lobe at full
   weight (Diffuse, Specular and Principled at Metallic 0 with one another and
   with master shaders, or Glossy with Metallic); an amount held at an end,
@@ -2263,7 +2268,20 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   nodes that differ in Roughness or Specular under a mask, an empty side
   under a per-pixel weight, and a compound with nothing wired into it shade
   on the CPU, by name. One Halcyon Shader with the mask on its own sockets
-  shades on the device. Under a weight by the view -- a Max Double Sided, a
+  shades on the device. **A shader node's own linked socket** is read from
+  the tree as well. Every field but the one colour is one number for the
+  material, so a socket that lands in such a field must be one value for
+  the surface: unlinked, or fed by a Value or an RGB node, a clock, or
+  arithmetic over those. Fed by anything else -- an image on a Specular
+  BSDF's Specular colour or a Glossy BSDF's Roughness, any texture on a
+  socket but the colour of a master shader inside a blend -- the material
+  shades on the CPU, with the node, the socket and the field named,
+  whatever the frame probe's sixteen fragments read. One Halcyon Shader
+  carries its own linked sockets per pixel, as before. At the Vertex and
+  Face shading rates and under the console shading models the CPU lights
+  the corners with every socket at its own value, and only a linked
+  Opacity inside a blend is refused. Under a weight by the view -- a Max
+  Double Sided, a
   Layer Weight or Fresnel factor -- two sides of different shading models
   are planned once for each side of the flip: both shade on the device, and
   a real-time move across the flip takes the draft road for that motion.
@@ -2707,14 +2725,28 @@ is the fastest way to tell me what happened.
   for that scene until the material is converted (Convert to Halcyon Shader,
   Convert to Anime / Cartoon / Game). The Principled emitter itself has run
   on the simulator only.
-- **A shader node's own linked socket is judged on sixteen fragments.**
-  Blends are read from the node tree, but a single Diffuse or Specular BSDF
-  whose Roughness or Specular colour is linked, and a master shader's linked
-  socket inside a blend, are held to the frame probe's sample: where the
-  sixteen fragments see one value the frame shades on the device with it,
-  and keeps that plan when the view moves. If a material's highlight looks
-  uniform on Device: GPU and patterned on Device: CPU, that is this; Convert
-  to Halcyon Shader carries such a socket per pixel.
+- **A linked socket that is one value in fact shades on the CPU.** On
+  Device: GPU a field the frame pass bakes must be fed by something that
+  cannot vary across the surface: nothing, a Value or an RGB node, a clock,
+  or arithmetic over those. An image of one colour, the alpha of an opaque
+  image or a texture multiplied down to a constant -- on a Specular BSDF's
+  Specular colour, a Glossy BSDF's Roughness, or any socket but the colour
+  of a master shader inside a blend -- is read as something that can vary,
+  and the material takes the CPU's picture and the CPU's shading time, with
+  the node, the socket and the field in the line. Feed the socket from a
+  Value or an RGB node, or put the texture on one Halcyon Shader's own
+  sockets (Convert to Halcyon Shader does that for one of Blender's BSDF
+  nodes alone).
+- **Four older things the random-tree generator found** (1.93,
+  `tests/fuzz_r255_trees.py`), none of them fixed. On both devices: a master
+  shader that a blend holds at zero weight changes the picture of the
+  Blender BSDF node the blend keeps (Mix Shader at Fac 1 of a Halcyon Shader
+  and a Diffuse BSDF is not the Diffuse BSDF alone). On Device: GPU only: a
+  Brilliance of exactly 0, where a face is turned away from a lamp; a
+  Halcyon Shader mixed with a Max material, the Halcyon Shader first and at
+  least as heavy, from some views; a Roughness of exactly 0 under Override
+  Cook-Torrance, on one pixel. The numbers are in the CHANGELOG's 1.93.0
+  entry under "Not right yet".
 - **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
   at any rate under a console shading model** (their combine runs on the
   same corner road), on either device: that road takes its alpha from the
@@ -3445,6 +3477,9 @@ halcyon/
                  and 1.93.0's two: the real-time road and the CPU road's
                  economies, and Blender's own BSDF nodes on the driver:
     test_r255_realtime.py  test_r255_principled.py
+                 and a generator of random node trees for the driver
+                 road, run by hand (run_all does not call it):
+    fuzz_r255_trees.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)
