@@ -1381,6 +1381,58 @@ def test_q8_a_plan_is_valid_for_one_vote():
           v1.get('engaged') is True and v2.get('engaged') is True
           and d <= TOL, f'{v1.get("engaged")} / {v2.get("engaged")}, '
           f'{d:.2e} apart')
+    # ---- (third review) the TIE. Along its diagonal the Box shows three
+    # of its six equal faces: under a Max Double Sided the two master
+    # lobes weigh one half each, exactly, and the CPU's max() gives a tie
+    # to the FIRST lobe (the Phong side); from straight above it is one
+    # face of six and the second is the heavier (the Toon side). The
+    # signature keeps ties in closure order for that. With them ordered
+    # the other way every check of this file passed, and the diagonal was
+    # served the plan made from above: 1.449 from the CPU's frame on 942
+    # pixels (1.905 on 784 the other way round) -- the very frame the
+    # vote went into the signature for. The Layer Weight mix above never
+    # ties.
+    above, diagonal = at((1.4, -0.39, 9.0)), at((6.4, -5.4, 5.9))
+
+    def vote(prep):
+        """(the master weights of the Box's vote through one view, what
+        the plan's signature holds of them)."""
+        st = RenderSettings()
+        st.resolution_x, st.resolution_y = size
+        st.threads = 1
+        sc = demo_scene(st, with_texture=True)
+        sc.materials[2] = Material(name='P2', index=sc.materials[2].index,
+                                   graph=two_sided)
+        prep(sc, st)
+        view, _proj, vp, eye = R.view_setup(sc, st, size[0], size[1])
+        job = R.ShadeJob(sc, st, R.prepare_textures(sc, st), None, view,
+                         eye, size[0], size[1])
+        job.vp = vp
+        return (tuple(job.lobe_rank(sc.materials[2])['masters']),
+                GS._vote_sig(job)[2])
+
+    w_top, sig_top = vote(above)
+    w_tie, sig_tie = vote(diagonal)
+    check('the Box under a Max Double Sided of the two, along its '
+          'diagonal: the vote is an exact tie, which the signature keeps '
+          'in closure order, as the CPU\'s max() takes it',
+          w_tie == (0.5, 0.5) and sig_tie == ((0, 1), False),
+          f'masters {w_tie}, the signature holds {sig_tie}')
+    check('... and from straight above the second lobe is the heavier',
+          w_top[1] > w_top[0] and sig_top == ((1, 0), False),
+          f'masters {w_top}, the signature holds {sig_top}')
+    for label, first, second in (
+            ('straight above and then along the diagonal', above, diagonal),
+            ('along the diagonal and then straight above', diagonal, above)):
+        cpu, two, v1, v2, (hit, miss, _a) = two_views({2: two_sided},
+                                                      first, second)
+        d = float(np.abs(two - cpu).max())
+        check(f'... {label}: the CPU\'s frame, on a plan of its own',
+              v1.get('engaged') is True and v2.get('engaged') is True
+              and d <= TOL and (hit, miss) == (0, 1),
+              f'{v1.get("engaged")} / {v2.get("engaged")}, {d:.2e} apart '
+              f'on {int((np.abs(two - cpu).max(axis=2) > TOL).sum())} px, '
+              f'hits {hit}, misses {miss}')
     # two sides that name the same picks keep ONE plan across the flip
     cpu, two, v1, v2, (hit, miss, _a) = two_views(
         {0: _tree(_doublesided(phong, blue_phong), phong, blue_phong)},
@@ -1503,6 +1555,15 @@ def test_q10_master_shaders_under_an_empty_socket_weigh_as_the_cpu_does():
              _tree(_composite(None, a, 'ADD'), a), lone, **none)
     _refuses('Add Shader (Halcyon, nothing)', _tree(_add(a, None), a),
              bare, **none)
+    # R255 (third review): ... and on the side an outer compound holds at
+    # an end, where the rule does not walk and the emitter still writes:
+    # it fell back through "float() argument must be a string or a real
+    # number, not 'NoneType'"
+    hollow = _mix(None, a, 1.0, nid='mi')
+    _refuses('Max Blend at Mix Amount 1 (Mix Shader at 1 (nothing, '
+             'Halcyon), Halcyon)',
+             _tree(_blend(hollow, b, 1.0, nid='bl'), hollow, a, b),
+             bare, **none)
     # ---- an empty side beside other shader nodes
     kept = _blend(a, None, 1.0, nid='bl')        # keeps its EMPTY socket
     _refuses('Mix Shader at 0.5 (Max Blend at Mix Amount 1 (Halcyon, '
@@ -1547,6 +1608,24 @@ def test_q10_master_shaders_under_an_empty_socket_weigh_as_the_cpu_does():
         got = _block(graph)
         check(f'{label}: refused by name', got is not None and token in got,
               str(got))
+    # ---- (third review) ONE node beside a compound with NOTHING under
+    # it -- a compound added next to a finished node and not wired yet.
+    # One leaf arrives, but the outer compound has two linked sides: the
+    # chain mixes the node with the hollow side's black, the CPU weighs
+    # it back to full strength. "One node at the end of a chain" is one
+    # leaf AND one linked side at every compound on the way; with the
+    # second half of that taken out every check of this file passed and
+    # these engaged at half strength, 1.02 from the CPU's frame on all
+    # 152 pixels of the Ball
+    hollow = _blend(None, None, nid='e')
+    _refuses('Max Blend at 0.5 (Halcyon, Max Blend (nothing, nothing))',
+             _tree(_blend(a, hollow), hollow, a), beside, **none)
+    _refuses('Max Composite, a Mix layer at 0.5 (Halcyon | Max Blend '
+             '(nothing, nothing))', _tree(_composite(a, hollow), hollow, a),
+             beside, **none)
+    got = _block(_tree(_blend(hollow, a), hollow, a))
+    check('Max Blend at 0.5 (Max Blend (nothing, nothing), Halcyon): '
+          'refused by name', got is not None and beside in got, str(got))
     # ---- what IS the node alone still shades on the driver
     one = _blend(a, None, 0.3, nid='bl')
     under = _shellac(a, None, 0.5, nid='sh')     # nothing on its Base
@@ -1778,6 +1857,417 @@ def test_r2_a_move_across_a_flip_of_the_vote_is_handed_back():
     finally:
         RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS = keep
         GS._PLAN_CACHE.clear()
+
+
+def test_r3_a_budget_spent_on_the_vote_is_refused_for_the_vote():
+    """Third review. The vote of a material whose shader is picked per
+    view (test_q8) is read on the main thread in every moving frame of
+    the real-time road: one evaluation of its graph at 64 points, 0.6 ms
+    a material on the machine that wrote this. Forty small objects, each
+    a Max Double Sided of a Phong and a Toon Halcyon Shader, were past
+    the road's 25 ms for it, and the kit was refused as a verdict on the
+    scene's SIZE -- "a motion frame needs 29 ms of CPU work on the main
+    thread at 7682 triangles" -- where the same forty with two sides of
+    one model prepare a frame in 4 ms, and were then refused from that
+    memory too. The refusal now says what the budget was spent on, and
+    it is remembered for that many such materials: the same scene state
+    refuses from memory, one with fewer of them is tried again."""
+    import time
+
+    from . import test_r255_realtime as T
+    from ..gpu import realtime as RTM
+    red, blue = (0.9, 0.2, 0.1, 1.0), (0.1, 0.3, 0.9, 1.0)
+    phong, blue_phong = _master('pa', red), _master('pb', blue)
+    toon = _with(blue_phong, props={'model': 'TOON'})
+
+    def scene(back):
+        st = T._settings()
+        sc = T._scene(st)
+        sc.materials[0] = Material(
+            name='Floor', index=sc.materials[0].index,
+            graph=_tree(_doublesided(phong, back), phong, back))
+        return sc, st
+
+    # the suite's clock is whatever its runner gives it, so the read is
+    # MADE to cost: a quarter of a second for each vote a job reads (not
+    # for one it remembers), with the budget set between that and
+    # everything else a frame prepares
+    real = R.ShadeJob.lobe_rank
+
+    def slow(self, mat):
+        if getattr(mat, 'graph', None) and \
+                id(mat) not in self.__dict__.get('_lobe_rank', {}):
+            time.sleep(0.25)
+        return real(self, mat)
+
+    keep = (RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS)
+    RTM.SLOW_FRAME_MS = RTM.SETTLE_BUDGET_MS = 1e12
+    R.ShadeJob.lobe_rank = slow
+    try:
+        with fakedevice.installed():
+            GS._PLAN_CACHE.clear()
+            sc, st = scene(toon)
+            tris = int(sc.mesh.tris.shape[0])
+            RTM.STEP_BUDGET_MS = 100.0
+            kit, why, _out, _ref = T._armed(sc, st)
+            sess = RTM._session()
+            check('a frame past the budget for the reading of one '
+                  'material\'s vote is refused for that, by name',
+                  kit is None and 'the shader of 1 material is picked per '
+                  'view' in str(why) and 'the budget is 100' in str(why)
+                  and 'triangles' not in str(why), str(why))
+            m = re.search(r'reading the pick costs (\d+) ms of the (\d+) ms',
+                          str(why))
+            check('... with what the reading costs a frame: the quarter '
+                  'second it was made to take, of a frame that needs '
+                  'little more',
+                  bool(m) and 250 <= int(m.group(1)) <= int(m.group(2))
+                  < int(m.group(1)) + 100, str(why))
+            voting = sess.get('voting') or {}
+            check('... remembered for that many such materials at this '
+                  'scene size: no verdict on the triangle count, none on '
+                  'the frame structure',
+                  not sess['heavy'] and not sess['refused']
+                  and [v[:2] for v in voting.values()] == [(1, tris)],
+                  f"heavy {list(sess['heavy'].values())}, voting "
+                  f'{[v[:2] for v in voting.values()]}')
+            check('... and the panel says it',
+                  RTM.LAST['status'] == 'refused' and 'picked per view'
+                  in RTM.status(st), RTM.status(st)[:140])
+            RTM.STEP_BUDGET_MS = 1e12
+            kit2, why2, _o2, _r2 = T._armed(sc, st)
+            check('the same scene state is refused from memory (the '
+                  'budget is out of reach now)',
+                  kit2 is None and why2 == why, str(why2))
+            # the floor's two sides one model: no vote is read for it
+            sc_one, st_one = scene(blue_phong)
+            kit3, why3, _o3, _r3 = T._armed(sc_one, st_one)
+            check('a scene of that structure and size with fewer such '
+                  'materials is tried again, and arms',
+                  kit3 is not None and kit3.sig in voting
+                  and int(sc_one.mesh.tris.shape[0]) == tris, str(why3))
+            if kit3 is not None:
+                kit3.release()
+            mi = np.asarray(sc.mesh.mat_index)
+            lighter = T._lighter(sc, np.setdiff1d(
+                np.arange(mi.shape[0]), np.nonzero(mi == 1)[0][::2]))
+            kit4, why4, _o4, _r4 = T._armed(lighter, st)
+            check('... and so is a lighter scene with as many',
+                  kit4 is not None and getattr(kit4, 'vote_n', None) == 1
+                  and int(lighter.mesh.tris.shape[0]) < tris, str(why4))
+            if kit4 is not None:
+                kit4.release()
+        with fakedevice.installed():
+            GS._PLAN_CACHE.clear()
+            sc, st = scene(toon)
+            RTM.STEP_BUDGET_MS = -1.0
+            kit, why, _out, _ref = T._armed(sc, st)
+            sess = RTM._session()
+            check('where the rest of the frame is past the budget by '
+                  'itself the verdict is the scene\'s size, with the '
+                  'vote\'s share named beside it',
+                  kit is None and f'at {tris} triangles' in str(why)
+                  and 'ms of it reads the shader 1 material picks per view'
+                  in str(why) and len(sess['heavy']) == 1
+                  and not (sess.get('voting') or {}), str(why))
+    finally:
+        R.ShadeJob.lobe_rank = real
+        RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS = keep
+        GS._PLAN_CACHE.clear()
+
+
+def test_r4_a_rest_across_a_flip_arms_from_the_refine_in_hand():
+    """Third review. test_r2 walks the flip with a moving frame: the
+    slice is handed back, the viewport drops its kit, and the rest on
+    the other side arms with no kit before it. Where NO slice ran across
+    the flip -- another render held the driver, a worker was busy -- the
+    kit is still armed when that rest's refine comes in with another
+    plan, and arm() answered 'the frame plan changed', released the kit
+    and built none from the record it had just been handed: that rest
+    armed nothing, the next move on that side was drafts, and only the
+    rest after it armed. Through the real Viewport, with the kit alive."""
+    from . import test_r255_realtime as T
+    from ..gpu import device
+    from ..gpu import realtime as RTM
+    red, blue = (0.9, 0.2, 0.1, 1.0), (0.1, 0.3, 0.9, 1.0)
+    phong = _master('pa', red)
+    toon = _with(_master('pb', blue), props={'model': 'TOON'})
+    st = T._settings()
+    sc = T._scene(st)
+    sc.materials[0] = Material(name='Floor', index=sc.materials[0].index,
+                               graph=_tree(_doublesided(phong, toon),
+                                           phong, toon))
+    below = (T.CAM_A[0], T.CAM_A[1], -T.CAM_A[2])
+    below_b = (T.CAM_B[0], T.CAM_B[1], -T.CAM_B[2])
+    keep = (RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS)
+    RTM.SLOW_FRAME_MS = RTM.STEP_BUDGET_MS = RTM.SETTLE_BUDGET_MS = 1e12
+    try:
+        with fakedevice.installed():
+            GS._PLAN_CACHE.clear()
+            now = [100.0]
+            vp = T._VP(clock=lambda: now[0])
+            eng = T._Eng()
+            vp.set_scene(sc, st)
+            vp.want(T._vcam(sc, T.CAM_A), T.W, T.H)
+            vp.kick(eng)
+            T._wait(vp)
+            now[0] += 1.0
+            vp.kick(eng)
+            T._wait(vp)
+            above = vp._rt_kit
+            if not check('at rest above a two-sided floor of two shading '
+                         'models the viewport arms', above is not None,
+                         str(RTM.LAST.get('why'))):
+                return
+            # below the floor while another render holds the driver: the
+            # slice cannot run, so nothing drops the kit; a draft parks
+            go, th = T._busy_driver()
+            try:
+                vp.want(T._vcam(sc, below), T.W, T.H)
+                vp.kick(eng)
+                ran = vp._rt_step(vp.slices.pop()) if vp.slices else None
+                T._wait(vp)
+            finally:
+                go.set()
+                th.join(10)
+            check('a move below the floor with the driver busy draws no '
+                  'hardware frame, keeps the kit and parks a draft',
+                  ran is False and vp._rt_kit is above and above.dead is None
+                  and bool(vp.done_key and vp.done_key[2]),
+                  f'slice {ran}, kit kept {vp._rt_kit is above}, done '
+                  f'{vp.done_key and vp.done_key[2]}')
+            now[0] += 1.0
+            vp.kick(eng)
+            T._wait(vp)
+            under = vp._rt_kit
+            check('at rest there the refine parks on the driver and ARMS a '
+                  'kit of its own, from the record in hand',
+                  under is not None and under is not above
+                  and RTM.LAST.get('status') == 'armed'
+                  and vp.done_key is not None and not vp.done_key[2]
+                  and vp.last_engaged == 'GPU',
+                  f"{RTM.LAST.get('status')}: {RTM.LAST.get('why')}")
+            check('... and the kit of the other side has handed back what '
+                  'it held', above.dead is not None and not above.targets
+                  and above.ids is None, str(above.dead))
+            # the next move, on the same side
+            vp.want(T._vcam(sc, below_b), T.W, T.H)
+            started = vp.kick(eng)
+            due = bool(vp.slices)
+            ran = vp._rt_step(vp.slices.pop()) if due else None
+            T._wait(vp)
+            got = device.read_target(vp._rt_out) if ran else None
+            ref, _r, _f = T._frame(sc, st, below_b)
+            # (the viewport's camera is the view's own matrices, the
+            # reference's is built from a lens: the two frames agree as
+            # test_r2's do on this side, to a step of the display's
+            # rounding on a pixel here and there -- 0.02 at most, where
+            # the other side's model is 1.06 off on the whole floor)
+            check('... and the next move on that side is the hardware\'s '
+                  'frame, the standard road\'s at that view, not a draft',
+                  due and ran is True and not started
+                  and vp.last_engaged == 'GPU (real-time)'
+                  and RTM._differ_share(got, ref) <= RTM.TRIAL_SHARE,
+                  f'slice due {due}, drew {ran}, a worker started '
+                  f'{started}, {vp.last_engaged}'
+                  + ('' if got is None else
+                     f', {RTM._differ_share(got, ref) * 100.0:.2f}% of '
+                     f'pixels differ, worst '
+                     f'{float(np.abs(got[:, :, :3] - ref[:, :, :3]).max()):.2e}'))
+        # ---- arm() itself, with the prior alive: only a plan that is
+        # another one is rebuilt from; every other reason still ends there
+        with fakedevice.installed():
+            GS._PLAN_CACHE.clear()
+            kit, why, out, _ref = T._armed(sc, st)
+            if not check('armed above', kit is not None, str(why)):
+                return
+            _pic, rec, facts = T._frame(sc, st, below, record=True)
+            kit2, why2 = RTM.arm(rec, facts[0], facts[1], out, prior=kit)
+            check('arm() with a live kit and a refine of another plan: the '
+                  'kit goes, and one of the refine\'s plan comes back',
+                  kit2 is not None and kit2 is not kit
+                  and kit.dead is not None and why2 is None
+                  and kit2.pass_sig != kit.pass_sig, str(why2))
+            if kit2 is not None:
+                _pic, rec, facts = T._frame(sc, st, below_b, record=True)
+                kit3, why3 = RTM.arm(rec, facts[0], facts[1], out,
+                                     prior=kit2)
+                check('... which a rest on its own side keeps',
+                      kit3 is kit2 and kit2.dead is None, str(why3))
+                sc.materials[1].opacity = 0.5          # glass: no kit at all
+                _pic, rec, facts = T._frame(sc, st, below, record=True)
+                kit4, why4 = RTM.arm(rec, facts[0], facts[1], out,
+                                     prior=kit2)
+                check('a refine no kit is built from still ends the kit, '
+                      'by that frame\'s own reason',
+                      kit4 is None and kit2.dead is not None
+                      and 'see-through surfaces' in str(why4), str(why4))
+    finally:
+        RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS = keep
+        GS._PLAN_CACHE.clear()
+
+
+# ------------------------------------------- (S) the textures a plan is of
+
+
+def test_s1_a_plan_is_valid_for_one_size_of_each_texture():
+    """Third review. A plan is kept for as long as its signature matches,
+    and the signature's word on a texture was the sum of every 173rd texel
+    in both axes -- of a texture of 173 pixels or less, texel (0, 0) alone
+    -- under settings that held neither Texture Size Limit nor Texture
+    Colours. Every sampler bakes the texture's width and height into the
+    pass text, the mip and level samplers a table of its levels, the
+    summed-area sampler the offset of the table's second half. So the
+    floor's 64-pixel checker under Texture Size Limit 0 -> 32, with a still
+    camera, kept the plan of the 64-pixel texture over the upload of the
+    32-pixel one: 978 of this file's 3,072 pixels off the CPU device's
+    frame under Trilinear + Mipmaps (worst 1.08), 1,176 under Summed Area
+    (worst 64.0: garbage), and 992 and 703 for an image replaced by one
+    of another size whose first texel is the same. Older than the
+    release. Each texture is keyed now by what a pass bakes of it and by
+    what it holds (gpu/shade._tex_sig), and the four laws of the
+    preparation that were in no part of the settings signature are in
+    it."""
+    from ..core.texture import Texture
+    size = (64, 48)
+
+    def image(n, squares):
+        def prep(sc, _st):
+            sc.images['checker'] = ImageBuffer(
+                name='checker', pixels=checker_image(n, squares=squares))
+        return prep
+
+    def stats():
+        return GS.PLAN_STATS['hit'], GS.PLAN_STATS['miss']
+
+    def far(a, b):
+        d = np.abs(a[..., :3] - b[..., :3]).max(axis=2)
+        return int((d > 0.03).sum()), float(d.max())
+
+    assert np.array_equal(checker_image(64)[0, 0],
+                          checker_image(128, squares=32)[0, 0])
+    for label, kw in (
+            ('Trilinear + Mipmaps',
+             dict(tex_filter='TRILINEAR', tex_mipmap=True)),
+            ('Summed Area', dict(tex_filter='SUMMED_AREA'))):
+        # ---- the dial: Texture Size Limit 0 -> 32, a still camera
+        GS._PLAN_CACHE.clear()
+        cpu, _v = _render({}, 'CPU', size=size, tex_max_size=32, **kw)
+        with fakedevice.installed():
+            _one, v1 = _render({}, 'GPU', size=size, **kw)
+            h0, m0 = stats()
+            two, v2 = _render({}, 'GPU', size=size, tex_max_size=32, **kw)
+            h1, m1 = stats()
+            _three, _v3 = _render({}, 'GPU', size=size, tex_max_size=32, **kw)
+            h2, _m2 = stats()
+        n, worst = far(two, cpu)
+        check(f'{label}: the floor\'s 64 px checker under Texture Size '
+              'Limit 0 -> 32 is the CPU\'s frame',
+              v1.get('engaged') is True and v2.get('engaged') is True
+              and float(np.abs(two - cpu).max()) <= TOL,
+              f'engaged {v1.get("engaged")} / {v2.get("engaged")}, {n} of '
+              f'{size[0] * size[1]} px apart, worst {worst:.2e}')
+        check(f'{label}: ... on a plan of its own, which the next frame of '
+              'that size is served',
+              (h1 - h0, m1 - m0, h2 - h1) == (0, 1, 1),
+              f'hits {h1 - h0}, misses {m1 - m0}, then hits {h2 - h1}')
+        # ---- the image: 64 px replaced by 128 px, the first texel the same
+        GS._PLAN_CACHE.clear()
+        cpu, _v = _render({}, 'CPU', size=size, prep=image(128, 32), **kw)
+        with fakedevice.installed():
+            _one, v1 = _render({}, 'GPU', size=size, prep=image(64, 8), **kw)
+            h0, m0 = stats()
+            two, v2 = _render({}, 'GPU', size=size, prep=image(128, 32),
+                              **kw)
+            h1, m1 = stats()
+        n, worst = far(two, cpu)
+        check(f'{label}: a 64 px image replaced by a 128 px one with the '
+              'same first texel is the CPU\'s frame, on a plan of its own',
+              v1.get('engaged') is True and v2.get('engaged') is True
+              and float(np.abs(two - cpu).max()) <= TOL
+              and (h1 - h0, m1 - m0) == (0, 1),
+              f'{n} of {size[0] * size[1]} px apart, worst {worst:.2e}; '
+              f'hits {h1 - h0}, misses {m1 - m0}')
+    # ---- what a texture is keyed by, one part at a time: the signature
+    # of ONE frame's job with another texture, or another setting, in it
+    seen = {}
+    real = GS.plan_frame
+
+    def spy(job, gbuf, *a, **k):
+        seen.setdefault('job', job)
+        return real(job, gbuf, *a, **k)
+
+    GS.plan_frame = spy
+    try:
+        GS._PLAN_CACHE.clear()
+        with fakedevice.installed():
+            _render({}, 'GPU', size=size)
+    finally:
+        GS.plan_frame = real
+        GS._PLAN_CACHE.clear()
+    job = seen['job']
+    mkey = GS._mesh_key(job.scene.mesh)
+
+    def sig(tex=None, **settings):
+        st = job.settings.copy()
+        for k, v in settings.items():
+            if not hasattr(st, k):
+                raise AttributeError(f'no setting called {k}')
+            setattr(st, k, v)
+        textures = job.textures if tex is None else dict(job.textures,
+                                                         checker=tex)
+        j = R.ShadeJob(job.scene, st, textures, job.bvh, job.view, job.eye,
+                       job.width, job.height)
+        j.vp, j.ss, j.region = job.vp, 1, None
+        return GS._plan_sig(j, mkey)
+
+    check('the same frame again is the same signature', sig() == sig())
+    held = job.settings
+    for law, value in (('tex_max_size', 32), ('tex_quantize', 16),
+                       ('input_gamma_naive', not held.input_gamma_naive),
+                       ('tex_wrap_default', 'CLIP'
+                        if held.tex_wrap_default != 'CLIP' else 'REPEAT')):
+        check(f'{law} is in the settings signature (the same textures, '
+              'another law of their preparation: another plan)',
+              sig(**{law: value}) != sig())
+    rng = np.random.default_rng(5)
+    px = rng.random((64, 64, 4), dtype=np.float32)
+    flat = np.full((8, 4, 4), 0.5, np.float32)
+
+    def tex(pixels, **attrs):
+        t = Texture(pixels, colorspace='Non-Color')
+        for k, v in attrs.items():
+            setattr(t, k, v)
+        return t
+
+    check('a texture of the same texels again is the same signature',
+          sig(tex(px)) == sig(tex(px.copy())))
+    check('the same texels at another width and height: another plan',
+          sig(tex(flat)) != sig(tex(flat.reshape(4, 8, 4))))
+    check('... under another preparation tag: another plan',
+          sig(tex(px)) != sig(tex(px, prep=(32, 0, False, 'NONE', True,
+                                            'NONE', 'OFF', 'NONE', False))))
+    check('... in another colourspace (the chroma key\'s threshold is '
+          'baked for it): another plan',
+          sig(tex(px)) != sig(tex(px, colorspace='Linear')))
+    stroke = px.copy()
+    stroke[5, 7, 0] += 0.25
+    check('a stroke between the texels the old sum read: another plan',
+          sig(tex(px)) != sig(tex(stroke)))
+    # (an edit IN PLACE keeps the remembered digest: the sum beside it
+    # sees one exactly as far as it ever did)
+    own = px.copy()
+    t_own = tex(own)
+    before = sig(t_own)
+    own[0, 0, 0] += 0.25
+    check('an edit in place at a texel the sum reads is still another plan',
+          t_own.pixels is own and sig(t_own) != before)
+    hole = px.copy()
+    hole[0, 0, 0] = np.nan
+    t_hole = tex(hole)
+    check('a texture with a texel that is not a number has a signature '
+          'that equals itself (it was planned afresh at every frame)',
+          sig(t_hole) == sig(t_hole))
 
 
 # ---------------------------------------------------------------------- main

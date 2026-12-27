@@ -456,6 +456,10 @@ def _session():
     'heavy'    frame structure -> (triangles, why): the scene size at
                which the CPU's share of a motion frame was past the
                budget (a lighter scene still may)
+    'voting'   frame structure -> (materials, triangles, why): how many
+               materials had their lobe vote read at every frame when
+               reading it was what put the CPU's share past the budget
+               (a scene with fewer of them, or a lighter one, still may)
     'misses'   structures whose G-buffer agreed under no orientation
                while no orientation is known (CALIBRATION_MISSES)
     """
@@ -466,6 +470,7 @@ def _session():
     s.setdefault('refused', {})
     s.setdefault('slow', {})
     s.setdefault('heavy', {})
+    s.setdefault('voting', {})
     s.setdefault('misses', 0)
     s.setdefault('said', set())
     return s
@@ -661,15 +666,85 @@ def _differ_share(a, b, tol=TRIAL_TOL):
     return float(np.mean(~(d <= tol)))
 
 
-def _ids_share(hw, cpu):
-    """The share of pixels whose TRIANGLE differs between two packed ids
-    pictures, and the largest barycentric gap where they agree."""
+#: two G-buffers show the same surface point at a pixel when the points
+#: their (triangle, barycentrics) name lie within this share of the
+#: scene's size of each other
+POINT_TOL = 1e-4
+#: ... or within this many pixels' width at that depth, when the frame's
+#: projection is known
+POINT_PX = 2.0
+
+
+def _ids_share(hw, cpu, mesh=None, vp=None):
+    """The share of pixels where two packed ids pictures show a different
+    SURFACE POINT, and the largest barycentric gap where they name the
+    same triangle (reported; with a mesh it decides nothing).
+
+    R255 (third review). The share used to be of pixels whose TRIANGLE
+    differs. A pixel centre that sits on the edge two triangles of one
+    surface share belongs to either of them, and which one is the last
+    bit of the projection's to say: the two-sided floor seen from
+    straight below is two triangles whose diagonal runs through pixel
+    centres, and on a machine whose float32 products round the other way
+    3.0 % of an 80 x 60 frame changed triangle along it. The kit was
+    refused ("the hardware G-buffer differs from the CPU's on 3.0% of
+    pixels") for a G-buffer that shows the same surface at every pixel
+    -- on the suite's stand-in for the driver, and a real driver's fill
+    rule decides those pixels its own way too. With the `mesh` in hand,
+    two different triangles agree at a pixel when the points they name
+    there coincide: a shared edge, or two surfaces lying in one another,
+    whose picture the trial's comparison of the shaded frame is there to
+    judge. Without a mesh the old measure stands.
+
+    R255 (field). And the barycentrics of the SAME triangle were held to
+    0.02 at every pixel, by their largest gap in the frame. The first
+    scene of any size to meet a real driver (321,719 triangles at
+    2827 x 879) was refused by it: "the hardware G-buffer differs from
+    the CPU's on 0.4% of pixels (barycentric gap 0.307)". A driver snaps
+    vertices to a sub-pixel grid; across a triangle a few hundredths of a
+    pixel wide that moves the barycentrics by tenths and the point they
+    name by nothing a pixel can show. So the same question is asked of
+    every pixel both G-buffers cover, same triangle or not: do the two
+    name one surface point -- within POINT_PX pixels' width at that
+    depth (from `vp`, the frame's projection) plus POINT_TOL of the
+    scene's size? A wrong interpolation or a wrong corner order moves
+    the points by a triangle's width on most of the frame and is refused
+    as before."""
     hw = np.asarray(hw, np.float32)
     cpu = np.asarray(cpu, np.float32)
     if hw.shape != cpu.shape:
         return 1.0, 1.0
-    same = np.round(hw[:, :, 3]) == np.round(cpu[:, :, 3])
-    share = float(np.mean(~same))
+    th = np.round(hw[:, :, 3])
+    tc = np.round(cpu[:, :, 3])
+    same = th == tc
+    differ = ~same
+    if mesh is not None:
+        tris = np.asarray(mesh.tris)
+        n = int(tris.shape[0])
+        both = (th >= 0.0) & (tc >= 0.0) & (th < n) & (tc < n)
+        if both.any():
+            verts = np.asarray(mesh.verts, np.float64)
+            lo, hi = verts.min(axis=0), verts.max(axis=0)
+            tol = POINT_TOL * max(float(np.linalg.norm(hi - lo)), 1e-12)
+
+            def point(ids, t):
+                v = verts[tris[t[both].astype(np.int64)]]
+                b = ids[both][:, :3].astype(np.float64)
+                return (v * b[:, :, None]).sum(axis=1)
+
+            ph, pc = point(hw, th), point(cpu, tc)
+            if vp is not None:
+                m = np.asarray(vp, np.float64)
+                h, w = hw.shape[:2]
+                cw = np.abs(pc @ m[3, :3] + m[3, 3])
+                per_px = np.maximum(
+                    2.0 / (max(w, 1) * max(float(np.linalg.norm(m[0, :3])),
+                                           1e-12)),
+                    2.0 / (max(h, 1) * max(float(np.linalg.norm(m[1, :3])),
+                                           1e-12)))
+                tol = tol + POINT_PX * per_px * cw
+            differ[both] = ~(np.linalg.norm(ph - pc, axis=1) <= tol)
+    share = float(np.mean(differ))
     both = same & (cpu[:, :, 3] >= 0.0)
     gap = float(np.abs(hw[:, :, :3] - cpu[:, :, :3])[both].max()) \
         if both.any() else 0.0
@@ -707,6 +782,8 @@ class Kit:
         self.frames = 0
         self.prep_ms = 0.0            # CPU preparation of the last frame
         self.gpu_ms = 0.0             # ... and what the driver held it for
+        self.vote_n = 0               # materials whose lobe vote it read
+        self.vote_ms = 0.0            # ... and what of prep_ms that took
         self.slow = 0                 # motion frames past SLOW_FRAME_MS, running
         self.ntris = 0                # the scene's triangle count
         self.at = None                # where the last draw was: 'prep' |
@@ -877,6 +954,11 @@ class Kit:
             if _box_in_view(box, vp, self.margin):
                 raise _Refuse(why_u)
         passes, why, atlases = GS.plan_frame(job, _Stub(W, H), hit_only=True)
+        # R255 (third review): what of this frame's preparation was the
+        # lobe vote (gpu/shade._vote_sig times its own read): the trial
+        # names it when it is what the budget is spent on (_over_budget)
+        n_vote, s_vote = getattr(job, 'vote_read', None) or (0, 0.0)
+        self.vote_n, self.vote_ms = int(n_vote), float(s_vote) * 1000.0
         if passes is None:
             raise _Refuse(f'the frame plan is gone ({why})')
         if tuple(hash(p[2]) for p in passes) != self.pass_sig:
@@ -1418,6 +1500,12 @@ def _build(rec, frame_last, chain_last, made=None):
     heavy = _session()['heavy'].get(kit.sig)
     if heavy is not None and kit.ntris >= heavy[0]:
         return None, heavy[1]
+    voting = _session()['voting'].get(kit.sig)
+    if voting is not None and kit.ntris >= voting[1] \
+            and _voting_materials(job.scene) >= voting[0]:
+        # R255 (third review): the same scene state refuses from memory;
+        # one with fewer such materials, or fewer triangles, asks again
+        return None, voting[2]
 
     # ---- recorded slots onto as few targets as their lives allow
     first_use = {}
@@ -1665,10 +1753,15 @@ def _calibrate(kit, out):
                     return 'door', f'the geometry pass failed ({line})'
                 return 'frame', (f'the frame could not be prepared for '
                                  f'the hardware ({line})')
-            share, gap = _ids_share(info['ids'], cpu)
+            mesh = getattr(kit.job.scene, 'mesh', None)
+            share, gap = _ids_share(info['ids'], cpu, mesh,
+                                    getattr(kit.job, 'vp', None))
             if best is None or share < best[0]:
                 best = (share, gap, cand)
-            if share <= IDS_SHARE and gap <= 0.02:
+            # (field) with the mesh in hand the share is of surface
+            # points, over every pixel both cover: the gap is reported
+            # and decides nothing (see _ids_share)
+            if share <= IDS_SHARE and (mesh is not None or gap <= 0.02):
                 if known is not None and cand != known:
                     # a frame that CAN tell corrected the session's
                     # guess: what was trusted under it asks again
@@ -1683,12 +1776,67 @@ def _calibrate(kit, out):
                        f'{best[1]:.3f})')
 
 
+def _voting_materials(scene):
+    """How many of the scene's materials have their lobe vote read at
+    every frame (material.lobe_vote_gate: two or more master shaders
+    under a weight per pixel, not all of the same picks)."""
+    from .material import lobe_vote_gate
+    return sum(1 for m in (getattr(scene, 'materials', None) or ())
+               if lobe_vote_gate(getattr(m, 'graph', None)))
+
+
+def _over_budget(kit, prep, vote):
+    """The refusal of a kit whose motion frame costs the main thread
+    more CPU work than STEP_BUDGET_MS, and what it is a verdict ON:
+    (why, None) for the scene's size, (why, n) when reading the lobe
+    vote of n materials is what the budget was spent on. `prep` is the
+    frame's CPU preparation in ms, `vote` (materials, ms) the part of it
+    that read the vote (Kit.vote_n, Kit.vote_ms). R255 (third review).
+
+    The vote of a material whose shader is picked per view is read on
+    the main thread in every moving frame (gpu/shade._vote_sig), one
+    evaluation of its graph at 64 points: 0.6 ms a material on the
+    machine that wrote this (the budget's 25 ms are met at about 35 of
+    them), and nothing of it depends on how many triangles the scene
+    has. Forty small objects, each a Max Double Sided of a Phong and a
+    Toon Halcyon Shader, prepared a frame in 29 ms where the same forty
+    with two Phong sides prepare one in 4, and the refusal read "a
+    motion frame needs 29 ms of CPU work on the main thread at 7682
+    triangles": filed as a verdict on the scene's SIZE, in words that
+    send the user to remove geometry -- and remembered by the triangle
+    count, so the same scene with its sides made one model was refused
+    from memory. Where the frame would be inside the budget without the
+    vote, the refusal now says how many materials are read, what
+    reading them costs and what the budget is, and it is remembered for
+    that many such materials (trial, _build). Where the rest of the
+    frame is past the budget by itself, the size is still what it is a
+    verdict on, and the vote's share is named beside it."""
+    n, vote_ms = int(vote[0]), float(vote[1])
+    if n and prep - vote_ms <= STEP_BUDGET_MS:
+        return ((f"the shader of {n} material{'s' if n != 1 else ''} is "
+                 f'picked per view (two or more master shaders under a '
+                 f"weight per pixel), and reading the pick"
+                 f"{'s' if n != 1 else ''} costs {vote_ms:.0f} ms of the "
+                 f'{prep:.0f} ms of CPU work a motion frame needs on the '
+                 f'main thread (the budget is {STEP_BUDGET_MS:.0f})'), n)
+    why = (f'a motion frame needs {prep:.0f} ms of CPU work on the main '
+           f'thread at {kit.ntris} triangles (the budget is '
+           f'{STEP_BUDGET_MS:.0f})')
+    if n:
+        why += (f"; {vote_ms:.0f} ms of it reads the shader {n} material"
+                f"{'s' if n != 1 else ''} pick{'' if n != 1 else 's'} per "
+                f'view')
+    return why, None
+
+
 def trial(kit, out):
     """Prove a new kit on this driver at the refine's own camera. Returns
     None when it agrees (or its structure already did this session), else
     the reason -- remembered for whatever the reason is a verdict ON: the
-    session (the geometry door), the frame structure, or the structure
-    at this scene size (the CPU budget)."""
+    session (the geometry door), the frame structure, the structure at
+    this scene size (the CPU budget), or the structure with this many
+    materials whose lobe vote is read (the CPU budget, when the vote is
+    what it was spent on)."""
     sess = _session()
     if kit.sig in sess['trusted'] and sess['flip'] is not None:
         kit.check = kit.cpu_ids = None
@@ -1716,6 +1864,7 @@ def trial(kit, out):
         return why
     why = None
     heavy = False
+    voting = None
     busy = False
     if kit.check is not None:
         at, mid, final = kit.check
@@ -1738,10 +1887,10 @@ def trial(kit, out):
                 # a first frame pays what no later one does (imports, a
                 # cold table): one over the budget is measured again, as
                 # the motion frame it stands for
-                prep = kit.prep_ms
+                prep, vote = kit.prep_ms, (kit.vote_n, kit.vote_ms)
                 ok2, _i2 = kit.draw(None, out)
-                if ok2:
-                    prep = min(prep, kit.prep_ms)
+                if ok2 and kit.prep_ms < prep:
+                    prep, vote = kit.prep_ms, (kit.vote_n, kit.vote_ms)
                 kit.slow = 0
                 if not ok2 and kit.timeout:
                     # R255 (review): the second measure never ran (a
@@ -1751,17 +1900,21 @@ def trial(kit, out):
                     why = (f'the replay failed '
                            f'({str(_i2).splitlines()[0]})')
                 elif prep > STEP_BUDGET_MS:
-                    heavy = True
-                    why = (f'a motion frame needs {prep:.0f} ms of CPU '
-                           f'work on the main thread at {kit.ntris} '
-                           f'triangles (the budget is '
-                           f'{STEP_BUDGET_MS:.0f})')
+                    why, voting = _over_budget(kit, prep, vote)
+                    heavy = voting is None
     kit.check = kit.cpu_ids = None
     if why:
         if busy:
             # R255 (review): the main thread did not pick the replay up
             # in time. Nobody's verdict: the next refine asks again
             kit.scope = 'view'
+        elif voting is not None:
+            # R255 (third review): a verdict on how many materials have
+            # their lobe vote read at every frame, at this scene size: a
+            # scene with fewer of them, or with fewer triangles, is
+            # tried again (_build)
+            kit.scope = 'vote'
+            sess['voting'][kit.sig] = (voting, kit.ntris, why)
         elif heavy:
             # a verdict on the scene's size: a lighter scene of the same
             # structure is tried again
@@ -1829,11 +1982,20 @@ class _Declined(str):
     __slots__ = ()
 
 
+class _Replanned(str):
+    """_no_longer's answer when the refine is a frame a kit can be
+    built from and only its PLAN is another one than the armed kit's:
+    the kit goes, and the record in hand is what the next one is built
+    from (arm)."""
+    __slots__ = ()
+
+
 def _no_longer(kit, rec, frame_last, chain_last):
     """Why the refine `rec` records is not one `kit` can stand for any
     more, or None: the GPU refused to shade it, it is a frame no kit is
-    built from, its plan is another one, or its own view could show a
-    material the kit has no pass for."""
+    built from, its plan is another one (a _Replanned: nothing else is
+    wrong with the frame), or its own view could show a material the
+    kit has no pass for."""
     sh = rec.meta.get('shade')
     ra = rec.meta.get('raster')
     if sh is None:
@@ -1852,7 +2014,7 @@ def _no_longer(kit, rec, frame_last, chain_last):
     if why:
         return why
     if tuple(hash(p[2]) for p in sh['passes']) != kit.pass_sig:
-        return 'the frame plan changed'
+        return _Replanned('the frame plan changed')
     for why_u, box in kit.unplanned:
         # (second review) the refine's OWN view holds one of the kit's
         # boxes -- the material is hidden behind something, or the
@@ -1885,7 +2047,8 @@ def refuse(kit, why, slow=False):
 
 def arm(rec, frame_last, chain_last, out, prior=None):
     """Everything the worker does with a finished refine's record: audit
-    the kit that drew the motion before it, or build and try a new one.
+    the kit that drew the motion before it, or build and try a new one
+    (also in place of a kit whose plan the refine no longer has).
 
     `prior` is the armed kit when it is still this scene state's (the
     viewport decides); `out` is a target of the frame's size to try
@@ -1911,30 +2074,45 @@ def arm(rec, frame_last, chain_last, out, prior=None):
         # from leaves no record to audit against, and keeping the kit
         # there kept a road the standard one had just refused
         gone = _no_longer(prior, rec, frame_last, chain_last)
-        if gone:
+        if isinstance(gone, _Replanned):
+            # R255 (third review): the refine is a frame a kit is built
+            # from, and its plan is another one than the armed kit's --
+            # since the lobe vote is in the plan's signature, every rest
+            # on the other side of a flip that no moving frame crossed
+            # (the driver was busy, a worker was running: the slice did
+            # not run, so nothing had dropped the kit). This answered
+            # 'the frame plan changed', released the kit and built none
+            # from the record it had just been handed: that rest armed
+            # nothing, the next move on that side was drafts, and only
+            # the rest after it armed. The record is the new plan's own
+            # draw list: the prior goes and a kit is built and tried
+            # from it, exactly as for a refine with no kit before it
             prior.release()
-            _say(f'real-time navigation: this frame takes the standard '
-                 f'road ({gone})')
-            LAST.update(status='refused', why=gone)
-            return None, gone
-        if prior.audits_left > 0 and prior.frames > 0:
-            why = audit(prior, rec, out)
-            if isinstance(why, _Declined):
+        else:
+            if gone:
                 prior.release()
-                _say(f'real-time navigation: this frame takes the standard '
-                     f'road ({why})')
-                LAST.update(status='refused', why=str(why))
-                return None, str(why)
-            if why:
-                prior.release()
-                _say(f'real-time navigation is off for this frame '
-                     f'structure: {why}. The standard road draws it')
-                LAST.update(status='refused', why=why)
-                return None, why
-        prior.frames = 0
-        LAST.update(status='armed', why='', passes=len(prior.steps),
-                    skipped=prior.skipped)
-        return prior, None
+                _say(f'real-time navigation: this frame takes the '
+                     f'standard road ({gone})')
+                LAST.update(status='refused', why=gone)
+                return None, gone
+            if prior.audits_left > 0 and prior.frames > 0:
+                why = audit(prior, rec, out)
+                if isinstance(why, _Declined):
+                    prior.release()
+                    _say(f'real-time navigation: this frame takes the '
+                         f'standard road ({why})')
+                    LAST.update(status='refused', why=str(why))
+                    return None, str(why)
+                if why:
+                    prior.release()
+                    _say(f'real-time navigation is off for this frame '
+                         f'structure: {why}. The standard road draws it')
+                    LAST.update(status='refused', why=why)
+                    return None, why
+            prior.frames = 0
+            LAST.update(status='armed', why='', passes=len(prior.steps),
+                        skipped=prior.skipped)
+            return prior, None
     kit, why = build(rec, frame_last, chain_last)
     if kit is None:
         _say(f'real-time navigation: this frame takes the standard road '
@@ -1948,7 +2126,7 @@ def arm(rec, frame_last, chain_last, out, prior=None):
             _say(f'real-time navigation is off for this session: '
                  f'{_session()["dead"] or why}. The standard road draws '
                  f'every frame')
-        elif scope in ('view', 'size'):
+        elif scope in ('view', 'size', 'vote'):
             _say(f'real-time navigation: this frame takes the standard '
                  f'road ({why})')
         else:
