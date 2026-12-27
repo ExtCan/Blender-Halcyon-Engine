@@ -2253,7 +2253,7 @@ of this has run on a hardware GPU yet.
   (Punch-Through), shaded as sorted layers under Alpha: Blend, solid under
   Transparency: None, one stipple under Screen Door where it is a constant.
   What the pass writes is decided from the node's sockets and links, never
-  from the values a few fragments read. 248 frames on the simulator
+  from the values a few fragments read. 254 frames on the simulator
   are within 0.000015 of the CPU device's; the tables are in
   `docs-dev/r256/principled.md`. Since 1.95 a vector output wired into
   Metallic, Roughness, Specular or Alpha shades there too (1.94 refused it:

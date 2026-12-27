@@ -668,10 +668,19 @@ is not flagged see-through). Transmission and a linked Anisotropic stand.
 `test_p3`, which calls the emitter bare, stands whole: an Emitter nobody
 granted a right refuses everything it did.
 
-No other suite's pin moved. `tests/test_r256_principled.py` is new: 32
-tests, 406 checks, sections N (the Normal socket), A (Alpha), S (the scalar
+No other suite's pin moved. `tests/test_r256_principled.py` is new: 33
+tests, 427 checks, sections N (the Normal socket), A (Alpha), S (the scalar
 maps), E (Emission), C (the corner rates), R (real time); registered in
 `tests/run_all.py`. On HEAD every one of the 33 fails.
+
+The full suite on the finished tree (`python3 -m halcyon.tests.run_all`, four
+cores, 39.5 minutes): 15,965 checks, of which 15,933 pass and 32 fail. All 32
+are the pins that need `halcyon-1.89.0.zip` beside the package, which this
+machine does not have; the same 32 fail on HEAD. Against HEAD the suite
+gains this file's 427 checks and loses four in
+`tests/test_r255_principled.py` (140 to 136: twelve refusal checks became
+eight). 254 of this file's checks compare a frame with the CPU device's;
+the widest is 1.48e-05.
 
 ## Not proven, and what is left
 
