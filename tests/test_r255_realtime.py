@@ -4123,8 +4123,14 @@ def test_o7_the_reject_never_chooses_the_road_a_batch_takes():
     is true on either road of fill_batched -- but it ran BEFORE the count
     that chooses the road, and a dense mesh seen small was left with
     fewer than BATCH_MIN_TRIS triangles: the loop, where 1.92.0 ran the
-    sweep. The loop is not handed the Painter's key and settles a depth
-    tie by another rule, so the frame changed with the switch."""
+    sweep. The loop was not handed the Painter's key then and settled a
+    depth tie by another rule, so the frame changed with the switch.
+
+    The two roads are one law since (tests/test_r255_roads.py), so the
+    frame no longer hangs on this; the road still does, and what a dense
+    mesh leaves the reject is the sweep's to fill. Both roads read the
+    size classes now (the loop takes its order from them), so the road
+    is told by what follows: the loop is `fill(as_batch=True)`."""
     from .scenebuild import _mesh_concat, cube, plane, sphere
 
     def painters(st, w, h):
@@ -4162,6 +4168,7 @@ def test_o7_the_reject_never_chooses_the_road_a_batch_takes():
 
     real_cov = raster._covers_no_centre
     real_cls = raster._size_classes
+    real_fill = raster.fill
     for label, build, kw, (w, h) in (
             ("Painter's, a dense ball two pixels wide", painters,
              {'depth_sort': 'PAINTERS'}, (80, 60)),
@@ -4173,7 +4180,7 @@ def test_o7_the_reject_never_chooses_the_road_a_batch_takes():
         st.threads = 1
         st.preview_scale = 1
         sc = build(st, w, h)
-        frames, sweeps, dropped = {}, {}, []
+        frames, sweeps, looped, dropped = {}, {}, {}, []
 
         def cov(*a):
             out = real_cov(*a)
@@ -4181,15 +4188,23 @@ def test_o7_the_reject_never_chooses_the_road_a_batch_takes():
             return out
 
         for on in (True, False):
-            seen = []
+            seen = []       # the small triangles each call was left with,
+            loops = []      # and whether the loop then filled them
 
-            def cls(span, _seen=seen):
+            def cls(span, _seen=seen, _loops=loops):
                 _seen.append(int(np.asarray(span).size))
+                _loops.append(False)
                 return real_cls(span)
+
+            def fill(*a, _loops=loops, **k):
+                if k.get('as_batch'):
+                    _loops[-1] = True
+                return real_fill(*a, **k)
 
             keep = raster.EMPTY_BOX_REJECT
             raster._covers_no_centre = cov
             raster._size_classes = cls
+            raster.fill = fill
             try:
                 raster.EMPTY_BOX_REJECT = on
                 frames[on] = _cpu_frame(sc, st)
@@ -4197,14 +4212,17 @@ def test_o7_the_reject_never_chooses_the_road_a_batch_takes():
                 raster.EMPTY_BOX_REJECT = keep
                 raster._covers_no_centre = real_cov
                 raster._size_classes = real_cls
+                raster.fill = real_fill
             sweeps[on] = seen
-        # (the camera's own raster is the last sweep of the frame)
+            looped[on] = loops
+        # (the camera's own raster is the last call of the frame)
         check(f'{label}: the reject leaves the camera raster fewer '
               'triangles than the loop is chosen below, and it is swept '
               'all the same',
               len(sweeps[True]) == len(sweeps[False]) >= 1
               and sweeps[True][-1] < raster.BATCH_MIN_TRIS
               <= sweeps[False][-1]
+              and not looped[True][-1] and not looped[False][-1]
               and dropped and sum(d for _n, d in dropped) > 40000,
               f'swept {sweeps[True][-1]} with it, {sweeps[False][-1]} '
               'without')

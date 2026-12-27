@@ -27,20 +27,24 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   own default material had no GLSL emitter, so the scenes people open never
   shaded on the card at all. It has one now, and testing it turned up blends
   of shader nodes that had been shading another picture on the GPU device.
-  The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
-  are `tests/test_r255_realtime.py` (89 tests) and
-  `tests/test_r255_principled.py` (20 tests), registered in
-  `tests/run_all.py`. The whole suite on this tree:
-  16,289 checks pass, and the 32 that pin frames against the 1.89.0 release
-  zip fail wherever that zip is not beside the package, as they did
-  before (16,321 checks in all).
+  The write-up, with every table, is `docs-dev/r255/realtime.md` (and
+  `roads.md` beside it, for the fill's two roads); the tests
+  are `tests/test_r255_realtime.py` (89 tests),
+  `tests/test_r255_principled.py` (20 tests) and `tests/test_r255_roads.py`
+  (11 tests), registered in `tests/run_all.py`. The whole suite on this
+  tree: 16,330 checks pass, and the 32 that pin frames against the 1.89.0
+  release zip fail wherever that zip is not beside the package, as they did
+  before (16,362 checks in all).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
   here), "What reading the fixes found" (the fixes were reviewed too),
-  "What a third reading found", "What the first field tests found",
-  "What changes when you update" and "Not right yet". The numbers were
+  "What a third reading found", "What the first field tests found", "The
+  fill's two roads are one law" (the oldest item of "Not right yet", closed
+  after the readings, and the one part of this entry that changes what a
+  cold frame on Device: CPU looks like), "What changes when you update" and
+  "Not right yet". The numbers were
   measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
@@ -350,7 +354,10 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   where it used to change the road a batch took (see "What a second reading
   found"). The two that lean on NumPy's summation order ask this NumPy at
   import -- 842 adversarial rows, five memory layouts, both float widths --
-  and switch themselves off with a console line if it disagrees.
+  and switch themselves off with a console line if it disagrees. (The 34
+  frames were measured before the fill's two roads were made one law,
+  further down. That part does change CPU pictures, for the frames it
+  names, and none whose raster calls 1.92.0 swept.)
 
 #### What a second reading found
 
@@ -409,7 +416,8 @@ reviewers read. The write-up's section 6 has the measurements.
   fell under the loop's threshold: 540 of 4,800 pixels of a Painter's frame
   differed from 1.92.0's, and a decal lying on a floor in 112 of the 121
   presets. The count is taken first; the claim of bit-identical frames above
-  was false for those two and is true now.
+  was false for those two and is true now. (Why a road could change a frame
+  at all is "The fill's two roads are one law", below.)
 - **A cached texture could be handed to another array at a dead one's
   address**, and two renders at once could lose a frame inside the cache.
 - **What was said and not done, or done and not said.** A render region and
@@ -693,13 +701,187 @@ this ran in Blender, on a graphics card.
   An edit drops the kit, as "Not right yet" says; in use it is the first
   thing noticed.
 
+#### The fill's two roads are one law (the CPU rasteriser, on both devices)
+
+The last item of "Not right yet" was older than the round: the fill's
+small-batch loop was not its sweep's equal. The reject found it by accident
+(above), and taking the count first put the accident right and left the
+cause: how many triangles a call held chose its road, and the picture could
+hang on the road. It no longer can. `docs-dev/r255/roads.md` has every
+table; `tests/test_r255_roads.py` is the proof.
+
+- **What it was.** `fill_batched` draws the big triangles of a call (a box
+  of more than 16,384 pixels) one by one, and the small ones either by a
+  sweep that sorts their fragments or, when fewer than 24 are small, by a
+  loop over them. The loop was plain `fill`, and it was another rasteriser
+  in four ways, two of them on the list and two not. It was not handed
+  Painter's polygon key: its triangles were z-buffered by their own depth,
+  against a buffer of keys. It gave a depth tie against the buffer to the
+  lowest triangle id, where the sweep gives it to the buffer. It appended an
+  A-buffer's fragments in submission order, where the sweep appends them
+  size class by size class -- and the compositor's stable sort lets that
+  order decide between equal depths. And of two pieces of one clipped or
+  subdivided polygon, level in depth and in id, it kept another piece's
+  weights. One level up `rasterize` had a count of its own: a call of fewer
+  than 24 triangles went to `fill` whole.
+- **It was in 1.92.0's pictures**, with no reject to blame.
+  *Painter's presets.* The five that snap vertices to the pixel (`PSX`,
+  `PSX_HIRES`, `SATURN`, `THREEDO`, `GBA_MODE5`) leave a dense mesh seen
+  small a handful of live triangles -- 11 on the scene `test_o7` was
+  written for -- so that call was looped without the key: 533 to 535 of
+  4,800 pixels. The seven that cull back faces (those, `NAMCO_S21` and
+  `SUPERFX`) drew a floor of nine tiles with a box standing in it the same
+  way (621 to 644 of 76,800 pixels), and two boxes through each other (861
+  to 923 of 19,200).
+  *A count.* A decal lying on a floor, and a box: 16 triangles at a 4x
+  supersample. A second box, hidden behind the first, made the call 28 and
+  changed 1,630 of the 19,200 pixels -- the decal's.
+  *Worker processes.* A band's raster holds the triangles that reach its
+  rows, so a band could take another road than its frame: a decal on a
+  floor with a ball in one corner, rendered in bands, differed from the
+  same frame rendered whole on 1,396 of 19,200 pixels.
+  *The A-buffer.* Two see-through sheets at one height, 6 triangles, were
+  another picture beside twelve more sheets elsewhere, by up to 70 pixels
+  beyond the new sheets' own.
+- **Remove the loop, or make it equal: measured.** The sweep is not as
+  quick at small counts, so the loop stays. `fill_batched` on 1 / 8 / 23
+  small triangles at 1920 x 1080 with a 24-bit depth buffer, milliseconds,
+  the best of sixty:
+
+  | triangles across | the loop before | the sweep | the equal loop |
+  | --- | --- | --- | --- |
+  | 2 to 6 px | 0.25 / 0.66 / 1.58 | 0.32 / 0.44 / 0.51 | 0.40 / 0.89 / 1.95 |
+  | 10 to 30 px | 0.26 / 0.83 / 2.20 | 0.35 / 0.76 / 1.59 | 0.40 / 1.11 / 2.63 |
+  | 40 to 80 px | 0.41 / 2.18 / 5.68 | 0.75 / 4.07 / 11.75 | 0.58 / 2.54 / 6.60 |
+  | 100 to 126 px | 0.78 / 4.86 / 15.80 | 1.44 / 10.27 / 35.87 | 1.00 / 5.74 / 18.22 |
+
+  On triangles 40 pixels and more across -- the frame at a high supersample
+  the loop was kept for -- the sweep takes 1.8 to 2.5 times the loop's
+  time at every count from 1 to 23. Half of it is the resolve: of 48 ms on
+  23 triangles of 100 pixels and more (137,256 fragments, timed phase by
+  phase) 11 sort the fragments and 13 gather the winners and write them
+  out. A loop made of the sweep's own statements, one triangle at a time
+  into the sweep's sort, was tried first: exactly equal, and no quicker
+  than the sweep (38.5 against 38.6 ms). The loop's whole point is that it
+  writes as it goes, so that is the loop that was made equal. It costs 15
+  to 28 % over the old one on those triangles (41 % on a single one of 60
+  pixels: 0.17 ms) and is still 1.3 to 2.2 times quicker than the sweep
+  there; on triangles a few pixels across the sweep was already the quicker
+  road from eight up, and is at every count now. `rasterize` on whole
+  scenes of 14 to 782 triangles, at 320 x 240, 1280 x 960 and 2560 x 1920:
+  between 0.88 and 1.09 of the time before, the spread of the machine.
+- **What was done.** The law is written down once, in `fill_batched` (THE
+  BATCH LAW). The big triangles first, each fragment by the named tie rule
+  against whatever the buffer holds. Then the small ones as one batch: a
+  fragment is a candidate when it is strictly nearer than the buffer the
+  big ones left; among the candidates on a pixel the nearest wins, equal
+  depth goes to the lowest id, and a tie in both to the earlier in the
+  batch's order -- size class, then submission -- which is also the order
+  an A-buffer receives them in. That is the sweep, and not a statement of
+  it was changed. The loop is `fill(as_batch=True)`: handed the key and the
+  triangles in the sweep's order, it tests a fragment with a strict `<`
+  where the buffer still holds what the call found and by the tie rule
+  where it holds one of the call's own (a plane of marks tells the two
+  apart), casts and offsets Painter's key in float32 as the sweep does, and
+  combines the corner weights with the sweep's own statement (`einsum`
+  fuses its products into the sum on a build that fuses; three separate
+  products never do). `rasterize` chooses by no count: every call is
+  `fill_batched`'s, and only a census of overdraw, or `batched=False` by
+  name, takes the sequential fill. A depth write beside an A-buffer, or
+  without a depth test -- no caller makes one -- is swept whatever the
+  count, so it has one road too (`raster.loop_is_sweep`).
+- **The proof** (`tests/test_r255_roads.py`, 11 tests, 41 checks). The same
+  batches through both roads, every plane of the G-buffer and every array
+  of the fragment list compared bit for bit: 2,160 fills over six shapes
+  (opaque, Painter's, the A-buffer with and without a depth test, Painter's
+  A-buffer with a Z Offset, a punch-through test), the seven depth formats
+  at 16, 24 and 32 bits, three cull modes and four starting buffers (empty,
+  a backdrop, an earlier call's triangles of higher ids and of lower, drawn
+  at the very depths the batch lands on), each with and without the
+  coverage plane, affine weights, jittered samples and a triangle map. The
+  batches are made to collide: pieces of one polygon share a plane and an
+  id, corners sit on pixel centres, depths come from five values. Both
+  roads are then held to the law written out a second time, pixel by pixel
+  with a dictionary of who holds what (192 fills). A count picks nothing:
+  eleven small triangles alone and beside thirty more elsewhere on screen
+  are the same bits under the eleven (384 fills), and the decal is the same
+  in a call of 4, 23, 24, 25, 26 and 64 triangles. A band is the frame's
+  own rows at the raster (168 bands) and through `core/render.py` (2, 4 and
+  8 bands). And the comparison can fail: each old habit is put back as a
+  mutant and must be caught -- the missing key on 48 of 48 Painter's fills,
+  `fill`'s tie rule on 22 of 27 written fills over an earlier call,
+  submission order on 82 of 108 collections, `rasterize`'s count on 1,396
+  pixels of the banded frame. On the tree before the change ten of the
+  eleven tests fail. The module passes on NumPy 2.5 with Python 3.13 and on
+  NumPy 1.26 with Python 3.11.
+- **Neutral for every frame that never took the loop**, checked against
+  1.92.0 at three levels, each in three trees (1.92.0, this tree before the
+  change, this tree). *The fill*: 5,400 calls of `fill_batched`. The 1,845
+  that 1.92.0 swept, or that held no small triangle, are the same bits
+  here; each of the 3,555 it looped is the same bits as 1.92.0 with its
+  sweep forced. *The raster*: 900 cases through `rasterize` (clipping,
+  snapping, subdivision, bands, two calls into one buffer, an A-buffer over
+  an opaque depth). The 554 in which 1.92.0 took no loop are the same bits,
+  and all 346 others equal 1.92.0 swept. *Frames*: eleven scenes under the
+  121 presets, 1,331 frames through `core/render.py`. The 733 in which no
+  raster call of 1.92.0 took a loop are the same bits, and so are 390 of
+  the other 598. (The tree before the change is 1.92.0 on all 1,331.)
+- **Which frames change: the other 208, of three kinds.**
+  *Painter's, where a call of 24 triangles or more holds fewer than 24
+  small ones* (31 frames): the frames of the second item above, drawn with
+  the key now. A scene of a few large polygons, or a dense mesh seen small
+  under a preset that snaps.
+  *A small triangle lying exactly at a depth already drawn, in a call of
+  fewer than 24 small triangles* (177 frames, all of them the decal): the
+  floor's two triangles are big under the 70 presets that supersample four
+  times, are drawn first and keep the shared pixels, where `fill` gave them
+  to the decal's lower ids -- 1,609 to 2,643 of 19,200 pixels. Under the
+  other 51 presets all 16 triangles are small, the lower id wins as before
+  and the frame is the same bits. (With every preset forced to 4x, 107 of
+  121.)
+  *Equal-depth see-through fragments in a call of fewer than 24 small
+  triangles* (none of the 208: the 232 frames whose transparent pass 1.92.0
+  gave to `fill` are the same bits). They can differ where two see-through
+  surfaces of different sizes lie at one depth under A-Buffer: the two
+  sheets above, 49 of 19,200 pixels with the larger submitted first and
+  none with the smaller. Under Sorted Blend, none either way.
+  Beyond the three: where two pieces of one clipped or subdivided polygon
+  meet in a call of fewer than 24 small triangles, the pixel on their seam
+  may carry the other piece's weights, which are the same weights to the
+  last bit or two.
+- **A raise the proof found in the sweep.** A punch-through test that
+  dropped some fragments of a slice into a buffer with affine weights made
+  the sweep raise (the corner weights it had gathered no longer matched the
+  fragments kept). No frame reached it: affine texturing refuses the
+  promoted road by name. The loop never had it, so it was a fifth way the
+  two differed; the weights follow their fragments now.
+
 #### What changes when you update
 
-- **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
+- **Pictures on Device: CPU: three kinds of frame, each with few triangles
+  in a raster call, and no other** ("The fill's two roads are one law" has
+  the measure of each). *Painter's*: a call of 24 triangles or more of which
+  fewer than 24 are small on screen drew its small ones without the polygon
+  key, and draws them with it -- a scene of a few large polygons under any
+  Painter's preset, a dense mesh seen small under the five that snap
+  vertices. *Two surfaces at one depth* (a decal lying exactly on its
+  floor): in a call of fewer than 24 small triangles a small triangle of
+  the lower id took the shared pixels from what was already drawn, and no
+  longer does -- the big triangles of a call are drawn before its small
+  ones, an earlier call before a later one, as a larger call always had it.
+  *Two see-through surfaces at one depth* under A-Buffer, in a call of
+  fewer than 24 small triangles: they composite in the order a larger call
+  gives them. None of the three depends any longer on how many triangles
+  the call holds, on what else stands in the scene, or on the band a worker
+  process was handed. Every other CPU picture is the same bits -- but for a
   stale one that is now fresh: with a still camera, a material edit that
   swapped which small pieces are opaque (one Alpha Clip plate hidden, another
   shown) could be served the G-buffer from before the edit, at rest and on a
   repeated F12, on both devices. The cache's key reads the whole subset now.
+- **Device: GPU with the GPU Rasteriser** draws its opaque pass in the
+  compute kernel, which the item above does not touch. What the CPU
+  rasterises there -- the transparent pass, a frame the kernel refuses --
+  follows it.
 - **Pictures on Device: GPU, at F12 and at rest: two kinds of material change
   road.** A Principled material inside the fences above shades on the card
   where its frame shaded on the CPU; the simulator's frame is within 0.00001
@@ -857,11 +1039,25 @@ this ran in Blender, on a graphics card.
   not yet. The PlayStation presets need the hardware to reject whole
   triangles at the near plane, then their framebuffer format and
   ordering-table limit, before they arm.
-- **The fill's small-batch loop is not its sweep's equal**, and is older
-  than this round: it is not handed Painter's polygon key, and it settles a
-  depth tie against the buffer by another rule. A batch takes the loop when
-  fewer than 24 of its triangles are small on screen, which a dense mesh
-  never is; this round's reject no longer changes which batches do.
+- **The fill's law is not `fill`'s.** Its two roads are equal now, and the
+  law they share (THE BATCH LAW, above) still gives a tie between a small
+  triangle and the buffer to the buffer, whatever the ids, where `fill`
+  gives it to the lower id. Older than the round, and the law every frame
+  of a dense mesh has been drawn by. Two things follow from it. Which of
+  two coincident surfaces shows can turn on the size a triangle is drawn
+  at: the decal above takes the shared pixels where its floor is drawn
+  small (one batch, the lower id) and loses them under the 70 presets that
+  supersample the floor past 16,384 pixels. And the GPU Rasteriser (Device:
+  GPU) runs `fill`'s law in its kernel and in its tie referral, so on such
+  a tie it shows the lower id where the CPU shows the buffer: 2,400 of
+  64,000 pixels on the decal test at 320 x 200 -- at any triangle count
+  now, where under 24 triangles the two used to agree. It was kept because
+  moving it moves frames that never took the loop: `fill`'s rule on every
+  road was measured on the same 1,331 frames and changes 70 of the 733 (a
+  decal under a dense mesh, in the presets that supersample), and 31 of the
+  other 598. Which way to close it -- the kernel taught the batch law, or
+  the sweep taught `fill`'s -- is a choice for a release that may change
+  pictures.
 
 ## [1.92.0] — 2026-11-29
 

@@ -43,7 +43,11 @@ numbers: **S1**, the suite's demo scene (782 triangles, 3 materials), and
 triangles, 4 lamps on shadow maps, fog. Times are min / median in
 milliseconds unless a line says otherwise.
 
-On Device: CPU no picture changes, at F12 or in the viewport. On Device: GPU
+On Device: CPU no picture changes with sections 1 to 6c, at F12 or in the
+viewport. (One thing after them does change CPU pictures: the fill's two
+roads were made one law, which moves three kinds of frame with few
+triangles in a raster call and no frame whose raster calls 1.92.0 swept.
+That has a write-up of its own beside this one, `roads.md`.) On Device: GPU
 the pictures at F12 and at rest change for two kinds of material and no
 other (section 5): a Principled BSDF inside its fences shades on the card
 where its frame shaded on the CPU, and a blend of shader nodes the pass's one
@@ -850,7 +854,9 @@ added to C, D, G, H, I, L, M, N and O).
   count that picks the loop or the sweep, and a dense mesh seen small was
   left under the loop's threshold: 540 of 4,800 pixels of a Painter's frame
   differed from 1.92.0's, and a decal lying on a floor in 112 of the 121
-  presets. The count is taken before the reject.
+  presets. The count is taken before the reject. (That put the accident
+  right. Why a road could change a frame at all, and that it no longer
+  can, is `roads.md`.)
 - **A cached texture could be handed to another array at its address**,
   and two renders at once could lose a frame inside the cache. Each entry is
   tied to its array by a weak reference, a dead array's entry goes at once,
@@ -1225,7 +1231,8 @@ on the owner's machine ("What the first field tests found"):
   321,719 triangles and 2827 x 879.
 
 The suite on this tree: 16,289 checks pass and the same 32 need the 1.89.0
-zip (16,321 in all).
+zip (16,321 in all). (With the fill's roads made one law after it, and
+their module of 41 checks: 16,330 and 16,362.)
 
 ## Neutrality
 
@@ -1253,6 +1260,12 @@ zip (16,321 in all).
   CPU's frame bit for bit.
 - The decal combines' alpha (5c) changes Device: GPU frames under three
   shading models, master shaders included, toward the CPU device's frame.
+- The fill's two roads made one law (`roads.md`, after everything above)
+  changes Device: CPU frames of three kinds and no other, and none in which
+  every raster call of 1.92.0 was swept: 5,400 fills, 900 rasters and 1,331
+  frames against the 1.92 tag, 733 of the frames with no call looped and
+  all 733 the same bits. The 34 parked frames of the first item were
+  measured before it and were not run again (S2 is not in the repository).
 
 ## Pins changed
 
@@ -1286,7 +1299,12 @@ moving camera, verdicts, the CPU road) and S (what the two readings found).
 `tests/test_r255_principled.py`: 17 tests, 371 checks, sections P to R (the
 Principled BSDF and its fences, the blends that refuse and the ones that
 still engage, a Principled scene and a two-sided one on the real-time
-road). Both registered in `tests/run_all.py`. Where glslangValidator is on
+road). `tests/test_r255_roads.py`: 11 tests, 41 checks (the fill's loop and
+its sweep, `roads.md` section 5). `test_o7` of the first told the road a
+batch took by whether the size classes were asked for; both roads ask now,
+so it tells the road by the loop's own call (`fill(as_batch=True)`), and
+fails the mutant it was written against again. All three registered in
+`tests/run_all.py`. Where glslangValidator is on
 the machine `test_l6`, `test_l7` and `test_p4` compile what they generate
 with it, and the stand-in's shader door asks it; where it is not, they say
 so in a note and hold the five fixed texts by digest. The full suite on
@@ -1420,10 +1438,15 @@ this tree: the count and the result are in the CHANGELOG entry.
   until the refine at rest arms; and a region resized away and back inside
   the motion window shows the smaller draft of the same camera until the
   next draft parks.
-- **The fill's small-batch loop is not its sweep's equal**, and is older
-  than this round: it is not handed Painter's polygon key and it settles a
-  depth tie against the buffer by another rule. Since section 6 the reject
-  no longer changes which batches take it.
+- **The fill's law is not `fill`'s.** The small-batch loop is its sweep's
+  equal now (`roads.md`), and the law the two share still gives a tie
+  between a small triangle and the buffer to the buffer, whatever the ids,
+  where `fill`, the compute kernel and a card's depth test give it to the
+  lower id. So the size a triangle is drawn at can choose between two
+  coincident surfaces, and the GPU Rasteriser shows the lower id where the
+  CPU shows the buffer (2,400 of 64,000 pixels on a decal test). Older than
+  the round; kept because moving it moves frames that never took the loop
+  (70 of 733, measured). `roads.md` section 8 has both ways of closing it.
 - **Navigation, not editing.** Any edit, a frame change or a settings change
   drops the kit; the next refine at rest arms a new one. Dragging an object
   or playing an animation is drawn by the standard road.
@@ -1454,4 +1477,6 @@ stage list), `core/settings.py`, `core/signal_era.py`, `presets/library.py`,
 `properties.py`, `ui.py` (the setting and its line),
 `tests/test_r255_realtime.py` and `tests/test_r255_principled.py` (new),
 `tests/fakedevice.py`, `tests/test_render.py`, `tests/test_r253_review.py`
-(the three pins above), `tests/run_all.py`, this file.
+(the three pins above), `tests/run_all.py`, this file. The fill's two
+roads: `core/raster.py`, `gpu/craster.py` (a note), `tests/test_r255_roads.py`
+(new), `roads.md` (new, with its own list).

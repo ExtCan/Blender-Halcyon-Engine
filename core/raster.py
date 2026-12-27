@@ -1167,10 +1167,28 @@ def build_screen_tris(clip, tris, width, height, snap=0.0, near_eps=1e-5,
 # ------------------------------------------------------------------- filling
 
 
+def loop_is_sweep(frags, depth_write, depth_test):
+    """Whether `fill(as_batch=True)` is the sweep's equal for a call of
+    this shape -- the two shapes every caller of the rasteriser uses:
+
+      * a z-tested write with no A-buffer (the opaque pass, Painter's,
+        punch-through, the bakes), and
+      * a collection that writes no depth (the A-buffer's fragments, the
+        shadow volumes, the volume spans; depth-tested or not).
+
+    A depth write beside an A-buffer, or one without a depth test, is
+    resolved by the sweep's sort against the buffer the call found, which
+    a loop that writes as it goes no longer holds: `fill_batched` sweeps
+    those whatever the count, so they have one road and no count picks
+    their picture either.
+    """
+    return (not depth_write) or (bool(depth_test) and frags is None)
+
+
 def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
          depth_write=True, depth_test=True, count_overdraw=False,
          tri_offset=0, z_offset=0.0, tri_map=None, depth_bits=32, frag_test=None,
-         opts=None, jit=None):
+         opts=None, jit=None, as_batch=False):
     """Fill emitted triangles into a GBuffer (and/or a FragmentList).
 
     cull: 'NONE' | 'BACK' | 'FRONT'
@@ -1181,6 +1199,23 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
     1.89.0 statements in their 1.89.0 order.
     jit: R251 C127, the (JX, JY) sample offset planes of `jitter_planes`
     (None = the subpixel centres); the pixel INDEX stays the integer cell.
+
+    as_batch: the triangles are ONE BATCH, resolved as `fill_batched`'s
+    sweep resolves its small triangles (THE BATCH LAW, stated there).
+    Only the small-batch loop of `fill_batched` passes it, with the
+    triangles in the sweep's order, and three things then run by the
+    sweep's statements in place of this function's own:
+
+      * the depth test: a strict `<` against what the buffer held when
+        the call began; the named tie rule (equal depth -> lowest id)
+        only between two fragments of this call. `own` marks the pixels
+        the call has written, which is how the two are told apart;
+      * the Painter's key: cast to float32, the offset added in float32;
+      * the barycentric weights: combined by the sweep's einsum.
+
+    Everything else was already the sweep's arithmetic, operation for
+    operation. tests/test_r255_roads.py fills the same batches through
+    both and requires the same bits in every plane and fragment list.
     """
     W, H = gbuf.width, gbuf.height
     n = sx.shape[0]
@@ -1196,6 +1231,19 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
     # asked for it (rasterize allocates it under opts.cvg)
     cvg_b = gbuf.cvg if (opts is not None and getattr(opts, 'cvg', False)
                          and depth_write) else None
+    own = None
+    if as_batch:
+        if not loop_is_sweep(frags, depth_write, depth_test):
+            # loud, never silently another picture: see loop_is_sweep
+            raise ValueError(
+                'fill(as_batch=True) equals the sweep for a z-tested write '
+                'without an A-buffer, or for a call that writes no depth; '
+                'fill_batched sweeps every other shape')
+        if depth_write:
+            # which pixels THIS call has written: everywhere else the
+            # buffer still holds what the call found. One zeroed plane a
+            # call, of which only the pages under the batch are touched
+            own = np.zeros((H, W), bool)
 
     x0, x1, x2 = sx[:, 0], sx[:, 1], sx[:, 2]
     y0, y1, y2 = sy[:, 0], sy[:, 1], sy[:, 2]
@@ -1266,7 +1314,15 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
         src_tri = int(src[t]) + tri_offset
         if tri_map is not None:
             src_tri = int(tri_map[int(src[t])])
-        if flat_depth is not None:
+        if flat_depth is not None and as_batch:
+            # the sweep's statement, per fragment: the key cast to
+            # float32, then the offset added in float32. (The statement
+            # below adds in float64 and casts the sum: the same float
+            # for a float32 key and an offset float32 holds -- what
+            # every caller passes -- and not for every other pair.)
+            zz = np.full(l0.shape, flat_depth[src_tri]).astype(np.float32) \
+                + z_offset
+        elif flat_depth is not None:
             # Painter's algorithm: the whole polygon carries one depth, so the
             # depth test decides between polygons rather than between fragments
             zz = np.full(l0.shape, float(flat_depth[src_tri]) + z_offset,
@@ -1285,12 +1341,32 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
             zz = quantize_depth(zz, depth_bits)
         px = xx + bxmin[t]
         py = yy + bymin[t]
+        if as_batch:
+            # (the sweep's index type: what a frag_test is handed)
+            px = px.astype(np.int32)
+            py = py.astype(np.int32)
 
         if depth_test:
             if frags is not None:
                 # A-buffer collection: the tolerant limit, so a modeled
                 # contact survives whichever rasteriser wrote the depth
                 keep = zz < abuf_depth_limit(depth[py, px])
+            elif as_batch:
+                # THE BATCH LAW (fill_batched): strictly nearer than
+                # what the call found in the buffer; equal depth goes
+                # to the lowest id only against a fragment of this same
+                # call. Where `own` is unset the buffer is still the
+                # one the call found, so the strict test is the whole
+                # test; where it is set the holder is one of this
+                # call's, itself strictly nearer than what was there,
+                # and anything that beats or ties it is too. Under an
+                # encoding the comparand is the CODE, as everywhere.
+                cmp_v = zz if key is None else key
+                held = depth[py, px] if key is None else zkey_b[py, px]
+                keep = cmp_v < held
+                if own is not None:
+                    keep |= (cmp_v == held) & (src_tri < tri_b[py, px]) \
+                        & own[py, px]
             elif key is not None:
                 # R251: the named tie rule on the CODE
                 keep = (key < zkey_b[py, px]) | \
@@ -1305,9 +1381,12 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
                 # big triangles first and size-bucketed the rest, and
                 # the two disagreed on 3 pixels of the demo scene at 16
                 # bits. A rule keyed on the triangle ID is order-free:
-                # every path (this loop, the batched resolve, the
-                # compute kernel, the referral replay) lands the same
-                # winner whatever it tested first.
+                # this loop, the compute kernel and the referral replay
+                # land the same winner whatever they tested first. (The
+                # batched fill keeps it among the small triangles of one
+                # call and against nothing older: THE BATCH LAW, stated
+                # in fill_batched, is what it runs, and `as_batch` above
+                # is this loop running it.)
                 keep = (zz < depth[py, px]) | \
                     ((zz == depth[py, px]) & (src_tri < tri_b[py, px]))
             if not keep.any():
@@ -1323,9 +1402,18 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
         p0 = l0 * iw0 / invw
         p1 = l1 * iw1 / invw
         p2 = l2 * iw2 / invw
-        b = (p0[:, None] * bw[t, 0][None, :] +
-             p1[:, None] * bw[t, 1][None, :] +
-             p2[:, None] * bw[t, 2][None, :])
+        if as_batch:
+            # the sweep's combine, the statement itself: einsum adds its
+            # three products its own way (fused into the sum where the
+            # build fuses), which the three ufunc products below never
+            # are. This triangle's corner weights, once per fragment, in
+            # the layout the sweep's gather has
+            bwt = np.repeat(bw[t][None, :, :], px.size, axis=0)
+            b = np.einsum('nk,nkc->nc', np.stack([p0, p1, p2], axis=1), bwt)
+        else:
+            b = (p0[:, None] * bw[t, 0][None, :] +
+                 p1[:, None] * bw[t, 1][None, :] +
+                 p2[:, None] * bw[t, 2][None, :])
 
         src_tri = int(src[t]) + tri_offset
         if tri_map is not None:
@@ -1368,17 +1456,36 @@ def fill(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None, flat_depth=None,
                     px.astype(np.float32) + np.float32(0.5),
                     py.astype(np.float32) + np.float32(0.5))
             if gbuf.bary_lin is not None:
-                lb = (l0[:, None] * bw[t, 0][None, :] +
-                      l1[:, None] * bw[t, 1][None, :] +
-                      l2[:, None] * bw[t, 2][None, :])
+                if as_batch:
+                    # (every row of bwt is this triangle's: any px.size
+                    # of them are the ones the kept fragments need)
+                    lb = np.einsum('nk,nkc->nc',
+                                   np.stack([l0, l1, l2], axis=1),
+                                   bwt[:px.size])
+                else:
+                    lb = (l0[:, None] * bw[t, 0][None, :] +
+                          l1[:, None] * bw[t, 1][None, :] +
+                          l2[:, None] * bw[t, 2][None, :])
                 gbuf.bary_lin[py, px] = lb
             zndc_b[py, px] = zz
             front_b[py, px] = is_front
+            if own is not None:
+                own[py, px] = True
         written += px.size
     return written
 
 
-BATCH_MIN_TRIS = 24          # below this the loop wins; setup dominates
+#: fewer small triangles than this in a call and `fill_batched` fills
+#: them one at a time instead of bucketing them: the loop is the quicker
+#: of the two where the triangles are large in pixels (measured, 1.93.0,
+#: 1 to 23 triangles 40 pixels and more across at 1920 x 1080: between a
+#: half and three quarters of the sweep's time, half of which sorts the
+#: fragments and writes the winners out in sorted order; a few pixels
+#: across, the sweep is the quicker at every count). It chooses the
+#: ROAD and nothing of the picture -- the loop and the sweep are one
+#: batch law (see fill_batched), held bit for bit by
+#: tests/test_r255_roads.py. 0 always sweeps, a large number always loops.
+BATCH_MIN_TRIS = 24
 
 
 def rasterize(verts, tris, mvp, width, height, cull='NONE', snap=0.0,
@@ -1388,9 +1495,16 @@ def rasterize(verts, tris, mvp, width, height, cull='NONE', snap=0.0,
               scissor=None, subdiv_px=0, frag_test=None, opts=None):
     """Convenience: project + clip + fill in one call.
 
-    `batched` selects the loop-free rasteriser; None picks automatically. The
-    reference per-triangle path is kept because it is the simpler code and the
-    batched one is validated against it in the test suite.
+    `batched`: None (every caller's choice) is `fill_batched`, however
+    many triangles the call holds -- a census of overdraw alone takes the
+    sequential fill, which it needs to count. False asks for that
+    sequential reference by name: `fill` over every triangle in submission
+    order, the named tie rule against whatever the buffer holds. The two
+    are one picture where no fragment lands exactly on another's depth,
+    and can be two where one does (THE BATCH LAW in fill_batched says who
+    wins there, and in what order an A-buffer is appended), so False is a
+    request for another law, never a faster or slower way to the same
+    one. True is None without the census exception.
 
     `scissor` is a (y0, y1) row range. Triangles that fall entirely outside it
     are dropped before filling. That is what makes splitting a frame across
@@ -1460,8 +1574,16 @@ def rasterize(verts, tris, mvp, width, height, cull='NONE', snap=0.0,
         if not keep.all():
             sx, sy, iw, z, bw, src = (a[keep] for a in (sx, sy, iw, z, bw, src))
     if batched is None:
-        # overdraw counting needs the sequential semantics to stay exact
-        batched = (sx.shape[0] >= BATCH_MIN_TRIS) and not count_overdraw
+        # overdraw counting needs the sequential semantics to stay exact.
+        # Nothing else chooses, and least of all a count: until 1.93.0 a
+        # call of fewer than BATCH_MIN_TRIS triangles was sent to `fill`
+        # from here, which gives a depth tie against the buffer to the
+        # lowest id where fill_batched gives it to the buffer -- so a
+        # twenty-fourth triangle anywhere on screen could change which
+        # of two coincident surfaces a pixel showed. fill_batched keeps
+        # a loop of its own for a small count, and that one is the
+        # sweep's equal
+        batched = not count_overdraw
     if batched:
         fill_batched(gbuf, sx, sy, iw, z, bw, src, cull=cull, frags=frags,
                      flat_depth=flat_depth, depth_write=depth_write,
@@ -1696,7 +1818,7 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
                  flat_depth=None, depth_write=True, depth_test=True, tri_offset=0,
                  z_offset=0.0, tri_map=None, max_batch_px=4_000_000,
                  depth_bits=32, frag_test=None, opts=None, jit=None):
-    """Same result as fill(), without the per-triangle Python loop.
+    """Fill emitted triangles without a Python loop over the small ones.
 
     Small triangles are bucketed by bounding-box size class -- separately in
     width and height, so a long thin triangle is not padded out to a square --
@@ -1705,11 +1827,41 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     the per-triangle overhead is amortised by the pixel count and the batched
     path's padding would be pure waste.
 
-    The z-resolve sorts fragments per pixel and takes the nearest, which picks
-    the same winner a sequential depth test would: a fragment only survives if
-    it beats both the existing buffer and every other fragment on its pixel.
+    THE BATCH LAW -- what a call resolves to, whichever road computes it:
 
-    Verified bit-identical to fill() by tests/test_render.py.
+      1. The big triangles (a box of more than LARGE_TRI_PX pixels) are
+         filled first by `fill`, in submission order, each fragment by
+         the named tie rule against whatever the buffer holds: nearer
+         wins, equal depth goes to the lowest triangle id.
+      2. The small triangles are then ONE BATCH against the buffer as
+         step 1 left it. A fragment is a candidate when it is STRICTLY
+         nearer than that buffer (within the tolerant limit when an
+         A-buffer collects; always, without a depth test). Among the
+         candidates on a pixel the nearest wins, equal depth goes to the
+         lowest id, and a tie in both to the earlier in the batch's
+         order: size class (width, then height), then submission. An
+         A-buffer receives the candidates in that order, after step 1's.
+         (A depth write whose candidates were not held to the strict
+         test -- one made without a depth test, or beside an A-buffer --
+         is kept only where its winner beats the buffer by the named
+         tie rule. No caller makes one, and the sweep alone fills it:
+         see `loop_is_sweep`.)
+
+    So a small triangle never takes a pixel from an EQUAL depth already
+    in the buffer, whatever the ids, where `fill` gives that pixel to the
+    lower id: this is not `fill`'s law (`rasterize(batched=False)` is the
+    way to ask for that one), and it is the law every frame of a dense
+    mesh has been drawn by.
+
+    Step 2 has two roads. The sweep below sorts every candidate of the
+    batch; for fewer than BATCH_MIN_TRIS small triangles the sort costs
+    more than visiting the triangles does, and `fill(as_batch=True)` takes
+    the same triangles in the same order instead. One law, and the same
+    bits in every plane and every fragment list: tests/test_r255_roads.py
+    fills the same batches through both. The count therefore chooses how
+    long a call takes and nothing of what it draws. (Until 1.93.0 it
+    chose both: the loop was plain `fill` -- without the Painter's key,
+    with `fill`'s tie rule against the buffer, in submission order.)
     """
     W, H = gbuf.width, gbuf.height
     n = sx.shape[0]
@@ -1754,11 +1906,14 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     # none, on either road); it said nothing of the ROAD, and the first
     # form of this let it choose one: a dense mesh seen small was left
     # with fewer than BATCH_MIN_TRIS triangles and took the loop where
-    # 1.92.0 ran the sweep. The two are not one statement (the loop is
-    # not handed the Painter's key, and settles a depth tie against the
-    # buffer by another rule), so the frame changed with the switch --
-    # 540 of 4,800 pixels of a Painter's frame, a decal lying on a floor
-    # in 112 of the 121 presets
+    # 1.92.0 ran the sweep. The two were not one statement then (the
+    # loop was not handed the Painter's key, and settled a depth tie
+    # against the buffer by another rule), so the frame changed with the
+    # switch -- 540 of 4,800 pixels of a Painter's frame, a decal lying
+    # on a floor in 112 of the 121 presets. They are one law now (THE
+    # BATCH LAW above) and the count still stands here, for the time:
+    # what a dense mesh leaves the reject is triangles a pixel or two
+    # across, and those the sweep fills quicker than the loop does
     n_small = int(np.count_nonzero(live & ~big))
     if EMPTY_BOX_REJECT and JX is None and n >= EMPTY_BOX_MIN_TRIS:
         # R255: see _covers_no_centre -- the small
@@ -1778,20 +1933,33 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
     idx_all = np.nonzero(live & ~big)[0]
     if idx_all.size == 0:
         return written
-    if n_small < BATCH_MIN_TRIS:
-        # too few small triangles to pay for bucketing -- this is the common
-        # case at high supersampling, where everything is large in pixels
-        # (counted before the empty-box reject: see n_small)
-        return written + fill(
-            gbuf, sx[idx_all], sy[idx_all], iw[idx_all], z[idx_all],
-            bw[idx_all], src[idx_all], cull=cull, frags=frags,
-            depth_write=depth_write, depth_test=depth_test,
-            tri_offset=tri_offset, z_offset=z_offset, tri_map=tri_map,
-            depth_bits=depth_bits, frag_test=frag_test, opts=opts, jit=jit)
 
     wc = _size_classes(bw_px[idx_all])
     hc = _size_classes(bh_px[idx_all])
     key = wc * 65536 + hc
+
+    if n_small < BATCH_MIN_TRIS and loop_is_sweep(frags, depth_write,
+                                                  depth_test):
+        # too few small triangles to pay for bucketing them and sorting
+        # their fragments -- this is the common case at high
+        # supersampling, where everything is large in pixels (counted
+        # before the empty-box reject: see n_small). The same batch by
+        # the same law: `fill` is handed everything the sweep is, the
+        # Painter's key with the rest, and the triangles in the sweep's
+        # own order -- key by key as np.unique walks them below, and in
+        # submission order within a key (idx_all ascends, the sort is
+        # stable). That order is the A-buffer's append order and the
+        # winner between two fragments level in depth AND id (two
+        # pieces of one clipped or subdivided polygon), so it is part
+        # of the law and not a convenience
+        sel = idx_all[np.argsort(key, kind='stable')]
+        return written + fill(
+            gbuf, sx[sel], sy[sel], iw[sel], z[sel], bw[sel], src[sel],
+            cull=cull, frags=frags, flat_depth=flat_depth,
+            depth_write=depth_write, depth_test=depth_test,
+            tri_offset=tri_offset, z_offset=z_offset, tri_map=tri_map,
+            depth_bits=depth_bits, frag_test=frag_test, opts=opts, jit=jit,
+            as_batch=True)
 
     px_all, py_all, zz_all, b_all, blin_all = [], [], [], [], []
     tri_all, front_all = [], []
@@ -1958,6 +2126,14 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
                     e_t = e_t[keep_a]
                     if zk is not None:
                         zk = zk[keep_a]
+                    if gbuf.bary_lin is not None:
+                        # (the corner weights follow their fragments:
+                        # the affine combine below read all of them
+                        # against the kept l0..l2 and raised on the
+                        # shapes. No frame reached it -- the one caller
+                        # with a frag_test fills a buffer without the
+                        # affine plane -- and the loop never had it)
+                        bwt = bwt[keep_a]
 
             px_all.append(px)
             py_all.append(py)
@@ -1992,6 +2168,15 @@ def fill_batched(gbuf, sx, sy, iw, z, bw, src, cull='NONE', frags=None,
         # winner is order-free; against depths already in the gbuf
         # (the big-triangle pre-pass, an earlier rasterize call) the
         # equal-depth comparison consults the stored id the same way.
+        # (Consults, and for a z-tested write decides nothing: every
+        # fragment here passed the candidacy test above, a strict `<`
+        # against that same buffer, so `better` is true of each winner
+        # and its equal-depth branch is reached only by a depth write
+        # made without a depth test or beside an A-buffer, whose
+        # candidates were not held to the strict test. That is step 2
+        # of THE BATCH LAW -- an equal depth already in the buffer
+        # keeps its pixel -- and `fill(as_batch=True)` is written to
+        # it.)
         # R251: under an encoding the CODE is the sort key and the
         # stored comparand; `depth` receives the decoded value
         zk = np.concatenate(zk_all) if zk_all else None

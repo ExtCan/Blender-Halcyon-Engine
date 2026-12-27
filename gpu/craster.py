@@ -14,6 +14,14 @@ first), and at quantised depths -- where exact ties are common -- the two
 CPU paths themselves disagreed on 3 pixels of the demo scene until the
 rule was named.
 
+One case stands outside that sentence, older than this kernel and found in
+1.93.0. The batched fill tests its SMALL triangles with a strict `<` against
+the buffer its big ones were drawn into before the tie rule is asked (THE
+BATCH LAW, core/raster.fill_batched), so a small triangle lying exactly at a
+big one's depth, with the lower id, is this kernel's pixel and `fill`'s, and
+the big triangle's on the batched CPU fill. A decal lying on a floor is the
+scene. The CHANGELOG's 1.93.0 "Not right yet" has the measure of it.
+
 Everything numerical is float32 on both sides, so agreement is to the ulp;
 the residual risk is a pixel whose edge function sits within one ulp of
 zero, which is measure-zero in practice and the tests would show it.
