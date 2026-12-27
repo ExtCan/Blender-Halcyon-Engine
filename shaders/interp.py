@@ -172,6 +172,8 @@ class Interpreter:
                           for name, cands in self.funcs.items()}
         #: the function the run starts at (None: the shader has none)
         self.entry = self.find_entry()
+        #: whether a run can discard a lane at all (`reaches_discard`)
+        self.discards = self.reaches_discard()
         self.warn_unbound()
 
     def find_entry(self):
@@ -186,6 +188,52 @@ class Interpreter:
         for cands in self.funcs.values():
             return cands[0]
         return None
+
+    def reaches_discard(self):
+        """Whether a run of the program can discard a lane: a `discard`
+        statement in the entry point, or in a function it calls at any
+        depth (every overload of a called name: which one a call picks is
+        decided where it runs).
+
+        Read from the tree, never from a run. The mask a run returns says
+        which of ITS lanes left at a discard -- none of them, for a batch
+        of fragments the condition spares -- and three readers need the
+        other answer, the one that holds for every batch: the node
+        evaluator (a program that cannot discard hands on no mask), the
+        punch-through z-pass (a material whose program can has to be
+        asked fragment by fragment) and the GPU's frame probe, whose
+        sixteen fragments cannot rule out a conditional discard.
+        """
+        if self.entry is None:
+            return False
+        seen = set()
+        todo = [self.entry]
+        while todo:
+            fn = todo.pop()
+            if id(fn) in seen:
+                continue
+            seen.add(id(fn))
+            # the function's tree on a list of its own, never the call
+            # stack: a body may nest as deep as the parser lets it (the
+            # suite compiles 400 levels of `else if`)
+            walk = [fn]
+            while walk:
+                node = walk.pop()
+                if isinstance(node, tuple):
+                    # (a node's kind is a string; what else a tuple of
+                    # the tree may start with -- a type, a folded
+                    # constant -- is never compared)
+                    kind = node[0] if node and isinstance(node[0], str) \
+                        else None
+                    if kind == 'discard' and len(node) == 1:
+                        return True
+                    if kind == 'call' and len(node) > 1 \
+                            and isinstance(node[1], str):
+                        todo.extend(self.funcs.get(node[1], ()))
+                    walk.extend(node)
+                elif isinstance(node, list):
+                    walk.extend(node)
+        return False
 
     def warn_unbound(self):
         """What compiles and can only read zero: a declared input, or an

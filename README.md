@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,431-check test suite.
+without Blender for its 16,582-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,431-check suite that runs without Blender · about 161,000 lines
-of Python and NumPy (295,000 with the tests), no compiled dependencies.
+16,582-check suite that runs without Blender · about 161,000 lines
+of Python and NumPy (296,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -1399,6 +1399,12 @@ every link that still has somewhere to go. Coded shaders compile natively into
 the GPU's deferred pass too, mangled and inlined, so the same source runs on
 both devices.
 
+`discard` cuts the fragment out of the material, whichever output of the
+program is wired where: `if (texture(leaf, vUV).a < 0.5) discard;` in the
+program that colours a card is a cut-out. What that means in each
+transparency mode is under *Transparency*; a material whose program can
+discard shades on the CPU on Device: GPU (no pass carries one), by name.
+
 ![three Coded Shaders rendered on the CPU: the rim shader above as a material, a GLSL brick procedural, and a GLSL sky in the World tree](docs/halcyon_coded_shader.png)
 
 *The rim shader above in Self-Illumination, a brick procedural in Diffuse Color, and a Coded Shader as the world.*
@@ -1836,6 +1842,26 @@ because that is where the hardware tested it: what a Gouraud polygon
 interpolates is its light, never whether a texel is there. (A material's Edge
 Opacity is blended in after the test, so a cut surface can keep its rim.)
 
+**A Coded Shader's `discard`** is the programmable alpha test, and the last
+word on a fragment: it is not an opacity but whether the fragment is there,
+so nothing gives a discarded fragment an alpha back (not Edge Opacity, not a
+Shadows Only catcher) and Transparency: Opaque, which ignores every opacity,
+does not ignore it. Under Sorted Blend and A-Buffer the cut is a hole: a
+material that can discard is see-through, each of its fragments is asked in
+the punch-through z-pass, the ones that stay join the depth-buffered pass and
+shade once, and the pixel of one that does not shows what is behind it — no
+layers, exactly as an Opacity under Alpha Clip (the suite holds a discard to
+the frame of the same program handing its cut to Opacity, bit for bit). A
+material that discards and blends as well (an Opacity of 0.5) is layered like
+any other, and a discarded fragment of it draws nothing. Under Screen Door
+and Opaque there is nothing behind a fragment to show, and the frame's alpha
+is cut instead, as it is for a fragment the stipple dropped (the colour
+under the cut is what the program had written when the fragment left it, so
+write `Color` before the `discard` if that colour matters to you). Every Coded
+Shader the material's Surface reaches runs for the fragment and any of them
+can discard it, at every shading rate. Shadows and ray-traced reflections
+are those of the uncut surface (see *Known limitations*).
+
 ### Shadows
 
 Shadow maps are compared in **linear light-space distance**, not NDC z, so the
@@ -1946,7 +1972,7 @@ Fifteen further modules (`tests/test_r251_*.py`, 1.90) hold the period
 features: each pins its pack's defaults bitwise against the 1.89.0 zip,
 then its laws, its GLSL twins and its refusals by name. The light audit's
 modules (`tests/test_r254_*.py`, 1.92) hold each package's fixes on both
-roads, and its unedited frames against the tree before it. Three modules hold
+roads, and its unedited frames against the tree before it. Four modules hold
 1.93. `tests/test_r255_realtime.py` drives the real-time road on the fake
 device -- a recorded refine against the unrecorded one bit for bit, the
 hardware G-buffer against the CPU's, the replay against the standard road at
@@ -1965,6 +1991,13 @@ Vertex and Face rates and under the console shading models, the Pixel rate's
 alpha plane to the bit, the frame pass's text carrying the cutoff, and the
 materials the pass refuses because the cutoff would cut them where it writes
 no alpha.
+`tests/test_r255_discard.py` holds a Coded Shader's `discard` on every road:
+the frame's alpha cut under Screen Door and Opaque at every shading rate, the
+hole through the punch-through z-pass under Sorted Blend and A-Buffer, a
+discarded layer drawing nothing — each against the frame of the same program
+handing its cut to Opacity, bit for bit — the cut unmoved by chunk size and
+band, and the GPU device's refusal by name, read from the program and not
+from the probe's sample.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2744,11 +2777,24 @@ is the fastest way to tell me what happened.
   node's Fresnel alpha there, the frame pass its Opacity socket. Older than
   1.93. If a Screen Door frame of such a material differs between the two
   devices, that is this; Device: CPU has the picture meant.
-- **A Coded Shader's `discard` compiles and cuts nothing in a material.** The
-  compiler returns the mask; the shading never receives it. Until it does,
-  give the program a second output for the cut-out (`out float Mask;`), link
-  it to Opacity and set the material's Alpha Mode to Clip: that is the same
-  hard edge, on the punch-through road.
+- **A cut-out casts and mirrors whole.** Shadows are cast by triangle and a
+  ray's hit is read for its colour alone, so what a Coded Shader's `discard`
+  cuts away still casts a shadow and still shows in a ray-traced reflection,
+  as an Alpha Clip leaf's cut-away texels and a Screen Door surface's dropped
+  pixels do. Older than the discard, and the same for every kind of cut-out.
+- **A material whose Coded Shader can discard shades on the CPU on Device:
+  GPU**, by name (`the material discards fragments`), and takes the frame's
+  shading with it: no pass carries a discard. For a cut-out that shades on
+  the card under Sorted Blend and A-Buffer, give the program an output for
+  the cut (`out float Mask;`), link it to Opacity and set the material's
+  Alpha Mode to Clip: the same hard edge, bit for bit on the CPU device.
+- **A discard that reads a screen derivative** (`dFdx`, `dFdy`, `fwidth`) is
+  differenced over the batch it runs in, and under Sorted Blend and A-Buffer
+  the punch-through z-pass's batch is every fragment the raster offers where
+  the shading's is the pixels that won: a few promoted pixels can lose their
+  alpha (5 of the demo Ball's 23). The same for such a condition handed to
+  Opacity under Alpha Clip, and older than 1.93.
+- **HLSL's `clip()` compiles to nothing**: write `if (x < 0.0) discard;`.
 - **Vertex-rate, face-rate and Painter's looks arm on light scenes only.**
   The corner light of a vertex- or face-rate material is the CPU's own
   lighting and is relit for every moving frame: about 2 ms a material plus

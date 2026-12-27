@@ -439,6 +439,57 @@ class GraphEvaluator:
         self.unresolved = set()
         self.errors = []
         self.depth = 0
+        #: the fragments of this batch that a Coded Shader discarded, as
+        #: a bool per fragment -- or None when no program that CAN
+        #: discard ran here (Program.discards: most graphs, and then
+        #: nothing below costs anything). One mask for the batch, OR-ed
+        #: over every such node as it is evaluated (`note_discard`).
+        #:
+        #: R255 (a Coded Shader's discard): the node always handed its
+        #: mask on, under a key of its result ('__discard'), and the two
+        #: readers -- render.ShadeJob.shade_batch and the GPU's frame
+        #: probe -- looked for that key in `cache`, which holds a node's
+        #: outputs by (node, output index) and nothing else. Neither ever
+        #: found one: no discard cut anything, and the probe's refusal
+        #: could not fire. They read this now, after `evaluate_surface`
+        #: has settled it
+        self.discard = None
+        #: whether any program this evaluator was handed can discard:
+        #: what `settle_discards` asks before it walks the tree
+        self._discarders = any(getattr(p, 'discards', False)
+                               for p in self.programs.values())
+
+    # ------------------------------------------------------------- discard
+    def note_discard(self, mask):
+        """OR one mask into the batch's: a Coded Shader's own, from the
+        node's result, or the settled mask of an evaluator that ran a
+        part of this batch's graph (a node group's tree)."""
+        if mask is None:
+            return
+        self.discard = mask.copy() if self.discard is None \
+            else (self.discard | mask)
+
+    def settle_discards(self, root, sockets):
+        """Run every node that can discard a fragment and that `root`'s
+        input `sockets` are fed from, whether or not this batch's
+        evaluation read it (`discard_feeders`).
+
+        A discard is a fact about the FRAGMENT, and the evaluator is lazy
+        about the batch: a node runs when something reads it, and several
+        things read an input only where the batch gives them a reason to
+        -- a Bump takes its Height from the whole-material field when one
+        was built (render._bump_height_fields: a material too covered for
+        one chunk) and from the chain when not; the master shader reads
+        its Vertex Color where some lane's mix is above zero. A program
+        behind one of those ran for some layouts of the same pixels and
+        not for others, so a fragment would be cut at one chunk size, in
+        one band, and kept at another. Every Coded Shader the surface
+        reaches runs for the fragment, and any of them can discard it:
+        one rule, whatever the batch."""
+        if not self._discarders:
+            return
+        for nid in discard_feeders(self.nodes, root, self.programs, sockets):
+            self.eval_output(nid, 0)
 
     # ---------------------------------------------------------- socket fetch
     def input(self, node, name_or_index, kind=None):
@@ -502,6 +553,12 @@ class GraphEvaluator:
             self.depth -= 1
         if vals is None:
             vals = {}
+        if isinstance(vals, dict) and vals.get('__discard') is not None:
+            # a Coded Shader's mask rides its result beside its outputs
+            # (n_halcyon_code) and is filed HERE, where the node is
+            # evaluated -- once per batch, the cache sees to that -- and
+            # never among the outputs below, which are a socket's to read
+            self.note_discard(vals['__discard'])
         outs = node.get('outputs', [])
         for i, o in enumerate(outs):
             v = None
@@ -576,6 +633,10 @@ class GraphEvaluator:
         disp = None
         if self.has_link(node, 'Displacement'):
             disp = self.input(node, 'Displacement', VECTOR)
+        # ...and `self.discard` is the batch's whole answer from here on:
+        # what the two sockets read above, and whatever can discard
+        # behind them that this batch happened not to read
+        self.settle_discards(out_id, SURFACE_SOCKETS)
         return surf, disp
 
 
@@ -1998,6 +2059,68 @@ def _feeders(nodes, root, socket=None):
         todo.extend(s['link'][0] for s in nodes[nid].get('inputs') or ()
                     if s.get('link'))
     return fed
+
+
+#: the output node's sockets a shading pass evaluates
+#: (GraphEvaluator.evaluate_surface)
+SURFACE_SOCKETS = ('Surface', 'Displacement')
+
+
+def node_discards(node, programs):
+    """Whether evaluating `node` can discard a fragment: a Coded Shader
+    whose compiled program can (`Program.discards`, read from the
+    program's own tree -- the program looked up as n_halcyon_code looks
+    it up, by the node's graph id), or a node group whose tree holds such
+    a node at any depth.
+
+    A program that does not say (`discards` missing: a stand-in) cannot.
+    A group is asked about every node inside it, wired to its outputs or
+    not: the answer only decides whether the group is EVALUATED for the
+    fragment, and the group's own tree then settles which of them run
+    (n_group)."""
+    idn = node.get('bl_idname')
+    if idn == 'HALCYON_CodeNode':
+        return bool(getattr((programs or {}).get(node.get('id')),
+                            'discards', False))
+    if idn == 'ShaderNodeGroup':
+        return any(node_discards(nd, programs) for nd in
+                   ((node.get('group') or {}).get('nodes') or {}).values())
+    return False
+
+
+def discard_feeders(nodes, root, programs, sockets):
+    """The ids of the nodes of ONE tree that can discard a fragment
+    (`node_discards`) and that the node `root` is fed from through its
+    input `sockets`, by any chain of links. Sorted, so every caller runs
+    them in one order."""
+    fed = set()
+    for socket in sockets:
+        fed |= _feeders(nodes, root, socket)
+    return sorted((nid for nid in fed if node_discards(nodes[nid], programs)),
+                  key=str)
+
+
+def graph_discards(graph, programs):
+    """Whether a material's graph can discard a fragment: a Coded Shader
+    whose program can, somewhere behind the Surface or the Displacement
+    of its output node (in the material's own tree or in a node group
+    behind them, at any depth).
+
+    The question three roads ask of a material WITHOUT evaluating it, and
+    whose answer has to hold for every fragment of it: the punch-through
+    z-pass (a fragment of such a material is asked for its discard as
+    well as its alpha), the GPU's frame probe (no pass carries a discard:
+    the material shades on the CPU, by name) and the plan signature that
+    keeps that refusal (core/scene.material_discards). The same walk
+    `GraphEvaluator.settle_discards` takes over a batch, so what this
+    says of the graph is what an evaluation of it finds."""
+    if not graph or not programs:
+        return False
+    nodes = graph.get('nodes') or {}
+    out_id = graph.get('output')
+    if not out_id or out_id not in nodes:
+        return False
+    return bool(discard_feeders(nodes, out_id, programs, SURFACE_SOCKETS))
 
 
 def first_in_trees(graph, pick, _output='output', _socket='Surface'):
@@ -5020,7 +5143,16 @@ def n_halcyon_code(ev, node):
         cl.add('EMISSION', _w(ev), color=col,
                strength=np.ones(ev.n, np.float32))
         outs['Surface'] = cl
-    outs['__discard'] = discard
+    if getattr(prog, 'discards', False):
+        # the lanes that left at a `discard`, for the batch's mask
+        # (GraphEvaluator.eval_output files it; a bool per fragment, or
+        # the node fails here, by name, like any other). Only a program
+        # that CAN discard hands one on: every run returns a mask, all
+        # False for a program with no such statement, and "is there a
+        # mask" is what the readers ask to know whether the material is
+        # a cut-out at all (the GPU's frame probe refuses on it)
+        outs['__discard'] = np.broadcast_to(
+            np.asarray(discard, bool).reshape(-1), (ev.n,))
     return outs
 
 
@@ -5118,7 +5250,14 @@ def n_group(ev, node):
             if nm in (None, ''):
                 continue
             res[nm] = sub.input(onode, i, s.get('type', VALUE))
+        # a Coded Shader INSIDE the group discards the fragment as one
+        # beside the group node would: everything that can and that feeds
+        # the group's outputs runs (settle_discards says why), and the
+        # inner tree's mask joins the batch's. The inner evaluator is
+        # this call's own, so without this its mask went with it
+        sub.settle_discards(out_id, (None,))
     ev.unsupported |= sub.unsupported
+    ev.note_discard(sub.discard)
     return res
 
 

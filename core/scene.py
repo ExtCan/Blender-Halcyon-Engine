@@ -796,6 +796,32 @@ def alpha_chain_is_binary(mat, nd, sockname):
     return False
 
 
+def material_discards(mat):
+    """R255: whether a fragment of `mat` can be discarded by a Coded
+    Shader -- a compiled program of the material that holds a `discard`
+    its entry point reaches, on a node its Surface or Displacement is
+    fed from (nodeeval.graph_discards; the material's own tree or a node
+    group's).
+
+    Read from the graph and the programs, never from a render: the
+    answer is the same for every fragment and every view, which is what
+    its readers need. The punch-through z-pass asks such a material for
+    its discard fragment by fragment (render._promote_clip); the GPU's
+    frame probe refuses it by name, and the plan signature holds the
+    answer (gpu/shade._probe_material, _mat_sig)."""
+    graph = getattr(mat, 'graph', None)
+    programs = getattr(mat, 'programs', None)
+    if not graph or not programs:
+        return False
+    from .nodeeval import graph_discards
+    return graph_discards(graph, programs)
+
+
+#: why a material whose ONLY cut is a Coded Shader's discard is
+#: see-through (material_see_through), as the split's report prints it
+DISCARD_REASON = 'a Coded Shader discards fragments'
+
+
 def material_see_through(mat):
     """R251 (transparency pack): the ONE see-through predicate of the
     transparent split (`_split_by_alpha`) and the GPU layer loop --
@@ -806,8 +832,34 @@ def material_see_through(mat):
     Blend Mode that is neither Inherit nor Alpha (a PS1 additive glow at
     opacity 1.0 must reach the transparent pass -- the mode is NOT
     alpha evidence, `_alpha_reason` never reads it); the PS2 two-pass
-    Clip+Blend (C031). Both roads call this, so the layer plan and the
-    split can never disagree on which material holds fragments."""
+    Clip+Blend (C031); and last (R255) a Coded Shader that can discard.
+    Both roads call this, so the layer plan and the split can never
+    disagree on which material holds fragments.
+
+    R255 (a Coded Shader's discard): a discard is alpha USED -- the rule
+    the exporter classifies by (export._alpha_reason: "blending it would
+    have blended with alpha 1.0 anyway, so nothing is lost by putting it
+    back where hidden-surface removal happens" is exactly what is not
+    true of a material that discards). Left in the opaque pass, a
+    discarded fragment still owns its pixel and its depth: the frame's
+    alpha says it is gone and what stands behind it is never drawn.
+    Through the split it is not there, and the pixel is whatever is
+    (clip_road sends such a material to the punch-through z-pass, so its
+    surface is not paid for as layers). Read from the graph and the
+    material's own programs, so an exported scene and one built by hand
+    answer alike."""
+    why = _see_through_by_alpha(mat)
+    if why is not None:
+        return why
+    if str(getattr(mat, 'blend_mode', 'INHERIT') or 'INHERIT') != 'ENV_HOLE' \
+            and material_discards(mat):
+        return DISCARD_REASON
+    return None
+
+
+def _see_through_by_alpha(mat):
+    """material_see_through's evidence apart from a discard: the
+    material's own alpha and its blend policy."""
     mode = str(getattr(mat, 'blend_mode', 'INHERIT') or 'INHERIT')
     if mode == 'ENV_HOLE':
         return None
@@ -875,7 +927,7 @@ def clip_road(mat):
 
     Returns (threshold, kind, node, sock_or_const, note) when the
     material's alpha resolves in the z-pass, else (None, None, None,
-    None, why). Two ways on:
+    None, why). Three ways on:
 
     - Alpha Mode CLIP, with a liftable chain (R211) -- the user asked.
     - Alpha Mode BLEND whose chain is PROVABLY binary (R213: the field
@@ -885,13 +937,31 @@ def clip_road(mat):
       road also sorts, caps layers, and refuses the GPU -- so the
       engine takes the fast road automatically. Old scenes' fur
       materials, built before Alpha Mode existed, are exactly this.
+    - R255: a material whose only cut is a Coded Shader's discard
+      (kind 'discard'). A fragment of it is there or it is not -- binary
+      by construction, and nothing else about it is see-through (no
+      alpha evidence, no blend policy: _see_through_by_alpha) -- so its
+      fragments are tested in the z-pass and the ones that stay join
+      the depth-buffered pass, where the split had them before the
+      discard counted. No alpha chain is lifted for it (its alpha is
+      whatever the opaque pass always shaded), which is why its surface
+      node is not asked for a plain alpha socket. A material that
+      discards AND has alpha of its own takes whichever road that alpha
+      takes, and its discard goes with it (render._promote_clip and the
+      layers both read it).
     """
     kind, nd, extra = clip_socket(mat)
     mode = str(getattr(mat, 'alpha_mode', 'BLEND'))
+    # (the cheap half first: this is asked per shading batch, and a
+    # material with no program answers it at once)
+    only_discard = material_discards(mat) \
+        and material_see_through(mat) == DISCARD_REASON
     if mode in ('CLIP', 'CLIP_BLEND'):
         # (R251 C031: Clip+Blend's opaque half rides the same road;
         # the note string stays 'Alpha Mode Clip')
         if kind is None:
+            if only_discard:
+                return 0.5, 'discard', None, 1.0, 'discard, detected'
             return None, None, None, None, str(extra)
         return (float(getattr(mat, 'alpha_clip', 0.5)), kind, nd, extra,
                 'Alpha Mode Clip')
@@ -899,4 +969,8 @@ def clip_road(mat):
         # any threshold strictly inside (0, 1) tests a 0/1 chain
         # identically; 0.5 is the canonical one
         return 0.5, kind, nd, extra, 'binary alpha, detected'
+    if only_discard:
+        # (the threshold tests the constant 1.0 of a fragment the split
+        # reads as opaque: any value in (0, 1] keeps it)
+        return 0.5, 'discard', None, 1.0, 'discard, detected'
     return None, None, None, None, 'Alpha Mode Blend'

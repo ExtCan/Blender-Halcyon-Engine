@@ -3997,6 +3997,44 @@ class ShadeJob:
             alpha = np.where(alpha >= st.alpha_threshold, alpha, 0.0)
         return alpha
 
+    @staticmethod
+    def _alpha_discard(alpha, discard):
+        """A fragment a Coded Shader discarded has no alpha. ONE
+        statement for every road that shades a fragment: the pixel
+        road's chain and the corner road's ALBEDO pass (shade_batch),
+        and through the pixel road the transparent layers and the ray
+        hits. `discard` is the batch's mask (GraphEvaluator.discard:
+        None when no program that can discard ran).
+
+        It runs LAST, after the alpha law: a discard is not an opacity,
+        it is whether the fragment is there. So nothing brings a
+        discarded fragment back -- not the Edge Opacity blend, not a
+        highlight's Transparency > Specular, not a Shadows Only
+        catcher's shadow -- and Transparency None, which ignores every
+        opacity, does not ignore it (as it does not ignore Cast Only,
+        an Env hole, or a Clip material at a constant alpha under its
+        threshold: scene.material_is_absent).
+
+        What the zero means is the road's own: in the opaque pass the
+        frame's alpha (the fragment owns its pixel by then, as one the
+        Alpha Threshold or the Screen Door dropped does); in a layer a
+        fragment that draws nothing and writes nothing; at a ray hit
+        nothing, a hit's colour is all a ray reads. The punch-through
+        z-pass asks the same mask before any of them (_promote_clip:
+        a discarded fragment is not promoted), which is where a
+        material whose only cut is its discard is resolved under Sorted
+        Blend and A-Buffer (scene.clip_road).
+
+        R255 (a Coded Shader's discard): this stood at the end of the
+        pixel road's chain as one line, and was dead -- the mask it read
+        was looked for where the evaluator never files one
+        (nodeeval.GraphEvaluator.discard says where it is now) -- and
+        the corner road's albedo pass, which returns before that line,
+        had none."""
+        if discard is None:
+            return alpha
+        return np.where(discard, np.float32(0.0), alpha)
+
     def _alpha_law(self, alpha, surf, ctx, st):
         """R253 (review): the ONE alpha law of the camera pass -- the
         punch-through clip, the Screen Door compare, Transparency None
@@ -4165,12 +4203,20 @@ class ShadeJob:
             ev = GraphEvaluator(mat.graph, ctx, self.textures, mat.programs)
             cl, disp = ev.evaluate_surface()
             self.unsupported.update(ev.unsupported)
-            discard = ev.cache.get('__discard')
+            # R255: the fragments a Coded Shader discarded, a bool per
+            # fragment (None: no program that can discard ran). This
+            # read `ev.cache.get('__discard')`, a key that cache never
+            # holds, so it was None for every material
+            discard = ev.discard
         vote = (lambda: self.lobe_rank(mat)) if mat is not None else None
         if mat is not None and mat.shadeless:
             surf, model, nrm = closure_to_surface(cl, ctx, st, mat, vote)
             rgb = surf.diffuse * surf.diffuse_level[:, None] + surf.emission
-            return np.concatenate([rgb, surf.opacity[:, None]], 1).astype(np.float32)
+            # (the early path hands on the raw Opacity -- no step of the
+            # alpha chain below runs for it -- and a discarded fragment
+            # is not there on this path either)
+            _op = self._alpha_discard(surf.opacity, discard)
+            return np.concatenate([rgb, _op[:, None]], 1).astype(np.float32)
 
         surf, model, nrm = closure_to_surface(cl, ctx, st, mat, vote)
         # Gouraud/flat split (see _shade_interpolated): hardware of the
@@ -4202,6 +4248,15 @@ class ShadeJob:
                 _op = np.where(surf.alpha_steps > 0.5,
                                np.floor(_op * _as + 0.5) / _as, _op)
             _op = self._alpha_law(np.asarray(_op, np.float32), surf, ctx, st)
+            # R255 (a Coded Shader's discard): ...and last, where the
+            # pixel road has it. This pass returns before that road's
+            # statement, so at the Vertex and Face rates, and under
+            # every console shading model at any rate, a discard would
+            # have cut nothing even with its mask in hand. The corner
+            # road's alpha is this pass's, per fragment: the decal
+            # combines read it, and a fragment its program discarded
+            # hands them none
+            _op = self._alpha_discard(_op, discard)
             return np.concatenate(
                 [alb, _op[:, None]], axis=1).astype(np.float32)
         if rate_mode == 'LIGHT':
@@ -4353,8 +4408,9 @@ class ShadeJob:
             # Shadow > Cast Only: invisible to the CAMERA, while shadow
             # maps and secondary rays keep seeing the geometry
             alpha = np.where(surf.cast_only > 0.5, 0.0, alpha)
-        if discard is not None:
-            alpha = np.where(np.asarray(discard).reshape(-1)[:alpha.size], 0.0, alpha)
+        # a fragment its Coded Shader discarded is not there: after the
+        # law and every step that could hand an alpha back
+        alpha = self._alpha_discard(alpha, discard)
         # R164: MA_OBCOLOR modulates the WHOLE combined at the very
         # end of shade_lamp_loop (after emit and spec joined), alpha
         # under transparency -- and an SSS material with its tree
@@ -6424,6 +6480,11 @@ def render(scene, settings=None, progress=None, band=None):
                   'promoted off the blend road automatically; the '
                   'picture is identical, the layers and their cap '
                   'are not paid')
+        for _nm in (_cl.get('discards') or ()):
+            print(f"[Halcyon] punch-through: '{_nm}' is cut by a Coded "
+                  "Shader's discard alone -- each fragment is asked in "
+                  'the z-pass, and the ones that stay join the '
+                  'depth-buffered pass; no layer is paid for it')
         for _nm, _why in (_cl.get('refused') or {}).items():
             print(f"[Halcyon] punch-through: '{_nm}' stays on the "
                   f'blend road -- {_why}')
@@ -8780,6 +8841,13 @@ def _split_by_alpha(scene, mesh, st=None):
     and then never shading it is what made both modes render nothing.
     """
     LAST_SPLIT.clear()
+    # R255: ...and the punch-through instrument with it. LAST_CLIP was
+    # cleared only by a frame that RAN the clip stage (_clip_partition),
+    # or one that resolved a material by absence (below), so an Opaque
+    # or Screen Door frame after a Sorted Blend one printed the earlier
+    # frame's `punch-through:` lines as its own. Found when a discard
+    # gave those lines one more to repeat; older than 1.93
+    LAST_CLIP.clear()
     if mesh.mat_index is None:
         return None, np.zeros(0, np.int32)
     from .scene import material_is_absent as _absent
@@ -8887,7 +8955,7 @@ def _clip_partition(scene, mesh, st, transparent, affine=False):
         LAST_CLIP['absent'] = absent
     if transparent is None or transparent.size == 0:
         return None, transparent, {}
-    plans, refused, auto = {}, {}, []
+    plans, refused, auto, cut_only = {}, {}, [], []
     for i, m in enumerate(scene.materials):
         name = str(getattr(m, 'name', None) or f'material {i}')
         thr, kind, nd, extra, note = clip_road(m)
@@ -8909,7 +8977,13 @@ def _clip_partition(scene, mesh, st, transparent, affine=False):
             # IDENTICAL picture, so it takes the fast road unasked.
             # Old scenes' fur materials are exactly this
             auto.append(name)
-    LAST_CLIP.update(refused=refused, materials=len(plans), auto=auto)
+        elif note == 'discard, detected':
+            # R255: a material whose only cut is a Coded Shader's
+            # discard -- there or not, fragment by fragment, so the
+            # z-pass resolves it and its surface is never layered
+            cut_only.append(name)
+    LAST_CLIP.update(refused=refused, materials=len(plans), auto=auto,
+                     discards=cut_only)
     if not plans:
         return None, transparent, plans
     mi = np.clip(mesh.mat_index[transparent], 0,
@@ -9070,17 +9144,26 @@ def _clip_fingerprint(scene, clip_tris, plans, reads=None):
     # state's triangles (see the key in `render`): two different sets of
     # punch-through triangles of one size, swapped between the stride's
     # samples, shared it
+    from .scene import material_discards
     parts = [int(clip_tris.size), M.content_digest(clip_tris)]
     for mi in sorted(plans):
         kind, nd, extra, thr = plans[mi]
         mat = scene.materials[mi]
-        if kind == 'const':
+        # R255 (a Coded Shader's discard): a material a program can
+        # discard is resolved by its whole SURFACE (_promote_clip), so
+        # what is described is everything behind its output node -- the
+        # Displacement's chain as well as the Surface's, and a 'discard'
+        # plan, which lifts no alpha chain, has no other root
+        cut = material_discards(mat)
+        if kind == 'const' and not cut:
             sig = float(extra)
         else:
             g = getattr(mat, 'graph', None) or {}
             nodes = g.get('nodes', {}) or {}
             bits = []
-            stack = [(nd.get('id'), None)]
+            stack = [(nd.get('id'), None)] if kind == 'node' else []
+            if cut:
+                stack.append((g.get('output'), None))
             seen = set()
             while stack:
                 nid, _o = stack.pop()
@@ -9108,6 +9191,8 @@ def _clip_fingerprint(scene, clip_tris, plans, reads=None):
                     if sk.get('link'):
                         stack.append((sk['link'][0], None))
             sig = hash(repr(sorted(bits)))
+            if kind != 'node':
+                sig = (float(extra), sig)
         parts.append((mi, kind, float(thr), sig))
     return tuple(parts)
 
@@ -9234,9 +9319,25 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
     thr_of = np.zeros(max(len(job.scene.materials), 1), np.float32)
     for mi, (_k, _n, _x, t_) in plans.items():
         thr_of[mi] = max(float(t_), 1e-6)
+    # R255 (a Coded Shader's discard): the materials of this pass whose
+    # fragments a program can discard (scene.material_discards). Such a
+    # fragment is asked for its discard here as well as for its alpha,
+    # and one that is discarded is not promoted -- "promoted visibility
+    # must agree with the shaded alpha" (below), and the shading says a
+    # discarded fragment has none (ShadeJob._alpha_discard). The mask is
+    # the shading's own: the SURFACE evaluated over the whole context
+    # (GraphEvaluator.evaluate_surface, which runs every program the
+    # surface reaches), since a discard need not sit on the alpha chain
+    # at all -- `if (...) discard;` in the program that colours the
+    # material is the ordinary case. So these materials take no lean
+    # context, and cost a surface evaluation per fragment offered where
+    # the others cost an alpha chain
+    from .scene import material_discards as _discards
+    cuts = frozenset(mi for mi in plans
+                     if _discards(job.scene.materials[mi]))
     lean = {}
     for mi, (kind, nd, extra, _t) in plans.items():
-        if kind == 'node':
+        if kind == 'node' and mi not in cuts:
             mat = job.scene.materials[mi]
             lean[mi] = _chain_attr_needs(getattr(mat, 'graph', None),
                                          nd, str(extra))
@@ -9252,7 +9353,32 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
             idx = np.nonzero(mat_f == mi)[0]
             if idx.size == 0:
                 continue
-            if kind == 'const':
+            gone = None
+            if mi in cuts:
+                # the discard first, over the full context; a 'node'
+                # plan's alpha is read off the same evaluation (the
+                # chain is the surface's own, evaluated once)
+                mat = job.scene.materials[mi]
+                graph = getattr(mat, 'graph', None)
+                gone = np.zeros(idx.size, bool)
+                a = np.full(idx.size, float(extra) if kind != 'node'
+                            else 0.0, np.float32)
+                stats['evaluated'] += int(idx.size)
+                for s0 in range(0, int(idx.size), int(MAX_CHUNK)):
+                    e0 = min(s0 + int(MAX_CHUNK), int(idx.size))
+                    sub = idx[s0:e0]
+                    ctx = job.context(tri_ids[sub], bary[sub], px[sub],
+                                      py[sub], front[sub], None, 0, True)
+                    ev = GraphEvaluator(graph, ctx, job.textures,
+                                        getattr(mat, 'programs', None))
+                    if kind == 'node':
+                        a[s0:e0] = np.asarray(
+                            ev.input(nd, str(extra), VALUE),
+                            np.float32).reshape(-1)
+                    ev.evaluate_surface()
+                    if ev.discard is not None:
+                        gone[s0:e0] = ev.discard
+            elif kind != 'node':
                 a = np.full(idx.size, float(extra), np.float32)
             else:
                 mat = job.scene.materials[mi]
@@ -9303,6 +9429,10 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
             # (ShadeJob._alpha_cutoff: the roads' own statement)
             a = ShadeJob._alpha_cutoff(a, st)
             keep[idx] = a >= thr_of[mi]
+            if gone is not None:
+                # ...and a fragment its program discarded is not there,
+                # whatever its alpha says (the shading's last word)
+                keep[idx] &= ~gone
         return keep
 
     # near-first depth-ordered chunks: the clip z tightens between

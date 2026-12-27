@@ -53,6 +53,16 @@ class Program:
     def input_names(self):
         return sorted({b for _, _, b in self.inputs})
 
+    @property
+    def discards(self):
+        """Whether a run can discard a lane at all: a `discard` statement
+        the entry point reaches (Interpreter.reaches_discard, read from
+        the tree). What the renderer asks before it reads the mask `run`
+        returns: a program that cannot discard hands the shading no mask,
+        and one that can is a cut-out on every road that draws it
+        (core/nodeeval.n_halcyon_code, core/scene.material_discards)."""
+        return bool(getattr(getattr(self, 'interp', None), 'discards', False))
+
     # ------------------------------------------------------------------- run
     def __getstate__(self):
         """Neither the interpreter's closure nor its tree pickles usefully, but

@@ -95,6 +95,8 @@ def run_tests():
     from . import test_r255_principled
     # R255: the Alpha Threshold at every shading rate, on both devices
     from . import test_r255_alpha_threshold
+    # R255: a Coded Shader's discard reaches the frame, on every road
+    from . import test_r255_discard
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -364,6 +366,11 @@ def run_tests():
     print('R255 ALPHA THRESHOLD (THE HARD CUTOFF AT EVERY SHADING RATE)')
     print('=' * 66)
     rc |= test_r255_alpha_threshold.main()
+    print()
+    print('=' * 66)
+    print("R255 DISCARD (A CODED SHADER'S DISCARD ON EVERY ROAD)")
+    print('=' * 66)
+    rc |= test_r255_discard.main()
     return rc
 
 

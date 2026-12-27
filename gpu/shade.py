@@ -79,6 +79,7 @@ from ..core import shading as _SHM
 from ..core import reyes as REYES        # R251 C119 (MAT-B)
 from ..core.mathx import content_digest as _content_digest
 from ..core.mathx import held_digest as _held_digest
+from ..core.scene import material_discards as _material_discards
 # R251 (LIGHT-B2): SEGA_MODEL2 / SEGA_MODEL3 are their rates (FACE /
 # VERTEX, render.RATE_FOR_MODEL): the corner road is the machine on
 # both devices and a PIXEL-rate request refuses here by name
@@ -249,8 +250,39 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
         if ev.unsupported:
             return None, None, ('nodes the evaluator itself does not know: '
                                 + ', '.join(sorted(ev.unsupported)))
-        if ev.cache.get('__discard') is not None:
-            return None, None, 'the material discards fragments'
+        if not secondary and ev.discard is not None:
+            # R255 (a Coded Shader's discard): no frame pass and no
+            # layer pass carries a discard, and the CPU cuts the alpha
+            # of every fragment a program discards (render.ShadeJob.
+            # _alpha_discard), so a material a program CAN discard
+            # shades on the CPU, by name. The mask is not asked for its
+            # sixteen fragments -- a conditional discard that spares
+            # every one of them still cuts the frame -- but for
+            # EXISTING: the evaluator holds one exactly when a program
+            # that can discard is behind the surface (it runs each of
+            # them for the batch, and only such a program hands a mask
+            # on: nodeeval.GraphEvaluator.settle_discards,
+            # n_halcyon_code). That is the graph's answer and the
+            # programs', the one scene.material_discards gives without
+            # a batch and the plan signature keeps (_mat_sig).
+            #
+            # This was `ev.cache.get('__discard') is not None`, a key
+            # the evaluator's cache never holds: the refusal could not
+            # fire, and neither could the cut it stood for, so the two
+            # devices agreed on a picture with no discard in it. The
+            # emitter's own refusal (emit._port_code_node: the word in
+            # the source it would inline) only ever met a program on a
+            # chain the pass EMITS; one behind a socket the pass bakes
+            # -- an Ambient, a Reflection -- never reached it.
+            #
+            # A secondary (hit) pass is not asked: every consumer of a
+            # hit's colour reads rgb only, on both devices, so a discard
+            # cannot reach the picture through it (the alpha fields'
+            # own rule below)
+            return None, None, (
+                'the material discards fragments: a Coded Shader\'s '
+                '`discard` cuts fragment by fragment, and no frame pass '
+                'carries one -- this material shades on the CPU exactly')
         if disp is not None and st.displacement_scale > 0.0:
             return None, None, 'displacement moves the shading normal'
         # the frame pass emits ONE per-pixel colour chain and feeds it to
@@ -1303,6 +1335,15 @@ def _mat_sig(m):
             (round(float(getattr(m, 'alpha_clip', 0.5)), 6)
              if str(getattr(m, 'alpha_mode', 'BLEND')) != 'BLEND' else None),
             bool(getattr(m, 'has_alpha', False)),
+            # R255 (a Coded Shader's discard): whether a program can
+            # discard a fragment of the material, which the probe
+            # refuses on and the see-through split reads. The answer is
+            # the PROGRAMS', and they are the material's, not the
+            # graph's: a graph that does not carry its node's source (one
+            # built by hand) hashes the same below whatever was compiled
+            # for it, so a program swapped for one that discards would
+            # have been drawn by the plan of the one that did not
+            _material_discards(m),
             hash(repr(graph)) if graph else None)
 
 
