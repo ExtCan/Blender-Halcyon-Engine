@@ -28,19 +28,22 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   shaded on the card at all. It has one now, and testing it turned up blends
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
-  are `tests/test_r255_realtime.py` (82 tests) and
-  `tests/test_r255_principled.py` (17 tests), registered in
+  are `tests/test_r255_realtime.py` (82 tests),
+  `tests/test_r255_principled.py` (17 tests) and
+  `tests/test_r255_alpha_threshold.py` (11 tests), registered in
   `tests/run_all.py`. The whole suite on this tree:
-  16,178 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,399 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,210 checks in all).
+  before (16,431 checks in all; fifteen of them are the GLSL reference
+  compiler's, and are notes on a machine without one).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
-  here), "What reading the fixes found" (the fixes were reviewed too),
-  "What changes when you update" and "Not right yet". The numbers were
-  measured on
+  here), "What reading the fixes found" (the fixes were reviewed too), "The
+  Alpha Threshold at every shading rate" (the one question those readings
+  left open, answered), "What changes when you update" and "Not right yet".
+  The numbers were measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
   the strict GLSL front-end and its simulator behind `tests/fakedevice` --
@@ -251,13 +254,15 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   stayed at 1 drew 0.56 to 0.64 from the CPU device's frame under those
   three models, and under Screen Door a master at Opacity 0.5 drew 0.90 from
   it. Older than this round for every node but the Principled; all take the
-  CPU's picture now. Three more things about that Screen Door bit were the
+  CPU's picture now. Two more things about that Screen Door bit were the
   driver's own and are the CPU's now, each older than this round: a
   Clip+Blend material keeps its alpha under the threshold and is stippled
-  by it (it was dropped whole, at every rate); at the vertex and face rates
-  no Alpha Threshold is applied, as on the CPU's corner road; and a Model 3
-  node's alpha levels, which nothing on the card reads, send their material
-  to the CPU by name.
+  by it (it was dropped whole, at every rate); and a Model 3 node's alpha
+  levels, which nothing on the card reads, send their material to the CPU
+  by name. A third went the other way: the pass applied the Alpha Threshold
+  at the vertex and face rates where the CPU's corner road applied none,
+  and there it is the CPU that moved (see "The Alpha Threshold at every
+  shading rate").
 - **A REYES Shading Rate no longer snaps a vertex- or face-rate material's
   barycentrics.** The CPU snaps on its pixel-rate road alone; the pass did
   so in its corner-rate passes as well, 0.76 to 1.63 from the CPU's frame
@@ -507,7 +512,9 @@ its fix. The write-up's section 6b has the measurements.
   Screen Door the pass's stipple was not the CPU's for a Clip+Blend
   material (69 pixels), for the Model 3 node's alpha levels (10) and for
   an Alpha Threshold on the corner road (50): followed, or refused by
-  name. A REYES Shading Rate snapped a vertex- or face-rate material's
+  name -- but for the threshold, where the pass had been right and the
+  CPU's road is what changed (the next section). A REYES Shading Rate
+  snapped a vertex- or face-rate material's
   barycentrics on the card alone (0.76 to 1.63 apart). And a Mix Shader
   with one empty socket had gone back to falling over with a Python error
   for a reason.
@@ -566,13 +573,120 @@ colour sits exactly on a half step of the texel under Decal by texel alpha
 at the Face rate (the same on 1.92.0: see "Not right yet"). On
 the tree this reading began with, seven engaged apart, by up to 2.8.
 
+#### The Alpha Threshold at every shading rate (both devices)
+
+The readings left one question open and filed it under "Not right yet":
+the render's Alpha Threshold did nothing at the Vertex and Face shading
+rates, nor at any rate under a console shading model, and the GPU's pass
+had been made to follow the CPU there. It is answered: the cutoff applies
+at every rate, on both devices. `tests/test_r255_alpha_threshold.py` holds
+it (11 tests; each fails on the tree the readings left, and each of
+seventeen mutants of the change fails one of them).
+
+- **A material under the Alpha Threshold is dropped at every shading rate.**
+  The threshold is a hard cutoff: an Opacity under it counts as none, before
+  the punch-through clip and the stipple read it. The CPU's pixel road ran
+  it. Its corner road -- the Vertex and Face rates, and every console
+  shading model at any rate, whose combine needs the light and the albedo
+  apart -- takes its alpha from the albedo pass, and that pass went from
+  the Opacity straight to the alpha law. Under Screen Door, where that
+  alpha decides which pixels of a surface are kept, the demo Ball at
+  Opacity 0.3 under a threshold of 0.5 was dropped on all 152 of its
+  pixels at the Pixel rate and kept on the stipple's 50 at every other
+  (46 under the N64's noise pattern); an Alpha Clip material at that
+  Opacity, above its own Clip Threshold of 0.2, was drawn solid on all 152.
+  Both are gone at every rate now, and the frame's alpha plane is the Pixel
+  rate's bit for bit: at the Vertex and Face rates, for a Gouraud and a
+  Flat material at the Pixel rate, under PS1 Modulate, the DS decal and
+  the N64 blend. At or above the threshold nothing moved: those frames are
+  the frames without one, bit for bit.
+- **Why this way round.** The dial says so: "below this a pixel is dropped
+  outright", with no rate in it, and it was made live in the first place
+  because a slider that silently does nothing is worse than none. The
+  record says so: 1.92's review gave the corner road the pixel road's alpha
+  law, factored out as the one law of the camera pass, and the cutoff, a
+  few lines above that law, was left behind by the factoring. A
+  see-through material's layers shade per pixel at every rate, so under
+  Sorted Blend and A-Buffer the same Gouraud material was already cut; a
+  threshold that held in the layers and not in the opaque pass was an
+  omission, not a rule. And the machines say so: the alpha test of every
+  one this engine imitates is per fragment, after the texture, whatever
+  the polygon's shading (the N64's alpha compare, the DS's alpha test, the
+  GS's, a Voodoo's, OpenGL's and Direct3D's, the Dreamcast's punch-through
+  list; a PlayStation texel of 0000 is skipped under flat and Gouraud
+  alike). What a Gouraud polygon interpolates is its light, never whether
+  a texel is there -- which is the corner road's own rule for alpha.
+- **One statement, three callers.** `core/render.ShadeJob._alpha_cutoff` is
+  the pixel road's statement (the same bits), and the corner road's albedo
+  pass and the punch-through z-pass call it too. It runs first, on the
+  clamped Opacity: before the alpha law, as on the pixel road, and before
+  the Model 3 node's alpha levels, so that one number is tested on every
+  road and a fragment is there on all of them or on none (Opacity 0.49
+  rounds up to the level at 0.5 and is cut under a threshold of 0.5 all the
+  same; it kept 76 of 152 pixels).
+- **The decal shading models read the alpha that survived.** Decal
+  (Nintendo DS), Decal by texel alpha and Blend by texel alpha (N64) are
+  handed no alpha by a fragment the cutoff took: its colour is the colour
+  at Opacity 0, where it was the kept pixels' (up to 0.90 apart on those
+  50).
+- **The GPU's frame pass applies the cutoff at every rate again.** It did on
+  1.92.0, where the CPU's corner road did not (alpha 1.0 apart on the 50
+  pixels); the reading of the fixes closed that gap from the driver's
+  side, leaving the cutoff out of vertex- and face-rate passes. It is back
+  (`gpu/material._stipple_alpha_lines`, which asks about no rate now), and
+  the two devices agree on the cut picture: no pixel of the Ball kept by
+  either in any row above, and the same frame under the N64's noise
+  pattern and for an Alpha Clip and a Clip+Blend material between the two
+  thresholds. The Khronos reference compiler takes every pass text of
+  those frames.
+- **Outside Screen Door, what the cutoff would cut in the opaque pass
+  shades on the CPU, by name.** There the frame pass writes no alpha of its
+  own -- the readback says 1.0 at every covered pixel, and a decal combine
+  is handed 1.0 -- on the strength of the Opacity being inert or of the
+  punch-through z-pass having tested the fragment. An Alpha Clip material
+  the split leaves in the opaque pass (nothing flagged it see-through: the
+  exporter flags an Opacity that is linked or below 0.999, a scene built
+  by hand may not) was let through on the z-pass's word without ever
+  meeting it. At an Opacity above its Clip Threshold and under the
+  render's, the CPU says alpha 0 and the pass said 1: on the whole object
+  at the Pixel rate (152 pixels, on 1.92.0 too), and at the corner rates
+  from the moment their road had the cutoff. Such a material is refused
+  (`the material's Opacity is under the Alpha Threshold in the opaque
+  pass`), and so is an Opacity within 0.0001 of 1 under a threshold above
+  it. A see-through material is not asked: the z-pass tests it with the
+  same statement.
+- **A moved Clip Threshold is a new plan (Device: GPU).** Found by this
+  change's tests and older than 1.93: the Clip Threshold is a literal of
+  the Screen Door chain and was in no plan signature, so a material's Clip
+  Threshold moved under a still scene was drawn by the plan of the old
+  value. From 0.5 to 0.2 at Opacity 0.4 the driver dropped all 152 pixels
+  of the Ball where the CPU device draws it solid, on 1.92.0 too. It is in
+  the signature (for the two alpha modes that read it), with the
+  see-through flag the gate above asks.
+
 #### What changes when you update
 
-- **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
-  stale one that is now fresh: with a still camera, a material edit that
-  swapped which small pieces are opaque (one Alpha Clip plate hidden, another
-  shown) could be served the G-buffer from before the edit, at rest and on a
-  repeated F12, on both devices. The cache's key reads the whole subset now.
+- **Pictures on Device: CPU: one kind changes, in a scene that sets an
+  Alpha Threshold** (the default is 0, off, and no shipped preset sets one).
+  A material whose Opacity is under the threshold, shading at the Vertex or
+  Face rate or under a console shading model at any rate, took no notice of
+  the threshold and is cut by it now, as it always was at the Pixel rate.
+  Under Screen Door it is dropped on every pixel where it kept the
+  stipple's share, and under the three decal shading models those pixels
+  change colour. Under Sorted Blend and A-Buffer an exported scene does not
+  move (a see-through material's layers were cut at every rate already);
+  what moves is the alpha that a material left in the opaque pass writes to
+  the frame. Under Transparency None nothing moves, and neither does any
+  material at or above the threshold, in any mode. To keep the old picture,
+  set the Alpha Threshold under the material's Opacity, or to 0. Device:
+  GPU dropped such a material at those rates on 1.92.0 wherever its frame
+  shaded on the card, and drops it again.
+- **Other pictures on Device: CPU: none**, at F12 or in the viewport -- but
+  for a stale one that is now fresh: with a still camera, a material edit
+  that swapped which small pieces are opaque (one Alpha Clip plate hidden,
+  another shown) could be served the G-buffer from before the edit, at rest
+  and on a repeated F12, on both devices. The cache's key reads the whole
+  subset now.
 - **Pictures on Device: GPU, at F12 and at rest: two kinds of material change
   road.** A Principled material inside the fences above shades on the card
   where its frame shaded on the CPU; the simulator's frame is within 0.00001
@@ -626,7 +740,8 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
 - **Textures, and cut-outs, on Device: GPU and at rest.** A texture
   painted while a frame is at rest shows on the next frame on both
   devices; so does an Alpha Threshold, an alpha texture or a Generated
-  image changed under a still camera. Each of these could keep the
+  image changed under a still camera, and on Device: GPU a material's
+  Clip Threshold moved under Screen Door. Each of these could keep the
   picture from before the change.
 - **The console** names, once each, why a frame navigates on drafts.
 
@@ -669,15 +784,37 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
   the sixteen fragments see one value, the frame engages with it, and the
   plan outlives the view it was made from. A standing risk since 1.92's
   entry, not closed here.
-- **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
-  at any rate under a console shading model** (their combine runs on the
-  same corner road).
-  The CPU's corner road takes its alpha from the albedo pass, which applies
-  the alpha law without the hard cutoff its pixel road applies first. Older
-  than this round, found by its tests, and left: it is a question about the
-  CPU's pictures. (The GPU's pass did apply the cutoff there, so the two
-  devices disagreed under Screen Door; it draws what the CPU draws now. No
-  shipped preset sets a threshold.)
+- **Edge Opacity does nothing at the Vertex and Face shading rates under
+  Screen Door, nor at any rate under a console shading model** (their
+  combine runs on the same corner road). That road's albedo pass runs the
+  Alpha Threshold and the alpha law and returns before every other step of
+  the pixel road's alpha chain: the Edge Opacity blend at the silhouette
+  (the alpha of 12 pixels of the demo Ball differs between the Pixel and
+  the Vertex rate at Edge Opacity 0.1), and the Blender Internal node's
+  Transparency Fresnel (66 pixels), Shadows Only (136) and Cast Only (all
+  152). Under Sorted Blend and A-Buffer such a material is see-through and
+  its layers shade per pixel at every rate, so it is Screen Door's opaque
+  pass that differs. Older than this round, found beside the threshold,
+  and left: it is the same question about the CPU's pictures, and more
+  than one statement moved (the Edge blend and the Fresnel read the bent
+  normal, the catcher the lamps' shadow, and the albedo pass computes
+  neither). The two devices agree on three of the four, because the frame
+  pass refuses an Edge Opacity, a Shadows Only and a Cast Only material by
+  name.
+- **A Transparency Fresnel material under Screen Door is another picture on
+  Device: GPU at the Pixel rate.** The CPU's pixel road replaces the alpha
+  by the Blender Internal node's Transparency Fresnel before the stipple;
+  the frame pass engages and stipples the Opacity socket. Alpha 1.0 apart
+  on 66 pixels of the demo Ball at Fresnel 2.0, on 1.92.0 too (none at
+  the Vertex rate, where neither device applies it: the item above). Found
+  while measuring that item, and left: the pass's Screen Door chain needs
+  the Fresnel term its layer chain has, or the material a refusal by name.
+- **A Coded Shader's `discard` does not reach the frame.** The compiler
+  returns the discard mask and the node hands it on, but the shading looks
+  for it under a key the node evaluator never writes, so no alpha is cut:
+  142 of the demo Ball's 152 fragments discard in the program and the
+  frame keeps every one. As old as the node, found building a probe for
+  the items above, and left.
 - **A decal shading model can land one 8-bit step from the CPU device**
   (0.004) where a blended colour sits exactly on a half step of the 8-bit
   texel: the two devices round that tie their own way. Two of 1,080
