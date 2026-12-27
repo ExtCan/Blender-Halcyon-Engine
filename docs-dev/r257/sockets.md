@@ -20,9 +20,11 @@ Both are fixed. Each turned out to be wider than the look that found it,
 so most of this file is the measuring: the first sits in the pass that all
 seven master-family shaders share, the second in the one conversion under
 every number socket of every node. Measuring them found four more things
-in the same two places (2c, 2g, 2i, 2j): three are part of the fix, and one
--- Vector Math's Multiply Add, an operation the CPU device does not have --
-is fenced by name. What was measured and NOT changed is section 3.
+in the same two places (2c, 2g, 2i, 2j): three are part of the fix, and the
+fourth -- Vector Math's Multiply Add, an operation the CPU device did not
+have -- was first fenced by name and then, on the answer "Fix Multiply
+Add", taught to the CPU device (2i). What was measured and NOT changed is
+section 3.
 
 **Roads checked, and the one that was not.** Everything here was measured
 headless: the CPU device through `core/render.render`, and the GPU device
@@ -42,10 +44,11 @@ The bar is `TOL = 1e-4`, the one `tests/test_r255_principled.py` set. Every
 before-and-after pair below is the same script run on a checkout of HEAD
 and on this tree.
 
-On Device: CPU no picture changes: no file under `core/` is touched. On
+On Device: CPU one picture changes, and it was asked for: a material whose
+Vector Math node is set to Multiply Add (2i). One statement of
+`core/nodeeval.py` is new and nothing else under `core/` is touched. On
 Device: GPU the pictures change for the looks of sections 1 and 2, to the
-CPU device's, and one kind of material that shaded on the card now refuses
-(2i).
+CPU device's.
 
 ## 1. The alpha the decal combines read
 
@@ -305,7 +308,9 @@ are the same `sqrt(max(sum, 0))`), `Vector` under a scalar one is
 result, as before. `e_hair_info` returns `vec4(hal_N, 1.0)` for Tangent
 Normal.
 
-After these three the audit of 2b has no odd row left (2,100 runs).
+After these three the audit of 2b has no odd row left (2,100 runs; 2,066
+on the final tree, where Multiply Add is emitted again and is typed as
+the evaluator returns it).
 
 ### 2d. The sinks: every number socket of every node
 
@@ -314,7 +319,9 @@ of the 193 node types, every socket either device reads was found by
 instrumenting the two readers, the node was built with those sockets at
 made-up values, and Texture Coordinate's UV was wired into one socket at a
 time, the node's output driving a Halcyon Shader's Diffuse Color (or the
-Surface, for a shader node). 938 rows on each tree, 32 x 24:
+Surface, for a shader node). 938 rows on each tree, 32 x 24 ("this tree"
+here is the tree after 2c alone, so that the two differ by the conversion
+and nothing else):
 
 | the socket | apart on HEAD, the CPU's frame now | the CPU's frame on both | refused on both | apart on both |
 | --- | --- | --- | --- | --- |
@@ -345,7 +352,8 @@ Surface, for a shader node). 938 rows on each tree, 32 x 24:
   devices' fallbacks for a missing socket differ (a colour's alpha is 0 on
   one and 1 on the other). All but five of those 29 rows are on eight nodes
   whose control is already apart with nothing wired, or are Vector Math's
-  Multiply Add (2i). The other five are Max Gradient's and Max Swirl's
+  Multiply Add, which 2i then dealt with. The other five are Max
+  Gradient's and Max Swirl's
   colour sockets: rebuilt with their real socket lists
   (`nodes/max_nodes.SPECS`), with an RGB node, an image or the UV on a
   colour socket, both are within 6.6e-06 of the CPU's frame, as are Max
@@ -420,29 +428,53 @@ socket's own. Vector Math's Value under Add and a second Vector Math set to
 Length reading its Vector are likewise one frame on each device
 (`test_v3`).
 
-### 2i. Vector Math, Multiply Add: refused by name
+### 2i. Vector Math's Multiply Add: fenced, then fixed on the CPU device
 
 After 2c one operation was still apart: Multiply Add, 0.44 on a number
-socket and 0.73 as a colour, on both trees. `n_vector_math` has no branch
-for it; the operation falls to the last one (`out_v = a`) and the node
-hands its first vector on. `e_vector_math` drew `a * b + c`.
+socket and 0.73 as a colour, on both trees. `n_vector_math` had no branch
+for it; the operation fell to the last one (`out_v = a`) and the node
+handed its first vector on. `e_vector_math` drew `a * b + c`.
 
 Blender's operation is `a * b + c`, so the card was the one drawing
-Blender's picture and the CPU device is the one that is wrong. But the
-house rule is that the GPU device draws the CPU device's picture, and this
-round was not to change a CPU picture. So the pass stands down:
+Blender's picture and the CPU device the one that was wrong. But the house
+rule is that the GPU device draws the CPU device's picture, and the brief
+was that no CPU picture changes. So the first answer was a fence: the pass
+stood down by name ("VectorMath MULTIPLY_ADD: the evaluator has no Multiply
+Add and hands the first vector on"), the frame was the CPU's bit for bit,
+and the question went back: teach the CPU device the operation, which
+changes its pictures of such materials? The answer was "Fix Multiply Add".
 
-```
-VectorMath MULTIPLY_ADD: the evaluator has no Multiply Add and hands the
-first vector on, so the material shades on the CPU
+So `n_vector_math` has the branch now,
+
+```python
+elif op == 'MULTIPLY_ADD':
+    out_v = a * b + c
 ```
 
-and the frame is the CPU's bit for bit (`test_v4`, which also pins the
-evaluator's answer so that whoever teaches it the operation is told to lift
-the refusal). Mirroring the CPU on the card instead would have drawn the
-same picture without the refusal, and would have gone wrong silently the
-day the evaluator is repaired. The scalar Math node has the operation on
-both devices.
+and `e_vector_math` emits the same statement again, the refusal gone. Its
+Value output is the length of the result, as for every vector operation
+(2c).
+
+| look | the two devices | against a Multiply node feeding an Add node |
+| --- | --- | --- |
+| Vector on Diffuse Color | 6.2e-06 apart | the same frame, bit for bit, on each device |
+| Vector on Diffuse Level | 6.2e-06 | the same |
+| Value on Diffuse Level | 6.4e-06 | the same |
+| Value on Diffuse Color | 6.4e-06 | the same |
+| all three vectors linked (UV, Generated, Normal), on Diffuse Color | 6.7e-06 | |
+| Value through a Math node, on Diffuse Level | 6.2e-06 | |
+
+The second column is the proof that the new statement is that operation
+and no other: two nodes that both devices already computed draw the frame
+the one node draws now, to the bit (`test_v4`).
+
+**What moves on Device: CPU.** The test object's frame with the node's
+Vector on Diffuse Color moves by 0.73 on 152 pixels; with its Vector on
+Diffuse Level by 0.10 on 134, with its Value there by 0.44 on 135. The
+same three graphs with the node set to Multiply are the same bits before
+and after. That is the whole of the CPU device's change: one branch of one
+node, reached by one value of one property. The scalar Math node had the
+operation on both devices already.
 
 ### 2j. The Principled BSDF's fence, lifted
 
@@ -469,7 +501,6 @@ of 2b in the suite, so that fence is a net under a net.
 
 | what | measured | why it is left |
 | --- | --- | --- |
-| **Vector Math's Multiply Add on Device: CPU** passes its first vector through | 2i | A CPU picture. The GPU refusal is one branch to lift when the evaluator learns the operation |
 | **The decal types read the polygon's alpha, not the texel's**, on both devices | 1f | A CPU picture, and a question of intent |
 | **A Max Raytrace material with a per-pixel Glossiness** | 0.0080, 0.0067 and 0.0026 apart on one pixel with the UV's first component times 1, 10 and 40; 1.8e-05 times 100; 0.0044 on 34 pixels with the UV's mean. The same on HEAD and on this tree, with number nodes alone | Not a conversion (2h). The Halcyon Shader's and Max Standard's Glossiness agree (1.2e-05 and 6.0e-07) |
 | The sweep's controls that are apart with nothing wired (eight made-up nodes), and a Max Blend, Composite, Double Sided, Shellac or Top/Bottom with no material wired into it (1.9 apart) | 2d | Made-up nodes. The two that were rebuilt with real sockets agree; the Max compounds with nothing wired were not looked into (R255 lists a Max Composite with an empty Base) |
@@ -479,7 +510,8 @@ of 2b in the suite, so that fence is a net under a net.
 ## A random sweep
 
 Hand-picked looks find what one thinks of. 320 cases, two seeds, each on
-HEAD and on this tree: one of the seven master-family nodes at random,
+HEAD and on this tree (run again after 2i's second step; the table is that
+run): one of the seven master-family nodes at random,
 built from its own socket table; its colour a plain one, one whose own
 alpha is below one, an image with or without an alpha channel, a Texture
 Coordinate output, or either output of a Vector Math node under a random
@@ -494,13 +526,15 @@ models in a quarter). A case passes when the frame engaged and is within
 
 | on HEAD | on this tree | cases |
 | --- | --- | --- |
-| engaged, the CPU's frame | the same | 148 |
+| engaged, the CPU's frame | the same | 149 |
 | refused by name, the CPU's frame bit for bit | the same | 118 |
 | **another picture**, 0.012 to 15 apart | engaged, the CPU's frame | 52: the decal alpha in 20, a vector or a Vector Math output in 22, both in 10 |
-| engaged, the CPU's frame | refused by name, bit for bit | 1: a Multiply Add on a socket that does not show (2i) |
 | another picture, 1.5 apart | the same | 1, of the sweep's own making |
 
-The widest engaged frame on this tree is 2.9e-05 from the CPU's. The one
+The widest engaged frame on this tree is 2.9e-05 from the CPU's. Six cases
+hold a Multiply Add; while the pass refused the operation one of them, on a
+socket that does not show, went from engaged to refused, and with 2i's
+second step it is engaged again. The one
 case apart on both trees is a BI Material that the sweep flagged
 see-through while the node's own transparency panel was off -- a state the
 exporter does not write (with the panel off it does not flag the material,
@@ -508,6 +542,11 @@ and the node forces its opacity to one). Not flagged, or with the panel on,
 the same material is 5.0e-06 from the CPU's frame.
 
 ## Neutrality
+
+(The counts of this section and of the suite's table below are of the tree
+before 2i's second step, the Multiply Add branch on the CPU device. The
+same two runs on the final tree were going when this was committed, and
+their counts replace these.)
 
 **Every frame the suite renders, on both trees.** `core/render.render` was
 wrapped, on a checkout of HEAD and on this tree, to record for each call a
@@ -559,9 +598,13 @@ there and held the other way round in `tests/test_r257_sockets.py`,
 rest of `test_s8` stands whole, the second fence included.
 
 No other suite's pin moved. `tests/test_r257_sockets.py` is new: 13 tests,
-207 checks, sections D (the decal combines), V (a vector on a number
+210 checks, sections D (the decal combines), V (a vector on a number
 socket) and P (the Principled BSDF); registered in `tests/run_all.py`. On
-HEAD every one of the 13 fails (179 failing checks).
+HEAD every one of the 13 fails (182 failing checks). `test_v4` was written
+twice: first to hold the pass's refusal of Multiply Add and the
+evaluator's old answer, then, with 2i's second step, to hold the two
+devices to each other and to a Multiply node feeding an Add node; all
+eight of its checks fail on the tree between the two steps.
 
 **The full suite**, `python3 -m halcyon.tests.run_all`, 40 minutes on this
 machine:
@@ -587,8 +630,8 @@ module's 207 less the 12 that left `test_s8`.
   to expect no surprise, not a proof of none. A driver may fold `/ 3.0`
   into a multiplication, which moves the last bit and nothing a picture
   shows; the simulator does not.
-- **Vector Math's Multiply Add** is wrong on Device: CPU and refused on
-  Device: GPU (2i).
+- **A driver may fuse `a * b + c`** into one operation (the simulator and
+  NumPy round the product first): a last bit, as for the division.
 - **What "by texel alpha" should read** is open (1f).
 - **Max Raytrace's per-pixel Glossiness** is open (section 3).
 - **The sweep of 2d is made-up nodes at one set of values.** It proves that
@@ -607,6 +650,7 @@ module's 207 less the 12 that left `test_s8`.
 `gpu/emit.py` (`Emitter.cast`, `_IDENT`, `_vector_math_output`,
 `e_vector_math`, `e_hair_info`), `gpu/material.py` (the decal combines'
 alpha in `assemble_frame`; `_principled_block`'s `scalar`),
+`core/nodeeval.py` (`n_vector_math`: the Multiply Add branch),
 `tests/test_r257_sockets.py` (new), `tests/test_r256_principled.py`
 (`test_s8`), `tests/run_all.py`, `version.py`, `__init__.py`,
 `blender_manifest.toml`, `README.md`, `CHANGELOG.md`, this file.

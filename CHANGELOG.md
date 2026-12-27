@@ -22,7 +22,10 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   UV was 0.51 from the CPU's frame, and Vector Math's Value output under a
   vector operation is the same case. The rule of the house: the GPU device
   draws the CPU device's picture or refuses by name and shades on the CPU;
-  Device: CPU pictures do not change.
+  Device: CPU pictures do not change. And then, once the work had found that
+  the CPU device has no Multiply Add for Vector Math and had fenced it, to
+  the question whether to teach the CPU device the operation, which changes
+  its pictures of such materials: "Fix Multiply Add".
 - **What was done.** Both are fixed, and each turned out wider than the look
   that found it. The first sat in the pass every one of the seven
   master-family shaders shares (Halcyon, Anime, Cartoon, BI, Max Standard,
@@ -30,13 +33,15 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   Decal and N64 / Blend by texel alpha carried it whole. The second sat in
   the one conversion under every number socket of every node. Measuring them
   found four more things in the same places: Vector Math handed both of its
-  outputs one value; its Multiply Add is an operation the CPU device does
-  not have (that one **refuses by name** now); the Coded Shader converted a
-  vec3 the same wrong way; and the fence 1.94 put on a Principled BSDF for
-  this case has lost its reason and is lifted. No file of the CPU device is
-  touched. The write-up, with every table, is `docs-dev/r257/sockets.md`;
-  the tests are `tests/test_r257_sockets.py` (13 tests, 207 checks; every
-  test fails on 1.94.0), registered in `tests/run_all.py`.
+  outputs one value; its Multiply Add was an operation the CPU device did
+  not have (**it has it now**, the one CPU picture this release changes, and
+  asked for by name); the Coded Shader converted a vec3 the same wrong way;
+  and the fence 1.94 put on a Principled BSDF for this case has lost its
+  reason and is lifted. Of the CPU device, that one statement is new and
+  nothing else is touched. The write-up, with every table, is
+  `docs-dev/r257/sockets.md`; the tests are `tests/test_r257_sockets.py` (13
+  tests, 210 checks; every test fails on 1.94.0), registered in
+  `tests/run_all.py`.
 - **How to read this.** "Apart" is the largest difference of any channel of
   any pixel between the CPU device's frame and the GPU device's, on the
   suite's 64 x 48 demo scene; the bar is 0.0001. **Neither Blender nor a
@@ -102,13 +107,15 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   apart on a number or a colour socket, under nineteen of the twenty vector
   operations; the Floor of a UV is zero either way), Vector under Dot
   Product the dot product (1.6 to 2.7). Each output is its own value now.
-- **Vector Math, Multiply Add: refused by name, and why.** Found measuring
-  the two outputs: the CPU device has no Multiply Add. The operation falls
-  through and the node hands its first vector on, where the pass drew
-  a x b + c (0.73 apart as a colour). CPU pictures do not change in this
-  round, so a material with this operation now shades on the CPU, by name
-  (`VectorMath MULTIPLY_ADD: the evaluator has no Multiply Add and hands
-  the first vector on`). See "Not right yet".
+- **Vector Math's Multiply Add, on both devices.** Found measuring the two
+  outputs: the CPU device had no Multiply Add. The operation fell through
+  and the node handed its first vector on, where the card drew a x b + c
+  (0.73 apart as a colour). The CPU device computes a x b + c now, which is
+  Blender's operation, and the card's statement is the same one: a Multiply
+  node feeding an Add node is the same frame, bit for bit, on each device,
+  and the two devices are within 0.000007 of each other. (For an hour of
+  this release's making the card refused the operation by name instead,
+  because CPU pictures were not to change; that refusal is gone.)
 - **The Coded Shader.** A `vec3` out variable behind an output socket set to
   Float, and a `float` uniform fed by a vector link, took the same
   conversion: 0.47 to 0.53 apart, the CPU's frame now.
@@ -126,18 +133,20 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 #### What changes when you update
 
-- **Pictures on Device: CPU do not change.** No file of the CPU device is
-  touched.
+- **Pictures on Device: CPU change in one place, and it was asked for:** a
+  material whose Vector Math node is set to Multiply Add. It drew the node's
+  first vector; it draws a x b + c now, as Blender does (the test object's
+  frame moves by 0.73 with the node on Diffuse Color). The same graph with
+  the node set to Multiply is the same bits before and after, and nothing
+  else of the CPU device is touched.
 - **Pictures on Device: GPU** change for the looks above and only for them,
   to what Device: CPU always drew: a master-family material under DS_DECAL,
   DECAL_ALPHA or N64_BLENDRGBA (as a Force Model or as the Console shader's
   type) whose colour chain carries an alpha below one; any material with a
   vector output wired into a number socket; Vector Math's Value output
-  under a vector operation and its Vector output under a scalar one.
-- **A material with Vector Math set to Multiply Add** shades on the CPU now,
-  and takes the frame with it as any refusal does; the console and the
-  Performance panel name it. Its picture is the CPU device's, which is not
-  Blender's for this operation.
+  under a vector operation and its Vector output under a scalar one. Vector
+  Math's Multiply Add draws on the card what it drew there, a x b + c, and
+  that is the CPU device's picture now too.
 - **A Principled BSDF with a vector output on Roughness, Metallic, Specular
   IOR Level or Alpha** shades on the card where 1.94 sent it to the CPU.
 - **Nothing else moves.** Every frame the suite renders was recorded on
@@ -145,10 +154,13 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   requests on both, 5,941 on the CPU device and 1,200 on the GPU device. All
   5,941 CPU frames are the same bits. 1,194 of the 1,200 GPU frames are the
   same bits, and the six that are not are the Principled looks above, which
-  1.94 refused. Of 320 random master-family materials under random settings,
-  266 are what they were (148 on the card, 118 refused), the 52 that drew
-  another picture draw the CPU device's, one now refuses for Multiply Add,
-  and one was apart before and after in a state the exporter does not write.
+  1.94 refused. (Counted before the Multiply Add change; no frame of that
+  comparison holds the operation, and the recount on the final tree was
+  running when this was committed.)
+  Of 320 random master-family materials under random settings, 267 are what
+  they were (149 on the card, 118 refused), the 52 that drew another picture
+  draw the CPU device's, and one was apart before and after in a state the
+  exporter does not write.
 - **No setting is new**, and no file changes meaning.
 
 #### Not right yet
@@ -156,12 +168,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 - **Nothing here has run on a driver.** The change to the pass is three
   additions and a division where a dot product stood, a `length()`, and a
   constant where a swizzle stood: no new stage, target or texture. That is a
-  reason to expect no surprise, not a proof of none.
-- **Vector Math's Multiply Add on Device: CPU is not Blender's.** The node
-  passes its first vector through. Teaching the CPU device a x b + c changes
-  its pictures of such materials, which this round was not to do; when it
-  does, the refusal on the GPU device is one branch to lift, and a test
-  (`test_v4`) says so when it fails.
+  reason to expect no surprise, not a proof of none. A driver may fuse
+  a x b + c into one operation, or fold the division by three into a
+  multiplication; either moves a last bit and nothing a picture shows.
 - **"By its own alpha" and "by texel alpha" read the polygon's alpha.** The
   Console shader's DS / Decal, PSP / Decal and N64 / Blend by texel alpha,
   and the three Force Models, combine by the Opacity socket after the alpha

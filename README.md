@@ -224,10 +224,8 @@ full surface-node registry, and the audit came back clean: every shader node Ble
 has an evaluator except Freestyle's stroke UV, which has no meaning outside
 Freestyle. That includes the full Principled BSDF, node groups (recursively),
 muted nodes, reroutes, all the texture and colour nodes, and every Math and
-Vector Math operation but one (Vector Math's Multiply Add hands its first
-vector on: *Known limitations*). Nodes the engine doesn't know pass their
-first matching input through and are reported as a warning rather than
-failing the render.
+Vector Math operation. Nodes the engine doesn't know pass their first matching
+input through and are reported as a warning rather than failing the render.
 A second audit stands behind the first: every property a Halcyon node
 declares must reach the renderer — a node whose dial changes nothing fails
 the build with the dial named.
@@ -1964,10 +1962,11 @@ decal combines over every road an alpha takes into a colour (the seven
 master-family shaders, the Console shader's own types) and a vector output
 on number sockets of the pass and of the nodes (Texture Coordinate's seven
 outputs, both outputs of every Vector Math operation, the Coded Shader, a
-Principled BSDF); holds Vector Math's Multiply Add to its refusal by name;
-and holds every node type the two devices share to one rule, output by
-output: the type the driver's emitter declares is the width the CPU's
-evaluator returns.
+Principled BSDF); holds Vector Math's Multiply Add, which the CPU device
+learned in that release, to a Multiply node feeding an Add node, bit for bit
+on each device; and holds every node type the two devices share to one rule,
+output by output: the type the driver's emitter declares is the width the
+CPU's evaluator returns.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2292,9 +2291,9 @@ of this has run on a hardware GPU yet.
   Math's two outputs are two values there now -- Value is the length of a
   vector operation's result, Vector is zero under Dot Product, Distance and
   Length -- and the Coded Shader's vec3 outputs and float uniforms convert
-  the same way. **Refusing by name:** Vector Math set to Multiply Add, an
-  operation the CPU device does not have (*Known limitations*). The tables
-  are in `docs-dev/r257/sockets.md`.
+  the same way. Vector Math's Multiply Add is a x b + c on both devices
+  since 1.95: until then the CPU device had no such operation and handed the
+  node's first vector on. The tables are in `docs-dev/r257/sockets.md`.
 - **The decal combines read the surface's alpha** (1.95). DS_DECAL,
   DECAL_ALPHA and N64_BLENDRGBA -- as a Force Model, or as the Console
   shader's DS / Decal, PSP / Decal and N64 / Blend by texel alpha -- combine
@@ -2769,13 +2768,6 @@ is the fastest way to tell me what happened.
   The two others of that list -- the alpha the decal combines read, and a
   vector output wired into a number socket -- are fixed in 1.95
   (`docs-dev/r257/sockets.md`).
-- **Vector Math's Multiply Add is not Blender's, on either device.** The
-  CPU device has no such operation: the node hands its first vector on.
-  Until 1.95 the GPU device drew a x b + c there, another picture than
-  Device: CPU's (0.73 apart as a colour on the simulator); it refuses by
-  name now, so the material shades on the CPU and both devices draw the
-  first vector. Build the operation from a Multiply and an Add node, which
-  both devices compute.
 - **"By its own alpha" and "by texel alpha" read the polygon's alpha.** The
   Console shader's DS / Decal, PSP / Decal and N64 / Blend by texel alpha,
   and the Force Models behind them, combine by the surface's alpha -- the

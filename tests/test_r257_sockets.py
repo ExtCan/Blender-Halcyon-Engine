@@ -27,9 +27,10 @@ test fails on the tree before this round:
                                 every number socket of every node. Vector
                                 Math's two outputs were one value on the
                                 driver (its Value under Add was the sum
-                                itself), and its Multiply Add is an
-                                operation the evaluator does not have:
-                                that one refuses by name
+                                itself), and its Multiply Add was an
+                                operation the evaluator did not have:
+                                it has it now, the one CPU picture this
+                                round changes, and it was asked for
     (P) the Principled BSDF     R256's fence on a vector wired into its
                                 number sockets is lifted: the reason it
                                 gave no longer holds
@@ -431,28 +432,52 @@ def test_v3_vector_math_has_two_outputs():
           and em.output('vm', 1)[1] == EM.FLOAT)
 
 
-def test_v4_vector_math_multiply_add_refuses_by_name():
-    """Found measuring v3. The evaluator has no Multiply Add: the
-    operation falls to n_vector_math's last branch and the FIRST vector
-    is handed on, where the pass drew a * b + c (0.73 off as a colour).
-    CPU pictures do not change in this round, so the pass stands down;
-    the evaluator's answer is pinned here so that whoever teaches it the
-    operation is told to lift the refusal."""
+def test_v4_vector_math_multiply_add():
+    """Found measuring v3: the evaluator had no Multiply Add. The
+    operation fell to n_vector_math's last branch and the FIRST vector
+    was handed on, where the pass drew a * b + c (0.73 off as a colour).
+    The fix first made the pass stand down by name, because CPU pictures
+    were not to change; asked whether to change this one, the answer was
+    to fix it. n_vector_math computes a * b + c now -- Blender's
+    operation, and the one CPU picture the round changes -- and the
+    pass's branch is the same statement. The proof that it is that and
+    nothing else: a Multiply node feeding an Add node is the same frame,
+    bit for bit, on each device."""
     vm = _vmath('MULTIPLY_ADD')
-    _refuses('Vector Math Multiply Add, its Vector on a colour',
-             _tree(_master(Diffuse_Color=['vm', 0]), vm, _TC),
-             'VectorMath MULTIPLY_ADD')
-    _refuses('Vector Math Multiply Add, its Value on a number',
-             _tree(_master(Diffuse_Level=['vm', 1]), vm, _TC),
-             'VectorMath MULTIPLY_ADD')
+    cpu, gpu = _agrees('Multiply Add, its Vector on a colour',
+                       _tree(_master(Diffuse_Color=['vm', 0]), vm, _TC))
+    _agrees('Multiply Add, its Vector on a number',
+            _tree(_master(Diffuse_Level=['vm', 0]), vm, _TC))
+    _agrees('Multiply Add, its Value on a number',
+            _tree(_master(Diffuse_Level=['vm', 1]), vm, _TC))
+    three = _vmath('MULTIPLY_ADD')
+    three['inputs'][1]['link'] = ['tc', 0]
+    three['inputs'][2]['link'] = ['tc', 1]
+    _agrees('Multiply Add of three linked vectors',
+            _tree(_master(Diffuse_Color=['vm', 0]), three, _TC))
+    add = _vmath('ADD', 'vm', ['m1', 0])
+    add['inputs'][1] = _sk('Vector', 'VECTOR', [0.1, 0.2, 0.3])
+    cpu2, gpu2, v2 = _pair(_tree(_master(Diffuse_Color=['vm', 0]), add,
+                                 _vmath('MULTIPLY', 'm1'), _TC))
+    check('it is a Multiply node feeding an Add node: the same frame on '
+          'the CPU device, bit for bit', np.array_equal(cpu, cpu2),
+          f'{float(np.abs(cpu - cpu2).max()):.2e} apart')
+    check('... and the same frame on the driver, bit for bit',
+          v2.get('engaged') is True and np.array_equal(gpu, gpu2),
+          f'{float(np.abs(gpu - gpu2).max()):.2e} apart')
     const = _vmath('MULTIPLY_ADD')
     const['inputs'][0] = _sk('Vector', 'VECTOR', [0.2, 0.7, 0.4])
     vals = NE.GraphEvaluator({'nodes': {'vm': const}},
                              NE.ShadeContext(4)).eval_node(const)
-    check('the evaluator hands Multiply Add\'s first vector on (when it '
-          'learns a * b + c, lift the refusal in e_vector_math)',
-          np.allclose(vals['Vector'], [0.2, 0.7, 0.4], atol=1e-7),
+    want = np.float32([0.2, 0.7, 0.4]) * np.float32([0.9, 0.3, 0.6]) \
+        + np.float32([0.1, 0.2, 0.3])
+    check('the evaluator computes a * b + c',
+          np.array_equal(np.asarray(vals['Vector'], np.float32)[0], want),
           str(np.asarray(vals['Vector'])[0]))
+    check('... and its Value is the length of that',
+          abs(float(np.asarray(vals['Value'])[0])
+              - float(np.sqrt(np.sum(want * want)))) < 1e-6,
+          str(np.asarray(vals['Value'])[0]))
 
 
 #: the master-family number sockets a vector moved off the CPU's frame
@@ -596,7 +621,7 @@ void main() {
 #: are; every other node is read as built
 def _audit_variants():
     ops = sorted(EM.VECMATH) + sorted(EM.VECMATH_UNARY) \
-        + sorted(EM.VECMATH_SCALAR) + ['SCALE']
+        + sorted(EM.VECMATH_SCALAR) + ['SCALE', 'MULTIPLY_ADD']
     return {'ShaderNodeVectorMath': [{'operation': o} for o in ops],
             'ShaderNodeMix': [{'data_type': d}
                               for d in ('FLOAT', 'VECTOR', 'RGBA')],

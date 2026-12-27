@@ -544,16 +544,13 @@ def e_vector_math(em, node, _i):
         s = _input_indexed(em, node, 'Scale', 0, FLOAT)
         res = em.tmp(VEC3, f'({a}) * ({s})')
     elif op == 'MULTIPLY_ADD':
-        # R257: refused by name. n_vector_math has no Multiply Add: the
-        # operation falls to its last branch, which hands the FIRST
-        # vector on, and `a * b + c` here was another picture than the
-        # CPU's (0.73 from its frame as a colour on the test object;
-        # found measuring this node's two outputs). The CPU's pictures
-        # do not change in this round, so the pass stands down until
-        # the evaluator has the operation
-        raise Unsupported('VectorMath MULTIPLY_ADD: the evaluator has no '
-                          'Multiply Add and hands the first vector on, '
-                          'so the material shades on the CPU')
+        # R257: a * b + c, the evaluator's statement since this round
+        # (n_vector_math). Until then it had no Multiply Add and handed
+        # its first vector on, so this branch drew another picture than
+        # the CPU's: 0.73 from its frame as a colour on the test object,
+        # found measuring this node's two outputs
+        c = _input_indexed(em, node, 'Vector', 2, VEC3)
+        res = em.tmp(VEC3, f'({a}) * ({b}) + ({c})')
     else:
         raise Unsupported(f'VectorMath {op}')
     if out == 'Value':

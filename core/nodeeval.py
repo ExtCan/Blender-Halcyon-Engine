@@ -1507,6 +1507,14 @@ def n_vector_math(ev, node):
         out_v = a - b
     elif op == 'MULTIPLY':
         out_v = a * b
+    elif op == 'MULTIPLY_ADD':
+        # R257: Blender's a * b + c. The operation had no branch here:
+        # it fell to the last one, which hands the FIRST vector on,
+        # while the driver's pass drew a * b + c (0.73 from this
+        # device's frame as a colour on the test object). Asked for by
+        # name, and the one CPU picture this round changes: a material
+        # whose Vector Math is set to Multiply Add
+        out_v = a * b + c
     elif op == 'DIVIDE':
         out_v = a / np.where(np.abs(b) < 1e-8, 1e-8, b)
     elif op == 'CROSS_PRODUCT':
