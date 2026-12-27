@@ -196,8 +196,13 @@ void main()
 }
 """
 
-_BARY = 'vec4(hal_b.x, hal_b.y, 1.0 - hal_b.x - hal_b.y, ' \
-        'floor(hal_tid + 0.5))'
+# R257: the corner vector whole on both passes. The perspective pass wrote
+# its third channel as 1 - x - y, in step with gpu/gbuffer.pack_ids; that
+# pack carries the rasteriser's OWN third barycentric now (the value the
+# CPU's shading multiplies the third corner by), and here that is the
+# interpolant's z: the hardware's third barycentric, not one rebuilt from
+# the other two. The two passes differ in the interface's qualifier alone
+_BARY = 'vec4(hal_b, floor(hal_tid + 0.5))'
 _BARY_LIN = 'vec4(hal_b, floor(hal_tid + 0.5))'
 
 
@@ -323,13 +328,9 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
                         np.float32)
     covered = gb.tri >= 0
     if covered.any():
-        if lin:
-            rgb = gb.bary_lin
-        else:
-            rgb = np.empty(gb.bary.shape, np.float32)
-            rgb[:, :, 0] = gb.bary[:, :, 0]
-            rgb[:, :, 1] = gb.bary[:, :, 1]
-            rgb[:, :, 2] = 1.0 - gb.bary[:, :, 0] - gb.bary[:, :, 1]
+        # R257: the fill's three barycentrics verbatim, as pack_ids packs
+        # them (the third was 1 - b0 - b1 here while it was there)
+        rgb = gb.bary_lin if lin else gb.bary
         out[covered, :3] = rgb[covered]
         out[covered, 3] = ids[gb.tri[covered]].astype(np.float32)
     if yflip < 0.0:

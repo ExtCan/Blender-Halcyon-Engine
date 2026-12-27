@@ -104,7 +104,13 @@ def frame_bar(label, st, sc, bar=6e-3, allow_px=0):
     number of covered pixels allowed past the bar where a one-texel box
     edge sits within a uv ULP of a texel boundary (the frame pass
     interpolates uv in GLSL, the CPU in numpy: a pre-existing class, the
-    frame sampler twin proves the sampler on the CPU's own uv)."""
+    frame sampler twin proves the sampler on the CPU's own uv).
+
+    R257: no caller asks for it any more. The class was one cause, the
+    third barycentric the pass interpolated with (rebuilt as 1 - b0 - b1,
+    an ULP beside the rasteriser's own); the pass's uv is the CPU's bits
+    now and both frames that needed a pixel's allowance are inside the
+    bar on every pixel."""
     out, cpu, g, p, why = twin(st, sc)
     check(f'{label}: the deferred pass is not refused', p is not None,
           '' if p is not None else str(why))
@@ -1656,7 +1662,9 @@ def test_sat_gpu_twin():
           'SUMMED_AREA' in MAT.SUPPORTED_TEX_FILTERS and 'SUMMED_AREA' in MAT.FOOTPRINT_TEX_FILTERS
           and MAT.NOFOOTPRINT_FILTER['SUMMED_AREA'] == 'NEAREST')
     sc, st = scene('textured', tex_filter='SUMMED_AREA')
-    out = frame_bar('SUMMED_AREA on textured (1:1 boxes)', st, sc, allow_px=1)
+    # R257: no allowance (it was allow_px=1: one pixel 2.78e-01 past the
+    # bar where a uv ULP flipped a one-texel box; the frame is 5.96e-06)
+    out = frame_bar('SUMMED_AREA on textured (1:1 boxes)', st, sc)
     frame_sampler_twin('SUMMED_AREA on textured', st, sc)
     sc, st = scene('textured', tex_filter='SUMMED_AREA', tex_mip_bias=2.0)
     frame_bar('SUMMED_AREA + bias 2 on textured', st, sc)
@@ -1675,8 +1683,10 @@ def test_sat_gpu_twin():
         pass_compiles(p)
         yy, xx = np.nonzero(g.tri >= 0)
         d = np.abs(out[yy, xx] - cpu[yy, xx, :3]).max(axis=1)
-        check('the two-SAT frame is the CPU frame at the deferred bar (up to one texel-edge pixel)',
-              int((d >= 6e-3).sum()) <= 1, f'max {float(d.max()):.2e}')
+        # R257: every pixel (it allowed one texel-edge pixel, and one was
+        # 1.39e-01 away: the same uv ULP; the frame is 5.96e-06)
+        check('the two-SAT frame is the CPU frame at the deferred bar',
+              float(d.max()) < 6e-3, f'max {float(d.max()):.2e}')
     # the refusal by name: the layer passes have no footprint
     sc, st = FM.build('sorted glass layers')
     st.tex_filter = 'SUMMED_AREA'

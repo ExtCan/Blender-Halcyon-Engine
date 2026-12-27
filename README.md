@@ -1956,7 +1956,13 @@ driver road and compares the two frames across textured and constant inputs,
 shadows on, off and ray-traced, the shading rates and a set of light models;
 checks each remaining fence by its refusal text; pins the two cut-out corners
 of the CPU device and the Screen Door corners of the driver road the round
-found; and arms the real-time road on scenes of such materials.
+found; and arms the real-time road on scenes of such materials. One holds
+1.94.1: `tests/test_r257_barycentric.py` holds the G-buffer the driver reads
+to the rasteriser's own three barycentrics -- the pack, the compute kernel's
+ids image byte for byte against it, the real-time road's geometry pass --
+and holds the looks that differed for want of it (Vertex Snapping with an
+image texture, a filtered texture under a corner-rate combine, a painted
+layer on a Principled Metallic) to the CPU device's frame.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2077,10 +2083,11 @@ of this has run on a hardware GPU yet.
   adjust) does nothing at that rate. Reflection hits fog with the scene's
   curve and ignore a material's fog dials. A fog socket driven per pixel
   refuses by name. Headless, the fog stage over the same simulated shading
-  is bitwise for every quantised fog mode and 2.4e-7 on the smooth curves
-  (the G-buffer packs its third barycentric as 1 − x − y, one ULP off the
-  rasteriser's own on most pixels — still open); the whole fogged frame is
-  2.0e-6 to 5.0e-6 from the CPU frame on the seven basic fog rows,
+  is bitwise for every fog mode since 1.94.1 (until then the G-buffer
+  packed its third barycentric as 1 − x − y, one ULP off the rasteriser's
+  own on most pixels, and the smooth curves sat 2.4e-7 away); the whole
+  fogged frame is 2.0e-6 to 5.0e-6 from the CPU frame on the seven basic
+  fog rows,
   quantised ones included (8.3e-7 to 1.1e-5 across the fog rows the suite
   checks), against the deferred pass's pinned 1e-3 (the suite log of
   2026-10-04, `docs-dev/suite_1.90.0_fix2.log:12823-12878`). On a driver
@@ -2676,7 +2683,7 @@ is the fastest way to tell me what happened.
   through an instanced collection are read live at every F12.
 
 **Real-Time Navigation and Blender's own materials carry open items too
-(1.93, 1.94).**
+(1.93, 1.94, 1.94.1).**
 
 - **No driver has drawn the real-time road.** What a card can still say: its
   fill rule against the CPU's on shared edges, the depth precision left after
@@ -2709,30 +2716,40 @@ is the fastest way to tell me what happened.
 - **A cut-out is the material's Alpha: Clip (Punch-Through)**, in the Halcyon
   Material panel. At the default, Blend, an alpha is sorted layers, shaded
   once per layer; Blender's own blend mode is not read.
-- **One 8-bit step on a pixel or two under the light models that round to
-  8 bits, new in 1.94.** A Principled material whose Metallic is driven by
-  a painted layer (Color Attribute), under PS1_MODULATE or N64_COMBINE, can
-  differ from Device: CPU by one 8-bit step (0.004) on one or two pixels
-  where a Base Color channel sits exactly on a rounding step (0.3 is one):
-  7 of 14 painted layers at that colour on the simulator, none at 0.31,
-  none on 42 frames with image maps, none with a Halcyon Shader. The cause
-  is older than 1.94 (the GPU device interpolates with a third barycentric
-  rebuilt from the other two) and is also behind the vertex-snapping and
-  filtered-texture items below; the measurements are in
-  `docs-dev/r256/principled.md`, section 9.
-- **Seven faults of the GPU device were measured in 1.94's testing and not
-  changed**, all with Halcyon Shaders, on the simulator: Radiosity, and
+- **Five faults of the GPU device were measured in 1.94's testing and are
+  not changed**, all with Halcyon Shaders, on the simulator: Radiosity, and
   ambient occlusion, at Shading Rate Vertex or Face or under a light model
   that shades there (0.03 to 0.13, and 0.009 to 0.085, from the CPU's frame;
   the pixel rate agrees); Normal Source: Face at Shading Rate Vertex or under
-  such a model (0.15 to 0.59; Shading Rate Face agrees); Vertex Snapping
-  with an image texture (three pixels of the test object, up to 1.4); a
-  filtered texture under a corner-rate combine (one 8-bit step on
-  one to three pixels); a Halcyon Shader whose Diffuse Color reads an image
-  with an alpha channel under DS_DECAL, DECAL_ALPHA or N64_BLENDRGBA (0.8);
-  and a vector output wired into a scalar socket of a Halcyon Shader (0.51).
-  Render those looks on Device: CPU where the difference matters; the
-  measurements are in `docs-dev/r256/principled.md`.
+  such a model (0.15 to 0.59; Shading Rate Face agrees); a Halcyon Shader
+  whose Diffuse Color reads an image with an alpha channel under DS_DECAL,
+  DECAL_ALPHA or N64_BLENDRGBA (0.8); and a vector output wired into a
+  scalar socket of a Halcyon Shader (0.51). Render those looks on Device:
+  CPU where the difference matters; the measurements are in
+  `docs-dev/r256/principled.md`. 1.94 listed seven, and an eighth of its
+  own (one 8-bit step where a painted layer drives a Principled Metallic);
+  three of the eight shared one cause, and 1.94.1 removes it: Vertex
+  Snapping with an image texture, a filtered texture under a corner-rate
+  combine, and that step now draw the CPU device's picture.
+- **The GPU device's last bits changed in 1.94.1, and no driver has drawn
+  them.** It interpolates with the third barycentric the rasteriser
+  stored, where it rebuilt one as 1 − b0 − b1 (one float step apart on
+  three covered pixels in four). On the simulator that closes the three
+  items above: of 501 looks swept, 118 had a pixel more than 0.0001 from
+  Device: CPU before and none has now, no look came out farther from it by
+  more than float noise, and Device: CPU does not move. On a card the last
+  bits are the driver's own, as always: the Self Test's compute section
+  prints on how many pixels its barycentrics differ from the CPU
+  rasteriser's in any bit, and that line is the report I need.
+- **An Area lamp's own lighting differs from Device: CPU at the 0.001
+  level** on one or two covered pixels in a hundred, on the simulator, with
+  shadows on or off: the lamp term's own arithmetic, older than 1.94.1 and
+  inside the suite's bar of 0.006. The pixels where it shows change with
+  the last bits it is handed, so 1.94.1 moved its figures both ways (of
+  the suite's Area-lamp rows that moved, 24 came closer and 13 rose, the
+  largest from 0.0006 to 0.0012). Point, Spot and Sun lamps are within
+  0.00001 of it in the same tests. The measurements for both items are in
+  `docs-dev/r257/barycentric.md`.
 - **A Max Composite with an empty Base draws another picture on Device: GPU,
   master shaders included.** Found in 1.93's testing and not changed: two Mix
   layers of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from
@@ -3463,6 +3480,8 @@ halcyon/
     test_r255_realtime.py  test_r255_principled.py
                  and 1.94.0's: a Principled BSDF's maps on the driver:
     test_r256_principled.py
+                 and 1.94.1's: the G-buffer's third barycentric:
+    test_r257_barycentric.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

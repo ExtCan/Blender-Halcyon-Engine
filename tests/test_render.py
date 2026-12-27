@@ -16153,12 +16153,15 @@ def test_the_compute_rasteriser_is_fill():
     quads are the tie case, and every covered pixel must pick the FIRST.
     Near-plane clipping emits sub-triangles whose corners carry
     barycentrics over the original; culling must drop the same triangles;
-    mixed winding must set the same front flags. Barycentrics and depth
-    agree to the ulp (float32 both sides, same operation order).
+    mixed winding must set the same front flags. Depth agrees to the ulp
+    (float32 both sides, same operation order), and since R257 the
+    barycentrics are fill()'s bits: the one statement that was not in the
+    same order, the resolve's third screen weight, is.
     """
     from ..core import raster
     from ..core.scene import Camera, MeshData
     from ..gpu import craster as CRA
+    from ..gpu import gbuffer as GB
     from ..tests.scenebuild import look_at_matrix
 
     def diff(sc_mesh, vp, w, h, label, cull='NONE'):
@@ -16182,7 +16185,11 @@ def test_the_compute_rasteriser_is_fill():
             db = float(np.abs(bary[cov] - g.bary[cov]).max())
             dz = float(np.abs(zndc[cov] - g.zndc[cov]).max())
             df = int((front[cov] != g.front[cov]).sum())
-            check(f'{label}: bary to the ulp', db < 1e-5, f'{db:.2e}')
+            # R257: the fill's bits, where the bar was 1e-5 ("to the
+            # ulp": every label here measured 1.19e-07). The kernel's
+            # resolve formed its third screen weight as a quotient; it
+            # is the fill's product now
+            check(f'{label}: bary bit for bit', db == 0.0, f'{db:.2e}')
             check(f'{label}: depth exact-ish', dz < 1e-6, f'{dz:.2e}')
             check(f'{label}: front flags identical', df == 0, str(df))
         return g
@@ -16242,20 +16249,26 @@ def test_the_compute_rasteriser_is_fill():
     g_cpu = raster.GBuffer(w, h)
     raster.rasterize(sc.mesh.verts, sc.mesh.tris, vp, w, h, gbuf=g_cpu)
     sx, sy, iw, z, bw, src, tmap = CRA.raster_inputs_for(sc.mesh, vp, w, h)
-    tri, bary, zndc, front, b2, _lin, _mk = CRA.simulate_raster(
-        sx, sy, iw, z, bw, src, tmap, w, h)
-    ids = np.stack([bary[:, :, 0], bary[:, :, 1],
-                    1.0 - bary[:, :, 0] - bary[:, :, 1],
-                    tri.astype(np.float32)], -1).astype(np.float32)
-    aux = np.stack([zndc, front.astype(np.float32), b2,
-                    np.zeros_like(zndc)], -1).astype(np.float32)
+    # R257: the kernel's two images as it writes them. They were
+    # assembled here by hand from the returned planes, the ids image's
+    # third channel as 1 - b0 - b1 -- what the kernel wrote there then
+    raw = {}
+    CRA.simulate_raster(sx, sy, iw, z, bw, src, tmap, w, h, images=raw)
+    ids, aux = raw['ids'], raw['aux']
     g_rec = raster.GBuffer(w, h)
     CRA.gbuffer_into(g_rec, ids, aux)
     check('reconstructed tri ids are identical',
           bool(np.array_equal(g_rec.tri, g_cpu.tri)))
     cov = g_cpu.tri >= 0
-    check('reconstructed bary carries the CPU\'s own b2',
-          float(np.abs(g_rec.bary[cov] - g_cpu.bary[cov]).max()) < 1e-5)
+    # R257: the bits, where the bar was 1e-5 (the resolve divided for its
+    # third screen weight, one ULP beside the fill's product)
+    check('reconstructed bary is the CPU\'s own, bit for bit',
+          bool(np.array_equal(g_rec.bary[cov], g_cpu.bary[cov])),
+          f'{int((g_rec.bary[cov] != g_cpu.bary[cov]).any(axis=1).sum())} '
+          f'of {int(cov.sum())} px differ')
+    check('the ids image the kernel wrote is what pack_ids packs from the '
+          'G-buffer rebuilt from it',
+          ids.tobytes() == GB.pack_ids(g_rec).tobytes())
     check('empty pixels keep depth at +inf',
           bool(np.isinf(g_rec.depth[~cov]).all()) if (~cov).any() else True)
     check('covered depth matches',

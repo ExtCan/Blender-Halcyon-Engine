@@ -31,13 +31,28 @@ def pack_ids(gbuf):
     exactly up to 2**24, which is 16.7 million triangles -- far past anything
     this renderer will rasterise, and it avoids needing an integer texture
     format, which is one fewer thing to get wrong at bind time.
+
+    R257: the three barycentrics are the rasteriser's OWN, verbatim -- the
+    values the CPU's shading interpolates with (ShadeJob.attributes reads
+    gbuf.bary whole), as pack_ids_lin has always carried the screen-linear
+    set, and the layer and ray-hit ids (gpu/shade._fragment_ids,
+    _secondary_ids) their own three. The third was rebuilt here as
+    1 - b0 - b1, which is not the stored value in float32: one step beside
+    it on about three quarters of the covered pixels. Every attribute the
+    passes interpolate then sat a last bit beside the CPU's, and whatever
+    picks a texel or rounds to 8 bits downstream turned that bit into a
+    pixel (docs-dev/r257/barycentric.md has the measurements). The layout
+    is shared: the compute kernel's ids image (gpu/craster.py) and the
+    real-time road's geometry pass (gpu/realtime.py) write the same four
+    channels, and the three move together.
+
+    A texel no triangle covers carries whatever the G-buffer holds there
+    (zeros from a fresh one; the rebuilt form wrote z = 1): no pass reads
+    the barycentrics of a texel whose id is negative.
     """
     h, w = gbuf.tri.shape
     out = np.zeros((h, w, 4), np.float32)
-    bary = gbuf.bary
-    out[:, :, 0] = bary[:, :, 0]
-    out[:, :, 1] = bary[:, :, 1]
-    out[:, :, 2] = 1.0 - bary[:, :, 0] - bary[:, :, 1]
+    out[:, :, :3] = gbuf.bary
     out[:, :, 3] = gbuf.tri.astype(np.float32)
     return out
 
@@ -290,13 +305,16 @@ def cpu_reconstruct(mesh, gbuf, slot):
 
     Kept here rather than in the test so the two stay side by side: if the
     interpolation ever changes on one side, the mismatch is a diff away.
+
+    R257: the third barycentric is the stored one, as pack_ids packs it
+    (it was 1 - b0 - b1 on both sides).
     """
     tris = np.asarray(mesh.tris, np.int32)
     cov = gbuf.tri >= 0
     ids = np.where(cov, gbuf.tri, 0)
     b0 = gbuf.bary[:, :, 0]
     b1 = gbuf.bary[:, :, 1]
-    b2 = 1.0 - b0 - b1
+    b2 = gbuf.bary[:, :, 2]
 
     source = {0: np.asarray(mesh.verts, np.float32),
               1: np.asarray(getattr(mesh, 'normals', mesh.verts), np.float32)}[slot]

@@ -187,6 +187,20 @@ the N64 coverage defect, fixed in fix pass 4. The wave-1-only run of
 2026-09-27 is superseded: presets were edited after it. Left: everything
 under "Open after 1.90" below.
 
+**1.94.1 -- one item of that list, closed.** The G-buffer's third
+barycentric was packed as `1 - x - y`, one ULP off the rasteriser's own on
+three covered pixels in four, by two lines that had to move together (the
+compute kernel's and `pack_ids`'s) and a third the list did not know (the
+real-time road's geometry pass, 1.93). All three carry the stored value
+now, and the kernel's resolve forms its third screen weight by the fill's
+product where it divided. Headless: the fog stage over the same simulated
+shading is bitwise on the smooth curves too (it sat 2.4e-7 away), the
+kernel's ids image is byte for byte what `pack_ids` packs from the CPU
+fill's G-buffer, and the three looks 1.94 measured apart for this reason
+(Vertex Snapping with an image texture, a filtered texture under a
+corner-rate combine, a painted layer on a Principled Metallic) are the CPU
+device's frame. Not run on a driver. `docs-dev/r257/barycentric.md`.
+
 ## Open after 1.90 (disclosed)
 
 Wrong, undecided or unverified as the round stands — none of these is
@@ -367,13 +381,6 @@ fixed:
   process a later frame inherited an earlier scene's palette (measured
   headless in the collage tool, fixed there only). Whether a second scene
   in one Blender session inherits the first scene's palette was not read.
-- The G-buffer's third barycentric is packed as `1 - x - y`, one ULP off
-  the rasteriser's own on most pixels: headless, the fog stage over the
-  same simulated shading sits 2.4e-7 from the CPU on the smooth curves
-  (bitwise on the quantised modes), and the whole fogged frame 8.3e-7 to
-  1.1e-5 from the CPU frame across the fog rows the suite checks
-  (`docs-dev/suite_1.90.0_fix2.log:12824-13500`). Two lines (the kernel's
-  and `pack_ids`'s) that must move together.
 - N64 coverage AA: the RDP's CLAMP accumulate and the VI's 2x bilinear
   scale are unbuilt (half of the "N64 blur"); the stage makes the whole
   frame 15-bit (its tooltip says so since fix pass 3).

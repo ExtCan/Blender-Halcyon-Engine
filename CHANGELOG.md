@@ -4,6 +4,179 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.94.1] — 2026-12-27
+
+### The GPU device interpolates with the rasteriser's own third barycentric (R257)
+
+- **What was asked.** "Decide, and if right implement, that Halcyon's GPU
+  device interpolates with the rasteriser's **stored third barycentric**
+  instead of one rebuilt as `1 - b0 - b1`." The two differ in the last bit
+  on about three quarters of the covered pixels, and 1.94.0's write-up
+  measured three divergences from Device: CPU with that single cause:
+  Vertex Snapping with an image texture (3 pixels, up to 1.4), a filtered
+  texture under a corner-rate combine (one 8-bit step on 1 to 3 pixels),
+  and a Principled BSDF whose Metallic reads a painted layer under
+  PS1_MODULATE or N64_COMBINE (one 8-bit step on 1 or 2 pixels). The layout
+  is a contract between `gpu/gbuffer.pack_ids`, the compute kernel of
+  `gpu/craster.py` and the real-time road's geometry pass, and the change
+  moves the last bits of every GPU-device frame, so every pin on those bits
+  was to be found first. The rule of the house: the GPU device draws the
+  CPU device's picture or refuses by name, and Device: CPU pictures must
+  not change.
+- **What was done.** The answer is yes, and it is implemented. The texture
+  the passes read, `ids = (b0, b1, b2, triangle)`, now carries the three
+  barycentrics the rasteriser stored, from all three of its writers, which
+  moved together: `pack_ids`, the compute kernel's ids image, and the
+  real-time road's geometry pass with its stand-in on the fake device. No
+  pass's GLSL changes: they read `ids.rgb` as before. Looking for the pins
+  found a second cause of the same last bit, one statement of the compute
+  kernel, and it is fixed too (below). The three divergences are within
+  0.000002 of the CPU's frame, against a bar of 0.0001. The write-up, with
+  every table, is `docs-dev/r257/barycentric.md`; the tests are
+  `tests/test_r257_barycentric.py` (9 tests, 56 checks; every test fails on
+  1.94.0), registered in `tests/run_all.py`.
+- **How to read this.** "The CPU's frame" below means: the frame of the
+  suite's demo scene on the GPU device is within 0.0001 of the CPU
+  device's. **Neither Blender nor a graphics card was available to this
+  round, as to the last two: all of it has run on the simulator behind
+  `tests/fakedevice` and on the compute kernel's own text in the same
+  simulator, and not one line of it on a driver.**
+
+#### What draws the CPU device's picture now (Device: GPU)
+
+- **Vertex Snapping with an image texture**, and whole-pixel vertices
+  (Subpixel Precision: Integer) without snapping. Snapped corners put pixel
+  centres exactly on texel edges, where the last bit of a uv picks the
+  other texel: three pixels of the test object were up to 1.4 from the
+  CPU's frame (1.7 under the Anime model), with a Halcyon Shader under 57
+  of the 59 light models, a Diffuse BSDF and a Principled BSDF alike. They
+  are within 0.000005 of it.
+- **A filtered texture under a combine that shades at the corners**: one
+  8-bit step (0.004) on a pixel or two, with Bilinear under sixteen models
+  and not only the five 1.94.0 listed (DECAL_ALPHA, GX_LIGHT, JAGUAR_CRY,
+  N64_BLENDRGBA, N64_COMBINE, N64_SHADE, PS1_MODULATE, PS2_HIGHLIGHT, the
+  three RenderWare models, S22_MODULATE, SATURN_ADD, SEGA_MODEL2,
+  SEGA_MODEL3, THREEDO_PIXC; 0.03 under SATURN_ADD and SEGA_MODEL3), with
+  Trilinear under six of the eight tried. All are the CPU's bits now.
+- **A Principled BSDF whose Metallic reads a painted layer**, the step
+  1.94.0 added and stated: under twelve models, not only PS1_MODULATE and
+  N64_COMBINE. The CPU's bits now, on every painted layer tried.
+- **Fog on the card.** The position a pass rebuilds under a pixel is the
+  CPU's bit for bit (it was one float step away on 2,969 of 4,263 pixels of
+  the fog suite's frame), so the fog's depth is too, and the fog stage over
+  the same shading is bitwise on the smooth curves as it already was on
+  the quantised ones (it sat 0.0000002 to 0.000003 away).
+- **Found by the suite's own figures, the same cause:** a Summed Area
+  texture at one texel per pixel (one pixel of its test frame was 0.28 from
+  the CPU's, which the test allowed by name as a texel-edge pixel; it is
+  0.000006); N64 3-Point filtering with mip maps and Sharpen (0.0045, to
+  0.000006); N64_COMBINE at Shading Rate Vertex (one 8-bit step, to
+  zero); the Tiles, Perlin Marble and Charcoal textures (0.0019, 0.00012
+  and 0.00024, to 0.000001 or under); and mapped soft shadows of Point,
+  Spot and Sun lamps (up to 0.0001, to 0.000000).
+
+A sweep of 501 looks (every light model under two filters with snapping off
+and on, seventeen other dials, Blender's own BSDF nodes, and the painted
+Metallic under every model) had 118 frames with a pixel more than 0.0001
+from Device: CPU on 1.94.0, 255 pixels in all. It has none on this release,
+and the widest frame is 0.000005.
+
+#### Found on the way, and fixed
+
+- **The compute rasteriser's stored barycentrics were not the CPU
+  rasteriser's bits.** The kernel's resolve formed its third screen weight
+  as a quotient, `e2 / area`, under a comment that said "the CPU's way:
+  e2*inv_area"; the CPU rasteriser and the kernel's own pixel walk multiply
+  by the reciprocal. In the simulator the kernel's barycentrics were one
+  float step off the CPU's on 2,352 of 11,844 covered pixels at 160 x 120,
+  the screen-linear set (affine texturing's) on 2,812. It is the product
+  now, and the kernel's ids image is byte for byte what `pack_ids` packs
+  from the CPU rasteriser's own G-buffer, which is what its comment has
+  always claimed. This is the G-buffer the passes read on a driver whenever
+  the compute rasteriser is on, so the first fix would have stopped one
+  step short there without it.
+- **A pixel the tie referral replays** had its first two barycentrics and
+  its triangle patched in the kernel's ids image, and not the third. All
+  three now.
+- **A texel nothing covers** carried `(0, 0, 1, -1)` from `pack_ids` and
+  `(0, 0, 0, -1)` from the kernel and the real-time road. No pass reads it;
+  the three agree now.
+
+#### What changes when you update
+
+- **Pictures on Device: CPU do not change.** Nothing under `core/` is
+  touched, and all 501 CPU-device frames of the sweep are the same bits on
+  1.94.0 and on this release.
+- **Pictures on Device: GPU change in their last bits, on most frames.**
+  That is the point of the round and it cannot be had without it: 387 of
+  the sweep's 501 GPU-device frames are different bits than on 1.94.0.
+  They are closer to Device: CPU (225 frames are exactly its bits, where
+  109 were; none is farther than 0.000005, where 118 were past 0.0001) or
+  the same distance within float noise: eleven frames' widest difference
+  grew, each by one or two float steps (the largest from 0.00000048 to
+  0.00000060).
+- **The Self Test prints one more line** in its compute section: on how
+  many covered pixels the driver's barycentrics differ from the CPU
+  rasteriser's in any bit.
+- **No setting is new**, no file changes meaning, and no frame that shaded
+  on the card is refused or the reverse.
+
+#### Not right yet
+
+- **Nothing here has run on a driver.** In the simulator the kernel stores
+  the CPU rasteriser's bits and the passes interpolate as the CPU does. A
+  driver's compiler decides its own last bits, here as everywhere: it may
+  fuse a multiply and an add, or turn a product by a reciprocal into a
+  quotient. What holds on a card regardless is narrower: the passes
+  interpolate with the three numbers its rasteriser stored, and no longer
+  with a third that no rasteriser computed. The new Self Test line is how a
+  card reports the rest.
+- **The real-time road on hardware** writes the hardware's own third
+  interpolant, so its three weights sum to one only as closely as the card
+  interpolates. It is a preview held to its trial and audit bars, which are
+  unchanged; on the fake device its picture is the packed G-buffer byte for
+  byte.
+- **An Area lamp's own lighting** on the GPU road differs from Device: CPU
+  by about 0.001 on one or two covered pixels in a hundred, in the
+  simulator, with shadows on or off. That is the lamp term's own arithmetic, older than
+  this round and inside the suite's bar (0.006); the pixels where it shows
+  change with the last bit of what the term is handed, so thirteen of
+  the suite's Area-lamp figures rose (the largest 0.0006 to 0.0012 and
+  0.0020 to 0.0023) while twenty-four came closer (0.0011 to 0.0005,
+  0.0008 to 0.0002) and the population stayed what it was (443 pixels past
+  0.0001 over eight ray-shadowed configurations before, 454 after).
+- **Five of the seven older faults 1.94.0 listed are still open**, and read
+  the same on both releases: Radiosity, and ambient occlusion, at Shading
+  Rate Vertex or Face; Normal Source: Face at Shading Rate Vertex; an image
+  with an alpha channel on a Halcyon Shader's Diffuse Color under the three
+  decal combines; a vector output wired into a scalar socket.
+- **The 1.89.0 identity pins did not run**, on either release: they need
+  `halcyon-1.89.0.zip` beside the package, which this machine did not have.
+  They say so as 32 failing checks, the same 32 on both.
+
+#### The suite, and the pins that moved
+
+- **Nothing fails that did not fail before.** On 1.94.0 15,933 checks pass
+  and 32 fail (the missing 1.89.0 zip). With this release's engine under
+  1.94.0's tests the counts are the same and no check changes its verdict.
+  The two logs were compared check by check: the figure printed beside 768
+  checks moved, smaller on 723 (to exactly zero on 232), larger and inside
+  its bar on 28 (13 of them rows of the Area lamp, under "Not right yet";
+  the other 15 small moves on values under 0.000025), and on 17 only the
+  order of a printed set or a timing.
+- **Eight pins were made tighter, none looser**, each because its number
+  went to zero for the reason it had been set: the fog suite's "P-ULP bar"
+  (0.000004, now the bits) and its count of pixels whose position differed
+  (now none allowed); the two kernel-against-rasteriser barycentric bars
+  of `test_render` and `test_r251_raster` (0.00001 "to the ulp", now the
+  bits, on 23 scenes); the rebuilt-G-buffer bar beside them; the two
+  texel-edge allowances of `test_r251_texture` (one pixel each, now none);
+  and the mapped soft-shadow bar of `test_r254_map_soft`, which 1.92 had
+  raised to 0.0005 for a receiver on a tile border "on the road whose
+  position differs in its last bits" and is 0.0001 again.
+- **With those and the new module: 15,990 checks pass, and the same 32
+  fail.**
+
 ## [1.94.0] — 2026-12-06
 
 ### A Principled BSDF's maps shade on the card (R256)

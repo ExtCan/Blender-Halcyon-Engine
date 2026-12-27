@@ -829,7 +829,13 @@ def test_j_the_gpu_twin():
         # last bits -- both are valid bounds, and the search then
         # stands at a slightly different reach. One pixel of 5285 at
         # 1.0e-4 in the SPOT case with its own Bias and Softness)
-        bar = 6e-3 if kind == 'AREA' else 5e-4
+        # R257: 1e-4 again. The position no longer differs in its last
+        # bits between the roads (the pass interpolates with the
+        # rasteriser's own third barycentric), and all ten rows of the
+        # other lamp kinds measure 0.000000 (nine sat at 1e-6 to
+        # 1.0e-4). The AREA bar stands: that lamp's own term is not the
+        # CPU's bits, with shadows on or off
+        bar = 6e-3 if kind == 'AREA' else 1e-4
         check(f'{label}: the simulator shades the CPU picture',
               float(d.max()) < bar and 'hal_sm_blk0' in _sources(passes),
               f'max {float(d.max()):.6f} over {int(cov.sum())} px')

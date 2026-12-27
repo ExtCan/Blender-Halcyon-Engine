@@ -76,10 +76,11 @@ def _cpu_gbuf(sc, vp, w, h, opts, depth_bits=24, flat_depth=None,
 
 def _twin(sc, vp, w, h, opts, label, depth_bits=24, flat_depth=None,
           refer=False, cull='NONE', zkey_bitwise=False):
-    """The TR:16091 bar (zero differing ids, bary < 1e-5, zndc < 1e-6,
-    identical front) between `rasterize` and `simulate_raster`; under an
-    encoding the key plane and the host-decoded zndc are held BITWISE.
-    Returns (gbuf, sim tuple)."""
+    """The TR:16091 bar (zero differing ids, zndc < 1e-6, identical
+    front) between `rasterize` and `simulate_raster`, and the barycentrics
+    BITWISE (R257: the bar was 1e-5, see the check); under an encoding the
+    key plane and the host-decoded zndc are held BITWISE. Returns (gbuf,
+    sim tuple)."""
     g = _cpu_gbuf(sc, vp, w, h, opts, depth_bits=depth_bits,
                   flat_depth=flat_depth, cull=cull)
     sx, sy, iw, z, bw, src, tmap = CRA.raster_inputs_for(
@@ -95,7 +96,11 @@ def _twin(sc, vp, w, h, opts, label, depth_bits=24, flat_depth=None,
     if cov.any() and d == 0:
         db = float(np.abs(bary[cov] - g.bary[cov]).max())
         df = int((front[cov] != g.front[cov]).sum())
-        check(f'{label}: barycentrics agree to the ulp (< 1e-5)', db < 1e-5,
+        # R257: every label of this pack measured one ULP here (1.19e-07,
+        # one 5.96e-08) under a bar of 1e-5. The kernel's resolve formed
+        # its third screen weight as a quotient where fill() multiplies
+        # by the reciprocal; it is the product now and the bar is the bits
+        check(f'{label}: barycentrics are the fill\'s bit for bit', db == 0.0,
               f'{db:.2e}')
         check(f'{label}: front flags identical', df == 0, str(df))
         if zkey_bitwise:
