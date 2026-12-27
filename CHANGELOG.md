@@ -140,10 +140,15 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   Blender's for this operation.
 - **A Principled BSDF with a vector output on Roughness, Metallic, Specular
   IOR Level or Alpha** shades on the card where 1.94 sent it to the CPU.
-- **Nothing else is meant to move.** The comparison of every frame the
-  suite renders on 1.94.0 and on this release was still running when this
-  entry was first committed; its counts are in the write-up's "Neutrality"
-  with the commit that follows.
+- **Nothing else moves.** Every frame the suite renders was recorded on
+  1.94.0 and on this release and matched by what was asked of it: 7,141
+  requests on both, 5,941 on the CPU device and 1,200 on the GPU device. All
+  5,941 CPU frames are the same bits. 1,194 of the 1,200 GPU frames are the
+  same bits, and the six that are not are the Principled looks above, which
+  1.94 refused. Of 320 random master-family materials under random settings,
+  266 are what they were (148 on the card, 118 refused), the 52 that drew
+  another picture draw the CPU device's, one now refuses for Multiply Add,
+  and one was apart before and after in a state the exporter does not write.
 - **No setting is new**, and no file changes meaning.
 
 #### Not right yet

@@ -509,32 +509,74 @@ the same material is 5.0e-06 from the CPU's frame.
 
 ## Neutrality
 
-The comparison of every frame the suite renders on HEAD and on this tree
-(both devices, keyed by what each render was asked) was still running when
-this file was first committed; its counts follow with the next commit. What
-is known without it: no file under `core/` is touched; in the sweep of 2d no
-row changed class but the 154; of the 162 looks of 1e, 84 are what they
-were; and `tests/test_r252_console` and `tests/test_r255_principled` pass
-untouched.
+**Every frame the suite renders, on both trees.** `core/render.render` was
+wrapped, on a checkout of HEAD and on this tree, to record for each call a
+fingerprint of what it was asked (the scene and the settings, blind to what
+earlier renders left on them), the device, and a hash of the frame it
+returned; the whole of `tests/run_all` was then run on each. The wrapper
+only observes (two tests that read `render`'s own source fail under it, on
+both trees alike; the run that counts, below, is the plain one).
+
+| | HEAD | this tree |
+| --- | --- | --- |
+| frames recorded | 9,449 | 9,819 |
+| distinct requests | 7,141 | 7,507 |
+
+- All 7,141 requests of HEAD are made on this tree too: 5,941 on the CPU
+  device, 1,200 on the GPU device (707 of the latter's frames engaged, the
+  others fell to the CPU, which is neutrality of the fallback too).
+- **CPU device: 5,941 of 5,941 requests return the same bits** (7,726
+  frames).
+- **GPU device: 1,194 of 1,200 return the same bits** (1,717 frames). The
+  six that do not are the six graphs of R256's `test_s8` that 2j is about --
+  a vector output on a Principled BSDF's Roughness, Metallic, Specular IOR
+  Level and Alpha (a cut-out, Transparency: None, Blend) -- which HEAD
+  refused or shaded as layers on the CPU, and which `test_p1` now holds as
+  frames of the card.
+- The 366 requests this tree makes and HEAD does not are the new module's.
+- So no existing test of the suite rendered either fault: not one frame of
+  a decal combine over a colour with an alpha, nor of a vector on a number
+  socket, changed bits -- there was none.
+
+This counts the frames that go through `render()`. The tests that drive
+`gpu.shade.plan_frame` and `simulate` themselves are held by their own
+pins, which all pass.
+
+Beside it: no file under `core/` is touched; in the sweep of 2d no row
+changed class but the 154; of the 162 looks of 1e, the 84 that were the
+CPU's frame or a refusal are what they were; and the random sweep above
+moved nothing it should not have.
 
 ## Pins changed
 
 `tests/test_r256_principled.py`, `test_s8` -- the fences that remain. Its
-first eleven checks held R256's refusal of a vector output on Roughness,
+first twelve checks held R256's refusal of a vector output on Roughness,
 Metallic, Specular IOR Level and Alpha (on a cut-out, under Transparency:
-None, and as Blend layers). They are removed there and held the other way
-round in `tests/test_r257_sockets.py`, `test_p1`: the same graphs shade on
-the driver and are the CPU's frame. The rest of `test_s8` stands whole, the
-second fence included.
+None, and as Blend layers); eleven of them fail once the fence is lifted,
+and the twelfth only said the Blend frame is the CPU's. They are removed
+there and held the other way round in `tests/test_r257_sockets.py`,
+`test_p1`: the same graphs shade on the driver and are the CPU's frame. The
+rest of `test_s8` stands whole, the second fence included.
 
 No other suite's pin moved. `tests/test_r257_sockets.py` is new: 13 tests,
 207 checks, sections D (the decal combines), V (a vector on a number
 socket) and P (the Principled BSDF); registered in `tests/run_all.py`. On
 HEAD every one of the 13 fails (179 failing checks).
 
-The full suite's run on this tree was still going when this file was first
-committed (HEAD's fails 32 checks, all for the 1.89.0 zip that is not beside
-the package here); its counts follow with the next commit.
+**The full suite**, `python3 -m halcyon.tests.run_all`, 40 minutes on this
+machine:
+
+| | checks | pass | fail |
+| --- | --- | --- | --- |
+| HEAD | 15,965 | 15,933 | 32 |
+| this tree | 16,160 | 16,128 | 32 |
+
+The 32 are the same 32, line for line: each is "the 1.89.0 zip is beside
+the package", the shipped 1.89.0 that the `test_r251` modules pin their
+defaults against and that is not in this checkout, so those pins do not run
+here.
+Nothing else fails on either tree. The difference in checks is the new
+module's 207 less the 12 that left `test_s8`.
 
 ## Not proven, and what is left
 
