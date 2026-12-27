@@ -5652,7 +5652,7 @@ def _layer_blend_lines(lines, consts, mode, var, f_expr, col_expr):
         lines.append(f'    total += {col_expr} * {f_expr};')
 
 
-def _stipple_alpha_lines(consts, bake, perpix_exprs, corner=False):
+def _stipple_alpha_lines(consts, bake, perpix_exprs):
     """The Screen Door alpha of a frame pass, as GLSL lines that end with
     `hal_alpha` holding 1.0 (kept) or 0.0 (dropped): shade_batch's own
     chain -- clamp, the hard cutoff, the punch-through law, then
@@ -5666,22 +5666,23 @@ def _stipple_alpha_lines(consts, bake, perpix_exprs, corner=False):
     that, because it is what the CPU's albedo pass hands that combine
     (render._alpha_law).
 
-    `corner`: a vertex- or face-rate pass. The CPU's corner road takes
-    its alpha from the albedo pass (render._shade_interpolated: "alpha
-    comes from the PIXEL pass"), and that pass applies the alpha LAW to
-    the clamped Opacity with no Alpha Threshold before it -- the hard
-    cutoff is a step of the pixel road's own chain (shade_batch). This
-    applied the cutoff at every rate: a material whose Opacity was under
-    the threshold was dropped everywhere by the driver and kept on the
-    stipple's pixels by the CPU (alpha 1.0 apart on 50 pixels of the
-    demo Ball at Opacity 0.3, threshold 0.5; on 1.92 too). The pass
-    draws what the CPU's corner road draws; whether that road should
-    apply the cutoff is a question about the CPU's pictures."""
+    The chain is the same at every shading rate. A vertex- or face-rate
+    pass takes its alpha per pixel as a pixel-rate pass does (the CPU's
+    render._shade_interpolated: "alpha comes from the PIXEL pass"), and
+    the CPU's albedo pass runs the hard cutoff before the law since
+    R255 (render.ShadeJob._alpha_cutoff, the statement of all three of
+    its roads). Before that it ran the law alone, the driver's corner
+    passes applied the cutoff and the two devices were alpha 1.0 apart
+    on 50 pixels of the demo Ball at Opacity 0.3 under a threshold of
+    0.5 (on 1.92 too); for one review this pass followed the CPU and
+    left the cutoff out at the corner rates (a `corner` argument), until
+    the CPU's corner road was given the cutoff the alpha test of every
+    machine it imitates has: per fragment, whatever the shading rate."""
     lines = []
     aexpr = perpix_exprs.get('opacity',
                              _mv(consts, float(bake.get('opacity', 1.0))))
     lines.append(f'    float hal_alpha = clamp({aexpr}, 0.0, 1.0);')
-    thr = 0.0 if corner else float(consts.get('alpha_threshold', 0.0))
+    thr = float(consts.get('alpha_threshold', 0.0))
     if thr > 0.0:
         lines.append(f'    hal_alpha = (hal_alpha >= {_f(thr)}) '
                      '? hal_alpha : 0.0;')
@@ -5854,8 +5855,11 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
     # under those three combines, on every such texel. In an opaque
     # corner-rate pass the law has answered 1.0 at every pixel the pass
     # shades (the opacity is inert, or Transparency None forces it, or
-    # the punch-through z-pass promoted the pixel); under Screen Door it
-    # is the keep / drop the pass computes itself (below)
+    # the punch-through z-pass promoted the pixel) -- and the render's
+    # Alpha Threshold, which the CPU's albedo pass runs before the law
+    # since R255, has cut nothing there: the probe refuses a material it
+    # would cut in an opaque pass (shade._probe_material). Under Screen
+    # Door it is the keep / drop the pass computes itself (below)
     base_alpha = '1.0'
     stipple_done = False
     body = ''
@@ -6868,8 +6872,7 @@ void main()
             # the combine and the tail below only writes it. (A Halcyon
             # Shader at Opacity 0.5 under the DS decal was 0.90 from the
             # CPU's frame on every dropped pixel)
-            lines += _stipple_alpha_lines(consts, bake, perpix_exprs,
-                                          corner=True)
+            lines += _stipple_alpha_lines(consts, bake, perpix_exprs)
             base_alpha = 'hal_alpha'
             stipple_done = True
         lines += GCB.recombine_lines(bake.get('__model'), consts, bake,
@@ -7371,8 +7374,7 @@ void main()
         # the stipple bit at > 0.75, and rgb stays the full shaded colour
         # either way, exactly the CPU's (rgb shaded, alpha 0/1) split
         if not stipple_done:
-            lines += _stipple_alpha_lines(consts, bake, perpix_exprs,
-                                          corner=bool(vertex_rate))
+            lines += _stipple_alpha_lines(consts, bake, perpix_exprs)
         lines.append('    Color = vec4(total, 0.6 + 0.3 * hal_alpha) * keep;')
     else:
         lines.append('    Color = vec4(total, 1.0) * keep;')

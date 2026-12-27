@@ -521,6 +521,38 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
             return None, None, f'the material uses {name}, which needs the ' \
                                f'alpha compositing the deferred target ' \
                                f'does not do (Transparency NONE shades it)'
+    _athr = float(getattr(st, 'alpha_threshold', 0.0) or 0.0)
+    if _athr > 0.0 and not (layer or secondary) and not stipple_mode \
+            and str(getattr(st, 'transparency', 'SORTED')) != 'NONE':
+        # R255 (the Alpha Threshold at every rate): outside Screen Door
+        # a frame pass writes no alpha of its own -- the readback says
+        # 1.0 at every covered pixel, and a decal combine is handed 1.0
+        # (material.assemble_frame's base_alpha) -- on the strength of
+        # the gates above: the Opacity is inert, or the punch-through
+        # z-pass resolved it. Neither says what the CPU's hard cutoff
+        # answers. The cutoff runs first in the CPU's chain on every
+        # road now (render.ShadeJob._alpha_cutoff; until R255 the
+        # corner road had none), so where it cuts, the CPU's alpha is 0
+        # and its decal combines read 0. Two ways to get here: an Alpha
+        # Clip material the split left in the OPAQUE pass (not flagged
+        # see-through, so no z-pass ever tested it: the exemption above
+        # was taken on the z-pass's word) at an Opacity between its
+        # Clip Threshold and the render's -- alpha 1.0 apart on the
+        # whole object at the pixel rate, on 1.92 too, and at the
+        # corner rates since their road has the cutoff -- and an
+        # Opacity within the inert gate's 1e-4 of 1.0 under a threshold
+        # above it. A see-through material is not asked: its opaque
+        # pixels are the ones the z-pass promoted, with this very
+        # cutoff, and its layers are another pass
+        from ..core.scene import material_see_through
+        if mat is None or material_see_through(mat) is None:
+            _a = np.clip(np.asarray(surf.opacity, np.float32), 0.0, 1.0)
+            if not bool(np.all(_a >= _athr)):
+                return None, None, (
+                    "the material's Opacity is under the Alpha Threshold "
+                    'in the opaque pass, and the frame pass carries no '
+                    'alpha test outside Screen Door -- this material '
+                    'shades on the CPU exactly')
     # (R213: Opacity is a per-pixel socket now -- a linked chain is
     # emitted and both devices threshold the same per-pixel alpha; an
     # opacity varying WITHOUT a granted chain still refuses through the
@@ -1257,6 +1289,20 @@ def _mat_sig(m):
             # and the alpha road are plan gates (Env hole, Clip+Blend)
             str(getattr(m, 'blend_mode', 'INHERIT')),
             str(getattr(m, 'alpha_mode', 'BLEND')),
+            # R255 (the Alpha Threshold at every rate; R78: what a plan
+            # reads MUST be in its signature). The Clip Threshold is a
+            # literal of the Screen Door chain (_stipple_alpha_lines)
+            # and was in no signature: with a still scene, a material's
+            # Clip Threshold moved from 0.5 to 0.2 at Opacity 0.4 was
+            # served the plan of the first -- the driver dropped all 152
+            # pixels of the demo Ball where the CPU device drew it
+            # solid, on 1.92 too. And the see-through flag is what the
+            # probe's Alpha Threshold gate asks (material_see_through:
+            # an export derives it from the graph, a scene built by hand
+            # sets it)
+            (round(float(getattr(m, 'alpha_clip', 0.5)), 6)
+             if str(getattr(m, 'alpha_mode', 'BLEND')) != 'BLEND' else None),
+            bool(getattr(m, 'has_alpha', False)),
             hash(repr(graph)) if graph else None)
 
 

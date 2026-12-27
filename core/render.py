@@ -4114,6 +4114,32 @@ class ShadeJob:
             out[sel] = self.shade_batch(sub, mat, ray_depth, rng)
         return out
 
+    @staticmethod
+    def _alpha_cutoff(alpha, st):
+        """The render's Alpha Threshold: a fragment whose alpha is under
+        it has none -- the era's alpha test, a hard cutoff and never a
+        blend. ONE statement for every road that asks whether a fragment
+        is there: the pixel road's chain (shade_batch), the corner
+        road's ALBEDO pass and the punch-through z-pass
+        (_promote_clip). It runs BEFORE the alpha law, so the
+        punch-through clip and the Screen Door compare read the alpha
+        that survived it.
+
+        R255 (the Alpha Threshold at every rate): the statement stood in
+        the pixel road alone, a few lines above the law that R253
+        factored out for the corner road, and was left behind by that
+        factoring -- so the threshold did nothing at the Vertex and Face
+        rates, nor at any rate under a console shading model (their
+        combine runs on the corner road). The alpha test of the machines
+        this engine imitates is per fragment whatever the shading rate:
+        what is interpolated between the corners is the light, never
+        whether the fragment exists."""
+        if st.alpha_threshold > 0.0:
+            # a hard cutoff rather than a blend: cheaper, and what hardware
+            # without an alpha unit actually did with cut-out textures
+            alpha = np.where(alpha >= st.alpha_threshold, alpha, 0.0)
+        return alpha
+
     def _alpha_law(self, alpha, surf, ctx, st):
         """R253 (review): the ONE alpha law of the camera pass -- the
         punch-through clip, the Screen Door compare, Transparency None
@@ -4300,6 +4326,18 @@ class ShadeJob:
         if rate_mode == 'ALBEDO':
             alb = np.asarray(surf.diffuse, np.float32)
             _op = np.clip(surf.opacity, 0.0, 1.0)
+            # R255 (the Alpha Threshold at every rate): the hard cutoff,
+            # where the pixel road has it -- on the clamped Opacity,
+            # FIRST, before the law. This pass went from the Opacity
+            # straight to the law, so a vertex- or face-rate material
+            # under the threshold (and any material of a console shading
+            # model, at any rate) kept the Screen Door pixels the pixel
+            # rate drops. Before the machine's alpha levels too: the
+            # threshold tests the Opacity the material was given, the
+            # one number the pixel road, the transparent layers and the
+            # punch-through z-pass test, so a fragment that is there on
+            # one road is there on all of them
+            _op = self._alpha_cutoff(_op, st)
             if np.any(surf.alpha_steps > 0.5):
                 # R252: the polygon alpha on the machine's step count
                 # (Model 3's 32 translucency levels), half up
@@ -4435,10 +4473,7 @@ class ShadeJob:
             t = np.clip(extras['spec_acc'].max(axis=1) * surf.bi_spectra,
                         0.0, 1.0)
             alpha = (1.0 - t) * alpha + t
-        if st.alpha_threshold > 0.0:
-            # a hard cutoff rather than a blend: cheaper, and what hardware
-            # without an alpha unit actually did with cut-out textures
-            alpha = np.where(alpha >= st.alpha_threshold, alpha, 0.0)
+        alpha = self._alpha_cutoff(alpha, st)
         if np.any(np.abs(surf.edge_opacity - 1.0) > 1e-4):
             facing = np.clip(np.abs(M.dot(M.normalize(ctx.N),
                                           -M.normalize(ctx.I))), 0.0, 1.0)
@@ -9540,10 +9575,10 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
                             ev.input(nd, str(extra), VALUE),
                             np.float32).reshape(-1)
                     a[s0:e0] = val
-            if st.alpha_threshold > 0.0:
-                # the global hard cutoff runs FIRST in the shading law;
-                # promoted visibility must agree with the shaded alpha
-                a = np.where(a >= st.alpha_threshold, a, 0.0)
+            # the global hard cutoff runs FIRST in the shading law;
+            # promoted visibility must agree with the shaded alpha
+            # (ShadeJob._alpha_cutoff: the roads' own statement)
+            a = ShadeJob._alpha_cutoff(a, st)
             keep[idx] = a >= thr_of[mi]
         return keep
 

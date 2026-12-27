@@ -607,13 +607,19 @@ def test_p4_the_decal_combines_read_the_surfaces_alpha():
               1: _lone(_with(_master('m'), Opacity=0.5))},
              'a hit pass lights per pixel', force_model='DS_DECAL',
              transparency='STIPPLE', raytrace=True)
-    # ... and for an Alpha Threshold: the CPU's corner road takes its
-    # alpha from the albedo pass, which applies the alpha law with no
-    # threshold before it (the hard cutoff is the pixel road's own
-    # step). The pass applied the cutoff at every rate, so a material
-    # under the threshold was dropped everywhere by the driver and kept
-    # on the stipple's pixels by the CPU (alpha 1.0 apart on 50 pixels,
-    # on 1.92 too)
+    # ... and for an Alpha Threshold. The CPU's corner road takes its
+    # alpha from the albedo pass, which went from the Opacity to the
+    # alpha law with no threshold before it, while the pass applied the
+    # cutoff at every rate: a material under the threshold was dropped
+    # everywhere by the driver and kept on the stipple's pixels by the
+    # CPU (alpha 1.0 apart on 50 pixels, on 1.92 too). The second review
+    # closed that from the driver's side (no cutoff in a corner-rate
+    # pass) and left the question of the CPU's pictures open; it was
+    # answered the other way -- the alpha test is per fragment at every
+    # rate, the corner road has the cutoff (ShadeJob._alpha_cutoff) and
+    # the pass applies it at every rate again. These rows hold that the
+    # two devices agree; test_r255_alpha_threshold holds what they
+    # agree on (the Ball is gone from both)
     for model, rate in (('NONE', 'VERTEX'), ('NONE', 'FACE'),
                         ('DS_DECAL', 'VERTEX'), ('NONE', 'PIXEL')):
         _agrees(f'{model} at the {rate} rate under Screen Door: Opacity '

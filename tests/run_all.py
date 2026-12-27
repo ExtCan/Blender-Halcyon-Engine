@@ -93,6 +93,8 @@ def run_tests():
     from . import test_r255_realtime
     # R255: the Principled BSDF on the driver; blends of shader nodes
     from . import test_r255_principled
+    # R255: the Alpha Threshold at every shading rate, on both devices
+    from . import test_r255_alpha_threshold
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -357,6 +359,11 @@ def run_tests():
     print('R255 PRINCIPLED (BLENDER\'S DEFAULT MATERIAL ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r255_principled.main()
+    print()
+    print('=' * 66)
+    print('R255 ALPHA THRESHOLD (THE HARD CUTOFF AT EVERY SHADING RATE)')
+    print('=' * 66)
+    rc |= test_r255_alpha_threshold.main()
     return rc
 
 
