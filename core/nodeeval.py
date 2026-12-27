@@ -7988,3 +7988,235 @@ def n_halcyon_env_chrome(ev, node):
 
 
 DISPATCH.update({'HALCYON_EnvChromeNode': n_halcyon_env_chrome})
+
+
+# ------------------------------------- R255: what a graph reads of the eye
+#
+# The real-time viewport keeps the light of a vertex- or face-rate
+# material's CORNERS -- its vertices, its face centres: points that have
+# no pixel -- for as long as nothing in that light follows the camera
+# (core/render.corner_light_sides). For the node graph that is a question
+# about its nodes, and it is answered from the tree, never from what a
+# graph happened to compute at one camera: a Layer Weight that reads 0
+# from here reads something else from the far side.
+#
+# "The eye" is what a ShadeContext derives from the camera: I, depth,
+# camera_pos, view_matrix, and what is made from them (the Wireframe
+# node's pixel scale, a per-triangle LOD table). What a context carries
+# of the SCREEN -- px, py, the footprint duv / dvv, the bump fields -- is
+# absent at a corner whatever the camera, so a node that asks for it
+# only behind "this point has a pixel" reads nothing there (the Image
+# Texture's whole level road sits behind its footprint gate; the Bump
+# node returns the normal it was given).
+#
+# tests/test_r255_realtime.py (test_t2) holds the three tables to this
+# file: every DISPATCH entry is in exactly one of them or refused for
+# having no row, and the evaluator of every eye-free node is read for
+# the attributes above, helper by helper.
+
+#: Node types whose evaluator reads nothing of the eye at a corner.
+EYE_FREE_NODES = frozenset((
+    'NodeGroupInput', 'NodeGroupOutput', 'NodeMuted', 'NodeReroute',
+    'ShaderNodeAddShader', 'ShaderNodeAttribute', 'ShaderNodeBackground',
+    'ShaderNodeBlackbody', 'ShaderNodeBrightContrast',
+    'ShaderNodeBsdfAnisotropic', 'ShaderNodeBsdfDiffuse',
+    'ShaderNodeBsdfGlass', 'ShaderNodeBsdfGlossy', 'ShaderNodeBsdfHair',
+    'ShaderNodeBsdfHairPrincipled', 'ShaderNodeBsdfMetallic',
+    'ShaderNodeBsdfPrincipled', 'ShaderNodeBsdfRefraction',
+    'ShaderNodeBsdfSheen', 'ShaderNodeBsdfToon',
+    'ShaderNodeBsdfTranslucent', 'ShaderNodeBsdfTransparent',
+    'ShaderNodeBsdfVelvet', 'ShaderNodeBump', 'ShaderNodeClamp',
+    'ShaderNodeCombineColor', 'ShaderNodeCombineHSV',
+    'ShaderNodeCombineRGB', 'ShaderNodeCombineXYZ',
+    'ShaderNodeDisplacement', 'ShaderNodeEeveeSpecular',
+    'ShaderNodeEmission', 'ShaderNodeFloatCurve', 'ShaderNodeGamma',
+    'ShaderNodeHairInfo', 'ShaderNodeHoldout', 'ShaderNodeHueSaturation',
+    'ShaderNodeInvert', 'ShaderNodeMapRange', 'ShaderNodeMapping',
+    'ShaderNodeMath', 'ShaderNodeMix', 'ShaderNodeMixRGB',
+    'ShaderNodeMixShader', 'ShaderNodeNormal', 'ShaderNodeNormalMap',
+    'ShaderNodeObjectInfo', 'ShaderNodeOutputLight',
+    'ShaderNodeOutputMaterial', 'ShaderNodeOutputWorld', 'ShaderNodeRGB',
+    'ShaderNodeRGBCurve', 'ShaderNodeRGBToBW', 'ShaderNodeSeparateColor',
+    'ShaderNodeSeparateHSV', 'ShaderNodeSeparateRGB',
+    'ShaderNodeSeparateXYZ', 'ShaderNodeSubsurfaceScattering',
+    'ShaderNodeTangent', 'ShaderNodeTexBrick', 'ShaderNodeTexChecker',
+    'ShaderNodeTexEnvironment', 'ShaderNodeTexGabor',
+    'ShaderNodeTexGradient', 'ShaderNodeTexIES', 'ShaderNodeTexImage',
+    'ShaderNodeTexMagic', 'ShaderNodeTexMusgrave', 'ShaderNodeTexNoise',
+    'ShaderNodeTexVoronoi', 'ShaderNodeTexWave', 'ShaderNodeTexWhiteNoise',
+    'ShaderNodeUVMap', 'ShaderNodeValToRGB', 'ShaderNodeValue',
+    'ShaderNodeVectorCurve', 'ShaderNodeVectorDisplacement',
+    'ShaderNodeVectorMath', 'ShaderNodeVectorRotate',
+    'ShaderNodeVertexColor', 'ShaderNodeWavelength',
+    # Halcyon's own
+    'HALCYON_AgateNode', 'HALCYON_AltitudeSlopeNode',
+    'HALCYON_ArrayVecNode', 'HALCYON_BIInfluenceNode',
+    'HALCYON_BIMaterialNode', 'HALCYON_BIRGBBlendNode',
+    'HALCYON_BITextureNode', 'HALCYON_BlackbodyNode', 'HALCYON_BozoNode',
+    'HALCYON_BrickNode', 'HALCYON_BumpsNode', 'HALCYON_CartoonNode',
+    'HALCYON_CausticsNode', 'HALCYON_CellsNode',
+    'HALCYON_ChannelShuffleNode', 'HALCYON_ColorCycleNode',
+    'HALCYON_ColorKeyNode', 'HALCYON_CombinerStageNode',
+    'HALCYON_CompareNode', 'HALCYON_ConsoleShaderNode',
+    'HALCYON_CounterNode', 'HALCYON_CrackleNode', 'HALCYON_DentsNode',
+    'HALCYON_DitherNode', 'HALCYON_EmbossBumpNode',
+    'HALCYON_EmbossShiftNode', 'HALCYON_FlipbookNode',
+    'HALCYON_FrameBlendNode', 'HALCYON_FurTuftsNode', 'HALCYON_GateNode',
+    'HALCYON_GradientNode', 'HALCYON_GraniteNode', 'HALCYON_HalftoneNode',
+    'HALCYON_HexGridNode', 'HALCYON_ImagineRoughnessNode',
+    'HALCYON_KaleidoscopeNode', 'HALCYON_LensNode', 'HALCYON_LeopardNode',
+    'HALCYON_LevelsNode', 'HALCYON_MarbleNode', 'HALCYON_MaxBlendNode',
+    'HALCYON_MaxCellularNode', 'HALCYON_MaxCheckerNode',
+    'HALCYON_MaxColorCorrectionNode', 'HALCYON_MaxCompositeMapNode',
+    'HALCYON_MaxCompositeNode', 'HALCYON_MaxCoordsNode',
+    'HALCYON_MaxDentNode', 'HALCYON_MaxGradientNode',
+    'HALCYON_MaxMarbleNode', 'HALCYON_MaxMaskNode', 'HALCYON_MaxMixNode',
+    'HALCYON_MaxNoiseNode', 'HALCYON_MaxOutputNode',
+    'HALCYON_MaxPerlinMarbleNode', 'HALCYON_MaxPlanetNode',
+    'HALCYON_MaxRGBMultiplyNode', 'HALCYON_MaxRGBTintNode',
+    'HALCYON_MaxRaytraceNode', 'HALCYON_MaxShellacNode',
+    'HALCYON_MaxSmokeNode', 'HALCYON_MaxSpeckleNode',
+    'HALCYON_MaxSplatNode', 'HALCYON_MaxStuccoNode', 'HALCYON_MaxSwirlNode',
+    'HALCYON_MaxTilesNode', 'HALCYON_MaxTopBottomNode',
+    'HALCYON_MaxVertexColorNode', 'HALCYON_MaxWavesNode',
+    'HALCYON_MaxWoodNode', 'HALCYON_MaxXYZCoordsNode',
+    'HALCYON_MirrorTileNode', 'HALCYON_NoiseNode', 'HALCYON_NormalMapNode',
+    'HALCYON_NormalMixNode', 'HALCYON_ObjectMapNode', 'HALCYON_OnFrameNode',
+    'HALCYON_OnionNode', 'HALCYON_OrbitNode', 'HALCYON_OscillatorNode',
+    'HALCYON_PaletteNode', 'HALCYON_PixelateNode', 'HALCYON_PlasmaNode',
+    'HALCYON_PolarNode', 'HALCYON_PosterizeNode', 'HALCYON_PulseNode',
+    'HALCYON_QuantizeNode', 'HALCYON_RampNode',
+    'HALCYON_RandomPerObjectNode', 'HALCYON_RegionNode',
+    'HALCYON_RippleWarpNode', 'HALCYON_RipplesNode', 'HALCYON_SRBumpNode',
+    'HALCYON_ScanlinesNode', 'HALCYON_ScratchesNode', 'HALCYON_ScrollNode',
+    'HALCYON_SelectorNode', 'HALCYON_ShaderNode', 'HALCYON_ShearNode',
+    'HALCYON_SmoothStepNode', 'HALCYON_SpinNode', 'HALCYON_SpiralNode',
+    'HALCYON_StarfieldNode', 'HALCYON_StaticNode', 'HALCYON_StepRampNode',
+    'HALCYON_StepTimeNode', 'HALCYON_SwitchNode', 'HALCYON_ThresholdNode',
+    'HALCYON_TileRandomNode', 'HALCYON_TilesNode', 'HALCYON_TimerNode',
+    'HALCYON_TriPlanarMixNode', 'HALCYON_TriPlanarNode',
+    'HALCYON_TriPlanarTextureNode', 'HALCYON_TwirlNode',
+    'HALCYON_UVWaveNode', 'HALCYON_VectorSnapNode', 'HALCYON_WaterNode',
+    'HALCYON_WaveNode', 'HALCYON_WaveWarpNode', 'HALCYON_WeaveNode',
+    'HALCYON_WobbleNode', 'HALCYON_WoodNode', 'HALCYON_WrinklesNode',
+))
+
+#: Node types that are eye-free at a corner but for the OUTPUTS named
+#: here: their evaluators fill every output at once, so only a LINKED
+#: one of these says the graph reads the eye. (Window coordinates and
+#: Backfacing are of the screen: zero at every corner.)
+EYE_OUTPUTS = {
+    'ShaderNodeTexCoord': ('a Texture Coordinate node',
+                           frozenset(('Camera', 'Reflection'))),
+    'ShaderNodeNewGeometry': ('a Geometry node', frozenset(('Incoming',))),
+    'ShaderNodeLightPath': ('a Light Path node', frozenset(('Ray Length',))),
+}
+
+#: Node types that read the eye, by the name a refusal gives them.
+EYE_READERS = {
+    'ShaderNodeLayerWeight': 'a Layer Weight node',
+    'ShaderNodeFresnel': 'a Fresnel node',
+    'ShaderNodeCameraData': 'a Camera Data node',
+    'ShaderNodeTexSky': 'a Sky Texture node',
+    'ShaderNodeShaderToRGB': 'a Shader to RGB node',
+    'HALCYON_FacingNode': 'a Facing node',
+    'HALCYON_IridescentNode': 'an Iridescent node',
+    'HALCYON_EnvChromeNode': 'an Environment Chrome node',
+    'HALCYON_MatcapUVNode': 'a Matcap UV node',
+    'HALCYON_DepthCueNode': 'a Depth Cue node',
+    'HALCYON_DistanceMaskNode': 'a Distance Mask node',
+    'HALCYON_ScreenInfoNode': 'a Screen Info node',
+    'HALCYON_MeasureNode': 'a Measure node',
+    'HALCYON_ProjectorNode': 'a Projector node',
+    'HALCYON_CodeNode': 'a Coded Shader',
+    'HALCYON_AnimeShaderNode': 'an Anime Shader',
+    'HALCYON_MaxStandardNode': 'a Max Standard material',
+    'HALCYON_MaxDoubleSidedNode': 'a Max Double Sided material',
+    'HALCYON_MaxFalloffNode': 'a Max Falloff map',
+    'HALCYON_MaxGradientRampNode': 'a Max Gradient Ramp map',
+    'HALCYON_HatchingNode': 'a Hatching node',
+    'HALCYON_ScribbleNode': 'a Scribble node',
+    'HALCYON_StippleNode': 'a Stipple node',
+    'HALCYON_CharcoalNode': 'a Charcoal node',
+    'HALCYON_PaintStrokesNode': 'a Paint Strokes node',
+    'HALCYON_WashNode': 'a Wash node',
+    'HALCYON_PaperNode': 'a Paper node',
+}
+
+
+def _fed_outputs(nodes, root):
+    """(ids, outputs) of ONE tree as its evaluation from `root` reaches
+    it: the nodes `root` is fed from through any chain of links, `root`
+    among them, and every (node id, output index) one of them is linked
+    to. The evaluator asks for nothing else: it follows links."""
+    ids = set(_feeders(nodes, root))
+    if root in nodes:
+        ids.add(root)
+    used = set()
+    for nid in ids:
+        for s in nodes[nid].get('inputs') or ():
+            link = s.get('link')
+            if link:
+                used.add((link[0], int(link[1])))
+    return ids, used
+
+
+def graph_eye(graph, _root='output', _where=''):
+    """Why evaluating `graph` at a CORNER could read the eye: the node
+    and what of it, or None when no node the evaluation reaches does.
+
+    Structural: the nodes the Material Output is fed from (a node group's
+    Group Output, inside one), by their type, the outputs that are
+    linked, and the two properties that turn a node toward the camera.
+    A node type with no row in the tables above is refused by its name:
+    a new node reads the eye until somebody says otherwise."""
+    graph = graph or {}
+    nodes = graph.get('nodes') or {}
+    root = graph.get(_root)
+    if not root or root not in nodes:
+        return None
+    ids, used = _fed_outputs(nodes, root)
+    for nid in sorted(ids, key=str):
+        node = nodes[nid]
+        idn = str(node.get('bl_idname', '?'))
+        if idn in EYE_FREE_NODES:
+            continue
+        if idn == 'ShaderNodeGroup':
+            inner = node.get('group')
+            if not inner:
+                continue                  # no tree: the evaluator's fallback
+            why = graph_eye(inner, 'group_output', ' inside a node group')
+            if why is not None:
+                return why
+            continue
+        if idn in EYE_OUTPUTS:
+            label, eyed = EYE_OUTPUTS[idn]
+            outs = node.get('outputs') or ()
+            for src, oi in sorted(used, key=str):
+                if src != nid:
+                    continue
+                o = outs[oi] if 0 <= oi < len(outs) else None
+                if o is None:
+                    return (f'{label}{_where} is linked by an output the '
+                            'graph does not name')
+                for nm in (o.get('name'), o.get('identifier')):
+                    if nm in eyed:
+                        return (f"{label}'s {nm} output{_where}, which "
+                                'follows the camera')
+            continue
+        if idn == 'ShaderNodeVectorTransform':
+            if 'CAMERA' in (str(_prop(node, 'convert_from', 'WORLD')),
+                            str(_prop(node, 'convert_to', 'OBJECT'))):
+                return (f'a Vector Transform node to or from Camera '
+                        f'space{_where}')
+            continue
+        if idn == 'ShaderNodeWireframe':
+            if _prop(node, 'use_pixel_size', False):
+                return (f'a Wireframe node in Pixel Size{_where}, whose '
+                        'width is measured on the screen')
+            continue
+        if idn in EYE_READERS:
+            return f'{EYE_READERS[idn]}{_where}, which reads the view'
+        return (f'a {idn} node{_where}, which is not on the list of nodes '
+                'known to shade without the eye')
+    return None

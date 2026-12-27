@@ -2455,6 +2455,41 @@ def shadow_sample_count(light, settings):
     return own if own > 0 else max(1, int(getattr(settings, 'shadow_samples', 1)))
 
 
+def shadow_draws_stream(light, settings, bvh):
+    """Whether `visibility`, asked for this lamp at points with NO pixel
+    identity (a vertex, a face centre), draws from the sequential random
+    stream: a TRACED shadow of more than one ray. Its gates below are
+    `visibility`'s own, in its order.
+
+    R255. Such a shadow is a function of every draw made before it, so
+    the light of a corner under it cannot be made once and kept: the
+    real-time viewport asks this before it bakes a corner light
+    (core/render.corner_light_eye). A mapped shadow, a single traced ray
+    and every shadow asked at a pixel are pure functions of the point."""
+    if str(getattr(light, 'type', '')).upper() == 'HEMI':
+        return False
+    if not settings.shadows or light.shadow == 'NONE':
+        return False
+    mode = light.shadow if settings.shadow_default == 'PER_LIGHT' else \
+        settings.shadow_default
+    if mode in ('NONE', 'PLANAR'):
+        return False
+    # a map put off until its first lookup is a map (_deferred_map)
+    mapped = light.shadow_map is not None or (
+        mode == 'MAP' and light.__dict__.get('_shadow_defer') is not None)
+    if not (settings.ray_shadows and (
+            mode == 'RAY' or (not mapped and bvh is not None))):
+        return False
+    if bvh is None:
+        return False
+    if str(getattr(light, 'type', 'POINT')).upper() == 'AREA':
+        asz = getattr(light, 'area_size', (0.0, 0.0))
+        soft_on = float(asz[0]) * 0.5 > 0.0 or float(asz[1]) * 0.5 > 0.0
+    else:
+        soft_on = float(light.radius) > 0.0
+    return soft_on and shadow_sample_count(light, settings) > 1
+
+
 def visibility(light, P, N, L, dist, settings, bvh=None, rng=None,
                sample_xy=None, mask=None):
     """Shadow term in 0..1 (1 = fully lit).

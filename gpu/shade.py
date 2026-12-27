@@ -5235,6 +5235,44 @@ def _vlight_image(job, spec):
     return img.reshape(side, side, 4)
 
 
+class VlightSides:
+    """R255: one vertex-rate pass's corner-light texture for ANY camera:
+    the light made once for each side of the normal
+    (core/render.CornerSides), the texture's side and the material."""
+
+    __slots__ = ('sides', 'side', 'mat')
+
+    def __init__(self, sides, side, mat):
+        self.sides, self.side, self.mat = sides, int(side), int(mat)
+
+    def image(self, eye):
+        """What _vlight_image returns for a job whose eye is `eye`: the
+        material's own texels chosen per corner, every other texel zero
+        as vertex_light_corners leaves it."""
+        img = np.zeros((self.side * self.side, 4), np.float32)
+        return self.sides.put(img, eye).reshape(self.side, self.side, 4)
+
+
+def _vlight_sides(job, spec):
+    """R255: the verdict on one vertex-rate pass's corner light, and the
+    light itself where it holds: (VlightSides, None) when nothing in the
+    light but Two-Sided Lighting's flip reads the eye, (None, why) by
+    the name of what does.
+
+    The real-time road (gpu/realtime._settle_vlight) asks this once per
+    material when a kit is armed. Under the verdict a moving frame
+    uploads VlightSides.image(eye) where it would have called
+    _vlight_image; without it the frame relights, as before. The
+    standard road never asks: a frame at rest lights its corners for its
+    own camera."""
+    from ..core.render import corner_light_sides
+    sides, why = corner_light_sides(job, int(spec['mat']), str(spec['rate']),
+                                    job.settings)
+    if sides is None:
+        return None, why
+    return VlightSides(sides, spec['side'], spec['mat']), None
+
+
 def _sim_radfield(radfield, job, ids_arr, tex_by_name, side, tside):
     """The grid pre-pass through the front-end, shared by both sims.
 
@@ -5799,8 +5837,9 @@ def _shade_frame(job, gbuf, region=None, record_all=True):
         vlight_tex = {}
         # R255: the record is told which texture is a material's corner
         # light and how it was made (the spec): the real-time kit makes
-        # it again for every camera (gpu/realtime._settle_vlight says
-        # why none is kept)
+        # it again for every camera -- chosen per corner from the two
+        # sides of the normal where _vlight_sides gives its verdict, lit
+        # again where it names what reads the eye
         for _vmi, _vn, _vs, binds in passes:
             spec = binds.get('vlight')
             if spec:

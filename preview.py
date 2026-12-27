@@ -37,6 +37,7 @@ Rules the class keeps:
   see the difference on must never stall a final frame.
 """
 
+import itertools
 import math
 import threading
 import time
@@ -349,6 +350,11 @@ def crop_shaft_sources(shafts, full_size, rect):
     return moved
 
 
+#: R255: one number per Viewport, for naming a scene state to the
+#: real-time road as (viewport, scene version). Counted, not an address:
+#: an address is handed to the next object when its owner dies
+_RT_SERIALS = itertools.count(1)
+
 
 def _frame_ref(frame):
     """What Viewport.texture() remembers of the parked frame its texture
@@ -410,6 +416,7 @@ class Viewport:
         # is what the screen shows
         self._rt_kit = None
         self._rt_version = None   # the scene version the kit is of
+        self._rt_serial = next(_RT_SERIALS)   # this viewport, among them
         self._rt_out = None       # device.Target the motion frames fill
         self._rt_tex = None       # ... its colour texture, for the blit
         self._rt_key = None       # (key, version) of the frame in _rt_out
@@ -932,7 +939,12 @@ class Viewport:
                 out = _dev.Target(W, H)
                 with self.lock:
                     self._rt_out = out
-            kit, _why = _rt.arm(rec, facts[0], facts[1], out, prior=prior)
+            # (the scene state by name: what a moving frame pays for its
+            # corner light is the materials' as much as the size's, so a
+            # size verdict stands until the scene or a setting changes --
+            # gpu/realtime._heavy_stands)
+            kit, _why = _rt.arm(rec, facts[0], facts[1], out, prior=prior,
+                                state=(self._rt_serial, version))
             with self.lock:
                 # the trial drew into the target: whatever view it held
                 # is gone

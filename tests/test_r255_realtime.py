@@ -3382,66 +3382,147 @@ def test_n4_a_frame_that_can_tell_corrects_a_guess():
         RTM.FLIPS = flips
 
 
-def test_n5_the_corner_light_is_relit_every_frame_and_its_cost_bounded():
-    from ..gpu import shade as GS
-    real = GS._vlight_image
-    calls = []
+class _corner_spies:
+    """The planner's two corner-light doors, counted: `sides` holds the
+    material of every verdict asked (gpu/shade._vlight_sides), `relit`
+    of every whole relight (_vlight_image), `chosen` of every choice per
+    corner (VlightSides.image)."""
 
-    def spy(job, spec):
-        calls.append(int(spec['mat']))
-        return real(job, spec)
+    def __enter__(self):
+        from ..gpu import shade as GS
+        self.GS = GS
+        self.real = (GS._vlight_sides, GS._vlight_image,
+                     GS.VlightSides.image)
+        self.sides, self.relit, self.chosen = [], [], []
+        self.images = {}
+        spy = self
 
-    # ---- arming measures each material's lighting once; nothing is kept
+        def sides(job, spec):
+            spy.sides.append(int(spec['mat']))
+            return spy.real[0](job, spec)
+
+        def relit(job, spec):
+            spy.relit.append(int(spec['mat']))
+            img = spy.real[1](job, spec)
+            spy.images[int(spec['mat'])] = img
+            return img
+
+        def chosen(self_, eye):
+            img = spy.real[2](self_, eye)
+            spy.chosen.append(self_.mat)
+            spy.images[self_.mat] = img
+            return img
+        GS._vlight_sides, GS._vlight_image = sides, relit
+        GS.VlightSides.image = chosen
+        return self
+
+    def __exit__(self, *exc):
+        GS = self.GS
+        GS._vlight_sides, GS._vlight_image, GS.VlightSides.image = self.real
+
+    def clear(self):
+        del self.sides[:], self.relit[:], self.chosen[:]
+        self.images.clear()
+
+
+def test_n5_the_corner_light_is_settled_at_arming_and_its_cost_bounded():
+    # ---- arming asks the planner once a material: a light it gives its
+    #      verdict is baked and CHOSEN from then on, a light it refuses is
+    #      measured by one relight and lit again for every frame. The demo
+    #      materials are one of the first kind (the Lambert Floor) and two
+    #      of the second (the Ball's and the Box's highlights)
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    with fakedevice.installed(), _corner_spies() as spy:
+        ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+        n_ref = len(spy.relit)
+        check('the frame at rest lights every corner for its own camera '
+              'and asks no verdict (the standard road never bakes)',
+              n_ref == 3 and not spy.sides and not spy.chosen,
+              f'{spy.relit} {spy.sides}')
+        spy.clear()
+        kit, why = RTM.build(rec, facts[0], facts[1])
+        check('arming asks the planner ONCE a material',
+              kit is not None and sorted(spy.sides) == [0, 1, 2],
+              f'{why} {spy.sides}')
+        check('... bakes the one whose light reads no eye but for the '
+              'flip, and measures what a moving frame will pay to choose '
+              'it', kit is not None and sorted(kit.vsides) == [0]
+              and spy.chosen == [0], f'{spy.chosen}')
+        check('... and relights ONCE the two it refused, to know what a '
+              'moving frame will pay for them',
+              kit is not None and sorted(spy.relit) == [1, 2]
+              and sorted(kit.vrelit) == [1, 2], f'{spy.relit}')
+        if kit is not None:
+            check('... each refused by the name of what follows the eye',
+                  "the PHONG model's highlight" in kit.vrelit[1]
+                  and "the BLINN_PHONG model's highlight" in kit.vrelit[2],
+                  str(kit.vrelit))
+            out = device.Target(W, H)
+            spy.clear()
+            ok, info = kit.draw(_cam_copy(sc, CAM_B), out)
+            check('a moving frame relights the materials the planner '
+                  'refused, once each, and chooses the other per corner',
+                  ok and sorted(spy.relit) == [1, 2] and spy.chosen == [0]
+                  and not spy.sides, f'{spy.relit} {spy.chosen} '
+                  + str(info)[:120])
+            kit.release()
+            check('a released kit keeps no light', kit.vsides == {})
+    # ---- the console says which, once
     st = _settings(shading_rate='VERTEX')
     sc = _scene(st)
     with fakedevice.installed():
-        GS._vlight_image = spy
-        try:
-            ref, rec, facts = _frame(sc, st, CAM_A, record=True)
-            n_ref = len(calls)
-            kit, why = RTM.build(rec, facts[0], facts[1])
-            n_probe = len(calls) - n_ref
-            check('arming runs the corner lighting ONCE a material, to '
-                  'know what a moving frame will pay',
-                  kit is not None and n_ref >= 1 and n_probe == n_ref,
-                  f'{why} {n_probe} runs for {n_ref} materials')
-            if kit is not None:
-                # R255 (review): no corner light outlives its frame --
-                # see test_s12 for what one kept from a probe did
-                out = device.Target(W, H)
-                del calls[:]
-                ok, info = kit.draw(_cam_copy(sc, CAM_B), out)
-                check('every moving frame relights every vertex-rate '
-                      'material, and the kit keeps none of it',
-                      ok and sorted(calls) == sorted(set(calls))
-                      and len(calls) == n_ref
-                      and not hasattr(kit, 'vstatic'), str(info)[:140])
-                kit.release()
-        finally:
-            GS._vlight_image = real
-    # ---- a corner light past the step budget stops the measure at the
+        kit, why, out, _ref = _armed(sc, st)
+        said = [m for m in RTM._session()['said']
+                if 'is relit for each camera' in m]
+        check('an armed kit says, once, whose corner light is lit again '
+              'for each camera and why',
+              kit is not None and len(said) == 1
+              and "the corner light of 2 vertex-rate materials" in said[0]
+              and "'Ball': the PHONG model's highlight" in said[0]
+              and "'Box': the BLINN_PHONG model's highlight" in said[0],
+              str(said)[:300])
+        if kit is not None:
+            kit.release()
+    # ---- a scene of matte materials relights nothing at all
+    st = _settings(shading_rate='FACE')
+    sc = _scene(st)
+    _matte(sc)
+    with fakedevice.installed(), _corner_spies() as spy:
+        kit, why, out, _ref = _armed(sc, st)
+        spy.clear()
+        ok = kit is not None and kit.draw(_cam_copy(sc, CAM_FAR), out)[0]
+        check('under the verdict no moving frame relights anything: three '
+              'choices, no light',
+              ok and not spy.relit and sorted(spy.chosen) == [0, 1, 2]
+              and not kit.vrelit, f'{why} {spy.relit} {spy.chosen}')
+        said = [m for m in RTM._session()['said']
+                if 'is relit for each camera' in m]
+        check('... and nothing is said of a relight', not said, str(said))
+        if kit is not None:
+            kit.release()
+    # ---- a corner light past the step budget stops the settling at the
     #      first material that proves it
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
     budget = RTM.STEP_BUDGET_MS
-    with fakedevice.installed() as dev:
-        GS._vlight_image = spy
-        del calls[:]
+    with fakedevice.installed() as dev, _corner_spies() as spy:
         try:
             _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
-            n_ref = len(calls)
+            spy.clear()
             RTM.STEP_BUDGET_MS = -1.0
             live0 = sum(1 for t in dev.targets if not t.freed)
             kit, why = RTM.build(rec, facts[0], facts[1])
         finally:
             RTM.STEP_BUDGET_MS = budget
-            GS._vlight_image = real
         sess = RTM._session()
         tris = int(sc.mesh.tris.shape[0])
-        dyn = len(calls) - n_ref
-        check('a corner light past the budget is refused by name',
-              kit is None and 'is relit for each camera' in str(why)
-              and f'{tris} triangles' in str(why), str(why))
-        check('... at the first material that proved it', dyn == 1,
-              f'{dyn} runs of {n_ref} materials')
+        check('a corner light past the budget is refused by name: here '
+              'the choice alone was too much',
+              kit is None and 'is chosen per corner for each camera' in
+              str(why) and f'{tris} triangles' in str(why), str(why))
+        check('... at the first material that proved it',
+              spy.sides == [0] and not spy.relit, f'{spy.sides}')
         check('... as a verdict on the scene\'s size',
               len(sess['heavy']) == 1 and not sess['refused']
               and next(iter(sess['heavy'].values()))[0] == tris
@@ -3454,7 +3535,25 @@ def test_n5_the_corner_light_is_relit_every_frame_and_its_cost_bounded():
               'build took is handed back',
               dev.mesh['draws'] == [] and live == live0,
               f'{live} targets live where {live0} were')
-    # ---- the whole measure has a time limit of its own
+    # ---- ... and where a relight is what proved it, the refusal carries
+    #      the material's name and the planner's reason
+    sc = _scene(st)
+    sc.materials[0].graph = None
+    sc.materials[0].model = 'PHONG'
+    sc.materials[0].specular_level = 0.7
+    with fakedevice.installed():
+        try:
+            _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+            RTM.STEP_BUDGET_MS = -1.0
+            kit, why = RTM.build(rec, facts[0], facts[1])
+        finally:
+            RTM.STEP_BUDGET_MS = budget
+        check('a relight past the budget names the material and what '
+              'follows the eye in it',
+              kit is None and 'the corner light of 1 vertex-rate material '
+              "is relit for each camera ('Floor': the PHONG model's "
+              'highlight' in str(why) and 'triangles' in str(why), str(why))
+    # ---- the whole settling has a time limit of its own
     limit = RTM.SETTLE_BUDGET_MS
     st = _settings(shading_rate='FACE')
     sc = _scene(st)
@@ -3464,15 +3563,91 @@ def test_n5_the_corner_light_is_relit_every_frame_and_its_cost_bounded():
             kit, why, _out, _ref = _armed(sc, st)
         finally:
             RTM.SETTLE_BUDGET_MS = limit
-        check('a measure past its time limit stops and names itself',
+        check('a settling past its time limit stops and names itself',
               kit is None and 'measuring what the corner light costs'
               in str(why) and len(RTM._session()['heavy']) == 1, str(why))
         kit2, why2, _o2, _r2 = _armed(sc, st)
         check('... and with the limit back, the same scene is still '
               'refused from memory (same size)', kit2 is None and why2 == why)
-    check('the measure\'s limit is a fraction of a second',
+    check('the settling\'s limit is a fraction of a second',
           100.0 <= SETTLE_BUDGET_MS_REAL <= 1000.0,
           f'{SETTLE_BUDGET_MS_REAL} ms')
+
+
+def test_n10_a_size_verdict_on_the_corner_light_stands_for_one_scene_state():
+    """What a moving frame pays for its corner light is the materials' as
+    much as the size's now: a highlight is lit again, a matte light is
+    chosen. The refusal past the budget says which, and was remembered by
+    frame structure and triangle count alone -- so a scene whose user took
+    the highlight off, as the line told them to, kept being refused from
+    memory until Blender restarted."""
+    check('a verdict that names no scene state stands for every state, a '
+          'verdict that names one stands for that one',
+          RTM._heavy_stands((10, 'x'), ('v', 5))
+          and RTM._heavy_stands((10, 'x', None), ('v', 5))
+          and RTM._heavy_stands((10, 'x', ('v', 5)), ('v', 5))
+          and not RTM._heavy_stands((10, 'x', ('v', 5)), ('v', 6))
+          and not RTM._heavy_stands((10, 'x', ('v', 5)), ('w', 5))
+          and not RTM._heavy_stands((10, 'x', ('v', 5)), None))
+    budget = RTM.STEP_BUDGET_MS
+    # ---- at the build
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    with fakedevice.installed(), _corner_spies() as spy:
+        _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+        try:
+            RTM.STEP_BUDGET_MS = -1.0
+            kit, why = RTM.build(rec, facts[0], facts[1], state=('v', 1))
+        finally:
+            RTM.STEP_BUDGET_MS = budget
+        check('past the budget in one scene state: refused',
+              kit is None and 'triangles' in str(why), str(why))
+        spy.clear()
+        kit, why2 = RTM.build(rec, facts[0], facts[1], state=('v', 1))
+        check('... the same state again: refused from memory, nothing '
+              'settled a second time',
+              kit is None and why2 == why and not spy.sides, str(why2))
+        kit, why3 = RTM.build(rec, facts[0], facts[1], state=('v', 2))
+        check('... another state of the same structure and size: asked '
+              'again, and with the budget back it arms',
+              kit is not None and sorted(spy.sides) == [0, 1, 2], str(why3))
+        if kit is not None:
+            kit.release()
+    # ---- at the viewport, which names its own states: (itself, version)
+    try:
+        RTM.STEP_BUDGET_MS = -1.0
+        with fakedevice.installed(), _corner_spies() as spy:
+            vp, eng, sc, st, now = _session(shading_rate='VERTEX')
+            first = str(RTM.LAST.get('why', ''))
+            check('a viewport whose corner light is past the budget '
+                  'navigates on drafts, by name',
+                  vp._rt_kit is None and RTM.LAST['status'] == 'refused'
+                  and 'is chosen per corner for each camera' in first, first)
+            RTM.STEP_BUDGET_MS = budget
+            spy.clear()
+            _move(vp, eng, sc, CAM_B)
+            _wait(vp)
+            now[0] += 1.0
+            vp.kick(eng)
+            _wait(vp)
+            check('the next rest of the same scene is refused from memory',
+                  vp._rt_kit is None and not spy.sides
+                  and str(RTM.LAST.get('why', '')) == first,
+                  f"{spy.sides} {RTM.LAST.get('why')}")
+            vp.set_scene(sc, st)                       # an edit: a new export
+            _move(vp, eng, sc, CAM_C)
+            _wait(vp)
+            now[0] += 1.0
+            vp.kick(eng)
+            _wait(vp)
+            check('after an edit the scene is asked again, and arms',
+                  vp._rt_kit is not None and sorted(spy.sides) == [0, 1, 2]
+                  and RTM.LAST['status'] == 'armed', str(RTM.LAST))
+            vp2 = _VP(clock=lambda: now[0])
+            check('two viewports never share a name for a scene state',
+                  vp2._rt_serial != vp._rt_serial)
+    finally:
+        RTM.STEP_BUDGET_MS = budget
 
 
 def test_n6_a_frame_shaded_on_the_cpu_says_what_sent_it_there():
@@ -5921,7 +6096,17 @@ def test_s12_the_corner_light_is_the_moving_cameras_own():
     faces away from the eye, and a highlight is zero from the dark side
     of its lobe: both are the same at two nearby eyes and another thing
     from the far side. Twenty of the twenty-five vertex- and face-rate
-    presets that arm on this scene replayed the resting side's light."""
+    presets that arm on this scene replayed the resting side's light.
+
+    R255 (after the readings). The fix for that relit every corner for
+    every frame. A material whose light reads no eye but for the flip is
+    now baked once for each side of the normal and chosen per corner
+    (test_t1 holds the choice to the light, byte for byte, test_t2 the
+    verdict to its names). This holds the FRAME: at every camera below --
+    beside, behind, above, under the floor -- a moving frame is the frame
+    at rest there to the bit, whichever of the two roads each material
+    took, and each corner-light texture the kit uploads is the one the
+    standard road uploads at that camera."""
     def matte(sc):
         for m in sc.materials:
             m.specular_level = 0.0
@@ -5936,32 +6121,138 @@ def test_s12_the_corner_light_is_the_moving_cameras_own():
         box.specular_level = 1.0
         box.glossiness = 18.0
 
+    def combine(sc):
+        for m in sc.materials:
+            m.specular_level = 0.0
+            m.model = 'N64_COMBINE'
+
+    def mapped(sc):
+        matte(sc)
+        _t1_normal_map(sc)
+
+    around = (('beside', (6.4, 5.2, 3.6)), ('behind', (-5.2, 6.4, 3.6)),
+              ('the far side, high', (-2.21, 3.7, 5.6)),
+              ('straight above', (0.3, 0.2, 9.0)),
+              ('under the floor', (0.0, -0.3, -4.0)))
+    # (label, prep, settings, the materials whose light is CHOSEN,
+    #  whether Two-Sided Lighting turns anything)
     looks = [(f'{rate} rate, matte, Two-Sided Lighting', matte,
-              dict(shading_rate=rate),
-              (('beside', (6.4, 5.2, 3.6)), ('behind', (-5.2, 6.4, 3.6))))
+              dict(shading_rate=rate), {0, 1, 2})
              for rate in ('VERTEX', 'FACE')]
-    looks.append(('VERTEX rate, a Phong box, Two-Sided Lighting off', phong,
-                  dict(shading_rate='VERTEX', two_sided_lighting=False),
-                  (('the far side', (-2.21, 3.7, 5.6)),)))
-    for label, prep, kw, cams in looks:
+    looks += [(f'{rate} rate, the demo materials', lambda sc: None,
+               dict(shading_rate=rate), {0})
+              for rate in ('VERTEX', 'FACE')]
+    looks += [
+        ('VERTEX rate, a Phong box, Two-Sided Lighting off', phong,
+         dict(shading_rate='VERTEX', two_sided_lighting=False), {0}),
+        ('FACE rate, matte, Two-Sided Lighting off', matte,
+         dict(shading_rate='FACE', two_sided_lighting=False), {0, 1, 2}),
+        ('VERTEX rate, matte, under fog', matte,
+         dict(shading_rate='VERTEX', fog=True), set()),
+        ('VERTEX rate, the N64 combine at Specular Level 0', combine,
+         dict(shading_rate='VERTEX'), {0, 1, 2}),
+        ('VERTEX rate, matte, a normal map on the Ball', mapped,
+         dict(shading_rate='VERTEX'), {0, 1, 2}),
+    ]
+    for label, prep, kw, chosen in looks:
         st = _settings(**kw)
         sc = _scene(st)
         prep(sc)
-        with fakedevice.installed():
+        with fakedevice.installed(), _corner_spies() as spy:
             kit, why, out, _ref = _armed(sc, st)
             if not check(f'{label}: arms', kit is not None, str(why)):
                 continue
-            for name, pos in cams:
+            check(f'{label}: the corner light of '
+                  + (f'{len(chosen)} of 3 materials is chosen per corner, '
+                     'the rest lit again' if chosen else
+                     'every material is lit again for each camera'),
+                  set(kit.vsides) == chosen
+                  and set(kit.vrelit) == {0, 1, 2} - chosen,
+                  f'{sorted(kit.vsides)} {kit.vrelit}')
+            for name, pos in around:
+                spy.clear()
                 ok, info = kit.draw(_cam_copy(sc, pos), out)
                 got = np.array(device.read_target(out)) if ok else None
+                mine = dict(spy.images)
+                roads = (sorted(spy.chosen), sorted(spy.relit))
+                spy.clear()
                 std, _r, _f = _frame(sc, st, pos)
+                theirs = dict(spy.images)
                 same = ok and np.array_equal(got[:, :, :3], std[:, :, :3])
                 check(f'{label}: from {name} the corners are lit as the '
                       'frame at rest lights them', same,
                       '' if same else str(info)[:120] if not ok else
                       f'{RTM._differ_share(got, std) * 100:.1f}% of pixels '
                       'differ')
+                # (a frame at rest lights the materials it can SEE: from
+                # under the floor, the Floor alone. The kit makes all
+                # three, and each one the frame made is compared)
+                check(f'{label}: from {name} every corner-light texture '
+                      'the frame at rest made is the one the kit made, '
+                      'byte for byte -- chosen or relit',
+                      ok and sorted(mine) == [0, 1, 2] and len(theirs) > 0
+                      and all(_same_bytes(mine[m], theirs[m])
+                              for m in theirs)
+                      and roads == (sorted(chosen),
+                                    sorted({0, 1, 2} - chosen)),
+                      f'{roads} against {sorted(theirs)}')
             kit.release()
+
+
+def test_t4_the_bake_is_used_under_the_verdict_and_nowhere_else():
+    """The frame-level statement of what the verdict is for: silenced, the
+    kit bakes a highlight and replays the resting side's light from the
+    far side -- the defect the first reading found, back again."""
+    from ..gpu import shade as GS
+    far = (-5.2, 6.4, 3.6)
+    for rate in ('VERTEX', 'FACE'):
+        st = _settings(shading_rate=rate)
+        sc = _scene(st)
+        with fakedevice.installed():
+            std, _r, _f = _frame(sc, st, far)
+        # ---- as it stands: the two highlights are lit again
+        with fakedevice.installed():
+            kit, why, out, _ref = _armed(sc, st)
+            ok = kit is not None and kit.draw(_cam_copy(sc, far), out)[0]
+            got = np.array(device.read_target(out)) if ok else None
+            check(f'{rate} rate, the demo materials: from the far side the '
+                  'moving frame is the frame at rest',
+                  ok and np.array_equal(got[:, :, :3], std[:, :, :3])
+                  and sorted(kit.vsides) == [0], str(why))
+            if kit is not None:
+                kit.release()
+        # ---- the verdict silenced: all three are baked, and the frame
+        #      from the far side is another picture
+        with fakedevice.installed(), _silenced():
+            kit, why, out, _ref = _armed(sc, st)
+            ok = kit is not None and kit.draw(_cam_copy(sc, far), out)[0]
+            got = np.array(device.read_target(out)) if ok else None
+            share = RTM._differ_share(got, std) if ok else 0.0
+            check(f'{rate} rate: with the verdict silenced the kit bakes '
+                  'the highlights too, and the far side is drawn with the '
+                  'resting side\'s light', ok and sorted(kit.vsides)
+                  == [0, 1, 2] and share > 0.01,
+                  f'{share * 100:.1f}% of pixels differ; {why}')
+            if kit is not None:
+                kit.release()
+        # ---- a planner that refuses everything: the road 1.93.0 had
+        real = GS._vlight_sides
+        with fakedevice.installed():
+            GS._vlight_sides = lambda job, spec: (None, 'nobody asked')
+            try:
+                kit, why, out, _ref = _armed(sc, st)
+                ok = kit is not None and kit.draw(_cam_copy(sc, far),
+                                                  out)[0]
+                got = np.array(device.read_target(out)) if ok else None
+            finally:
+                GS._vlight_sides = real
+            check(f'{rate} rate: a planner that refuses every material '
+                  'leaves the kit the relight, and the same frame',
+                  ok and not kit.vsides and sorted(kit.vrelit) == [0, 1, 2]
+                  and np.array_equal(got[:, :, :3], std[:, :, :3]),
+                  str(why))
+            if kit is not None:
+                kit.release()
 
 
 def test_s13_a_state_refused_whatever_the_view_is_recorded_once():
@@ -7084,6 +7375,1490 @@ def test_s21_the_other_keys_that_read_every_few_rows():
 
 # ---------------------------------------------------------------------- main
 
+
+
+# ----------------------------------------- (T) the corner light, for any eye
+#
+# R255 (after the readings). A vertex- or face-rate material's corner light
+# was lit again for every moving frame because nothing in the tree could say
+# that a light reads no eye. Something can now: core/render.corner_light_eye
+# and corner_batch_eye read it from the frame, the node graph and the gates
+# the light loop itself takes at every corner, and under that verdict the
+# light is made once for each side of the normal and chosen per corner
+# (corner_light_sides). The tests below hold the two halves apart:
+#
+#     t1   under the verdict, the choice IS the light a frame at that camera
+#          computes -- every byte of it, for every model, lamp and shadow the
+#          verdict lets through, from cameras all round the scene
+#     t2   everything else is refused by name, and each name is one that
+#          matters: with the verdict silenced, the choice is another light
+#     t3   the node tables are held to the evaluator's own source
+#     t4   a kit bakes under the verdict and nowhere else
+#
+# (s12 holds the moving FRAME to the standard road's at the same cameras, n5
+# the bookkeeping of arming and its budgets.)
+
+#: cameras all round the demo scene: the resting side, the far side, above,
+#: under the floor looking up, inside the Box, level with the floor
+CAMS_ROUND = (('the resting camera', CAM_A), ('a step away', CAM_B),
+              ('beside', CAM_SIDE), ('the far side', CAM_FAR),
+              ('the far side, high', (-2.21, 3.7, 5.6)),
+              ('straight above', (0.3, 0.2, 9.0)),
+              ('under the floor', (0.0, -0.3, -4.0)),
+              ('inside the Box', (1.4, -0.4, 0.9)),
+              ('level with the floor', (-6.0, -6.0, 0.3)))
+
+
+def _cams_seeded(n, seed=255):
+    """`n` more cameras, anywhere in a box round the scene."""
+    rng = np.random.default_rng(seed)
+    return tuple((f'a seeded camera {i}',
+                  tuple(float(v) for v in rng.uniform((-8, -8, -3),
+                                                      (8, 8, 9))))
+                 for i in range(n))
+
+
+def _corner_rig(sc, st):
+    """A function `at(pos) -> ShadeJob` for the scene: jobs at any camera
+    over what a frame of this scene leaves behind -- the lamps' shadow maps
+    baked, a BVH where render() would build one, the frame's textures."""
+    sc.settings = st
+    need = st.raytrace or st.ambient_occlusion or \
+        getattr(st, 'radiosity', False) or \
+        (st.shadows and st.ray_shadows and st.shadow_default == 'RAY') or \
+        R._per_light_ray_shadows(sc, st) or \
+        R._volume_occlusion_wanted(sc, st)
+    bvh = R._cached_bvh(sc, sc.mesh) if need else None
+    R._build_shadows(sc, st, sc.mesh, traced=bvh is not None)
+    tex = R.prepare_textures(sc, st)
+
+    def at(pos, aim=None):
+        sc.camera = copy.copy(sc.camera)
+        sc.camera.matrix_world = look_at_matrix(pos,
+                                                AIM if aim is None else aim)
+        view, _p, vp, eye = R.view_setup(sc, st, W, H)
+        job = R.ShadeJob(sc, st, tex, bvh, view, eye, W, H)
+        job.vp = vp
+        job.ss = 1
+        job.region = None
+        return job
+    return at
+
+
+def _corner_rate(sc, st, mi):
+    """The rate the frame shades material `mi` at, as the planner names
+    it (gpu/shade._probe_material's own two tables)."""
+    from ..core import combine as CB
+    mat = sc.materials[mi]
+    model = R.material_model(mat, st)
+    return str(CB.rate_for_model(model, st, mat)
+               or R.RATE_FOR_MODEL.get(model, st.shading_rate))
+
+
+def _matte(sc, model='LAMBERT', level=0.0):
+    for m in sc.materials:
+        m.model = model
+        m.specular_level = level
+
+
+def _lamp(sc, name):
+    return next(l for l in sc.lights if l.name == name)
+
+
+def _add_lamp(sc, **kw):
+    from ..core.scene import Light
+    sc.lights.append(Light(**kw))
+
+
+def _t1_models():
+    """One look per model the verdict lets through: every material of the
+    demo scene in it, at Specular Level 0 where the model has a highlight.
+    (Wireframe is on the list and in no look: its rate is the pixel's.)"""
+    rows = []
+    for name in sorted(R.CORNER_EYELESS_MODELS | R.CORNER_HIGHLIGHT_MODELS):
+        if R.RATE_FOR_MODEL.get(name) == 'PIXEL':
+            continue
+        level = 0.9 if name in R.CORNER_EYELESS_MODELS else 0.0
+        rows.append((f'{name}' + ('' if level else ' at Specular Level 0'),
+                     lambda sc, n=name, lv=level: _matte(sc, n, lv), {}))
+    return rows
+
+
+def _t1_plot(sc):
+    _matte(sc, 'SUPERFX_PLOT')
+
+
+def _t1_hemi(sc):
+    _matte(sc)
+    for m in sc.materials:
+        m.specular_level = 0.8            # Lambert has no highlight ...
+    _add_lamp(sc, type='HEMI', name='Dome', direction=(0.2, -0.3, -1.0),
+              color=(0.5, 0.6, 0.9), energy=1.5, affect_specular=False)
+
+
+def _t1_hemi_dark(sc):
+    _matte(sc, 'PHONG')
+    _add_lamp(sc, type='HEMI', name='Dome', direction=(0.2, -0.3, -1.0),
+              color=(0.5, 0.6, 0.9), energy=1.5)
+
+
+def _t1_spot_area(sc):
+    _matte(sc)
+    _add_lamp(sc, type='SPOT', name='Spot', position=(-3.0, -4.0, 5.0),
+              direction=(0.45, 0.6, -0.66), energy=900.0, spot_size=0.9,
+              shadow='MAP', shadow_bias=0.03)
+    _add_lamp(sc, type='AREA', name='Panel', position=(0.0, 3.0, 4.0),
+              direction=(0.0, -0.6, -0.8), energy=400.0,
+              area_size=(2.0, 1.0), area_x=(1.0, 0.0, 0.0),
+              area_y=(0.0, 0.8, -0.6), shadow='NONE')
+
+
+def _t1_flags(sc):
+    _matte(sc)
+    _lamp(sc, 'Fill').negative = True
+    _add_lamp(sc, type='POINT', name='Dark', position=(-3.5, 3.0, 3.0),
+              energy=500.0, only_shadow=True, shadow='MAP', shadow_bias=0.03)
+    _add_lamp(sc, type='POINT', name='Linked', position=(4.0, 4.0, 2.0),
+              energy=400.0, shadow='NONE', exclude_objects=[1],
+              exclude_mode='EXCLUDE')
+
+
+def _t1_soft_map(sc):
+    _matte(sc)
+    _lamp(sc, 'Fill').radius = 0.4
+    _lamp(sc, 'Fill').shadow_softness = 3.0
+    _lamp(sc, 'Key').radius = 0.03
+
+
+def _t1_ray_hard(sc):
+    _matte(sc)
+    for lamp in sc.lights:
+        lamp.shadow = 'RAY'
+        lamp.radius = 0.0
+    _lamp(sc, 'Fill').radius = 0.5        # a sized lamp at ONE ray is hard
+    _lamp(sc, 'Fill').shadow_samples = 1
+
+
+def _t1_three_lamps(sc):
+    _matte(sc)
+    _add_lamp(sc, type='POINT', name='Third', position=(-4.0, -3.0, 2.0),
+              color=(1.0, 0.3, 0.2), energy=700.0, shadow='NONE')
+
+
+def _t1_principled(sc):
+    from . import test_r255_principled as PT
+    sc.materials[1].graph = PT._lone(PT._principled(
+        base=(0.8, 0.3, 0.2, 1.0), Specular_IOR_Level=0.0))
+    sc.materials[2].graph = PT._lone(PT._principled(
+        base=(0.2, 0.4, 0.9, 1.0), Specular_IOR_Level=0.0, tex=True),
+        PT._IMAGE)
+    for m in sc.materials:
+        m.model = 'PHONG'
+
+
+def _master_node(nid='hal', model='GOURAUD', **socks):
+    """A Halcyon Shader the way the exporter writes one, at Specular
+    Level 0; `socks` sets a socket by its name (a LIST value links it)."""
+    from . import test_r255_principled as PT
+    node = PT._master(nid, (0.7, 0.6, 0.3, 1.0))
+    node['props'] = {'model': model}
+    have = {s['name']: s for s in node['inputs']}
+    have['Specular Level']['default'] = 0.0
+    for name, v in socks.items():
+        name = name.replace('_', ' ')
+        sock = have.get(name)
+        if sock is None:
+            sock = PT._sk(name, 'RGBA' if isinstance(v, tuple) else 'VALUE',
+                          None)
+            node['inputs'].append(sock)
+            have[name] = sock
+        if isinstance(v, list):
+            sock['link'] = v
+        else:
+            sock['default'] = list(v) if isinstance(v, tuple) else v
+    return node
+
+
+def _t1_master(sc):
+    from . import test_r255_principled as PT
+    # a texture on the levels: per-corner numbers that no eye moves
+    tex = dict(PT._IMAGE)
+    bw = {'id': 'bw', 'bl_idname': 'ShaderNodeRGBToBW', 'props': {},
+          'inputs': [PT._sk('Color', 'RGBA', [0, 0, 0, 1], ['tex', 0])],
+          'outputs': [{'name': 'Val', 'type': 'VALUE'}]}
+    sc.materials[0].graph = PT._tree(
+        _master_node(model='GOURAUD', Ambient=['bw', 0],
+                     Diffuse_Level=['bw', 0]), tex, bw)
+    sc.materials[1].graph = PT._tree(_master_node(model='PHONG'))
+    sc.materials[2].graph = PT._tree(_master_node(model='FLAT'))
+
+
+def _t1_normal_map(sc):
+    SB.add_normal_mapped_ball(sc)
+    node = sc.materials[1].graph['nodes']['hal']
+    for sock in node['inputs']:
+        if sock['name'] == 'Specular Level':
+            sock['default'] = 0.0
+    _matte_keep_graph(sc)
+
+
+def _matte_keep_graph(sc):
+    for m in sc.materials:
+        m.specular_level = 0.0
+        if not m.graph or 'hal' not in m.graph['nodes']:
+            m.model = 'LAMBERT'
+
+
+def _t1_coords(sc):
+    """The demo floor's image through a Texture Coordinate node's UV and
+    a Mapping node: a node that fills its Camera and Reflection outputs
+    too, with neither linked."""
+    from . import test_r255_principled as PT
+    _matte(sc)
+    g = sc.materials[0].graph
+    g['nodes']['tc'] = {
+        'id': 'tc', 'bl_idname': 'ShaderNodeTexCoord', 'props': {},
+        'inputs': [],
+        'outputs': [{'name': n, 'type': 'VECTOR'} for n in (
+            'Generated', 'Normal', 'UV', 'Object', 'Camera', 'Window',
+            'Reflection')]}
+    g['nodes']['map'] = {
+        'id': 'map', 'bl_idname': 'ShaderNodeMapping',
+        'props': {'vector_type': 'POINT'},
+        'inputs': [PT._sk('Vector', 'VECTOR', [0, 0, 0], ['tc', 2]),
+                   PT._sk('Location', 'VECTOR', [0.1, 0.2, 0.0]),
+                   PT._sk('Rotation', 'VECTOR', [0, 0, 0.3]),
+                   PT._sk('Scale', 'VECTOR', [2.0, 2.0, 1.0])],
+        'outputs': [{'name': 'Vector', 'type': 'VECTOR'}]}
+    g['nodes']['tex']['inputs'][0]['link'] = ['map', 0]
+
+
+def _t1_group(sc):
+    """A Diffuse BSDF inside a node group."""
+    from . import test_r255_principled as PT
+    _matte(sc)
+    inner = {'nodes': {
+        'd': PT._diffuse('d', (0.3, 0.7, 0.4, 1.0)),
+        'go': {'id': 'go', 'bl_idname': 'NodeGroupOutput', 'props': {},
+               'inputs': [PT._sk('BSDF', 'SHADER', None, ['d', 0])],
+               'outputs': []}},
+        'group_output': 'go', 'output': None}
+    grp = {'id': 'grp', 'bl_idname': 'ShaderNodeGroup', 'props': {},
+           'group': inner, 'inputs': [],
+           'outputs': [{'name': 'BSDF', 'type': 'SHADER'}]}
+    sc.materials[2].graph = PT._out({'grp': grp}, ['grp', 0])
+
+
+def _t1_one_material(sc):
+    _matte(sc)
+    sc.mesh.mat_index = None
+    sc.materials[:] = sc.materials[:1]
+    sc.materials[0].graph = None
+
+
+def _t1_spare_material(sc):
+    """A fourth material that no triangle wears."""
+    _matte(sc)
+    sc.materials.append(Material(name='Spare', index=3, model='LAMBERT',
+                                 specular_level=0.0))
+
+
+T1_LOOKS = _t1_models() + [
+    ('the Super FX plot on a fixed palette', _t1_plot,
+     dict(palette_mode='EGA16', palette_size=16)),
+    ('a Hemi lamp with no specular lobe', _t1_hemi, {}),
+    ('a Hemi lamp over Specular Level 0', _t1_hemi_dark, {}),
+    ('a Spot and an Area lamp', _t1_spot_area, {}),
+    ('a negative lamp, an Only Shadow lamp, a linked lamp', _t1_flags, {}),
+    ('sized lamps on soft shadow maps', _t1_soft_map,
+     dict(shadow_samples=4)),
+    ('traced shadows of one ray', _t1_ray_hard,
+     dict(shadow_default='PER_LIGHT')),
+    ('no shadows', _matte, dict(shadows=False)),
+    ('Two-Sided Lighting off', _matte, dict(two_sided_lighting=False)),
+    ('Normal Source: Face', _matte, dict(normal_source='FACE')),
+    ('a light clamp, the highlight in linear', lambda sc: _matte(sc, 'PHONG'),
+     dict(light_clamp=0.6, specular_in_gamma=False, clamp_specular=False)),
+    ('the axis viewer at Specular Level 0', lambda sc: _matte(sc, 'PHONG'),
+     dict(specular_viewer='AXIS')),
+    ('a Light Limit that drops a lamp by Brightest', _t1_three_lamps,
+     dict(max_lights=2, light_limit_mode='BRIGHTEST')),
+    ('a Light Limit that drops a lamp by First', _t1_three_lamps,
+     dict(max_lights=1, light_limit_mode='FIRST')),
+    ('a Light Limit by Nearest that drops none', _t1_three_lamps,
+     dict(max_lights=3, light_limit_mode='NEAREST')),
+    ('Principled BSDFs at Specular 0', _t1_principled, {}),
+    ('Halcyon Shaders with textured levels', _t1_master, {}),
+    ('a normal map on the Ball', _t1_normal_map, {}),
+    ('a Texture Coordinate node by its UV', _t1_coords, {}),
+    ('a Diffuse BSDF inside a node group', _t1_group, {}),
+    ('a mesh of one material', _t1_one_material, {}),
+    ('a material no triangle wears', _t1_spare_material, {}),
+]
+
+
+def _same_bytes(a, b):
+    return a.shape == b.shape and a.tobytes() == b.tobytes()
+
+
+def test_t1_a_corner_light_free_of_the_eye_is_two_lights_and_a_choice():
+    cams = CAMS_ROUND + _cams_seeded(6)
+    turned_somewhere = 0
+    for label, prep, kw in T1_LOOKS:
+        for rate in ('VERTEX', 'FACE'):
+            try:
+                st = _settings(shading_rate=rate, **kw)
+                sc = _scene(st)
+                prep(sc)
+                at = _corner_rig(sc, st)
+                jobs = [(name, at(pos)) for name, pos in cams]
+                job0 = jobs[0][1]
+                bad, seen, moved = [], 0, False
+                for mi in range(len(sc.materials)):
+                    r = _corner_rate(sc, st, mi)
+                    if r == 'PIXEL':
+                        continue
+                    sides, why = R.corner_light_sides(job0, mi, r, st)
+                    if sides is None:
+                        bad.append(f"'{sc.materials[mi].name}' refused: "
+                                   f'{why}')
+                        continue
+                    seen += 1
+                    first = None
+                    for name, job in jobs:
+                        want = R.vertex_light_corners(job, mi, r, st)
+                        got = sides.corners(job.eye)
+                        if not _same_bytes(want, got):
+                            bad.append(
+                                f"'{sc.materials[mi].name}' from {name}: "
+                                f'{int(np.any(want != got, axis=1).sum())} '
+                                'corners differ')
+                        first = want if first is None else first
+                        moved = moved or not _same_bytes(want, first)
+                check(f'{label}, {rate} rate: the choice per corner is the '
+                      'light a frame at that camera computes, byte for '
+                      f'byte ({seen} materials, {len(jobs)} cameras)',
+                      seen > 0 and not bad, '; '.join(bad[:3]))
+                turned_somewhere += bool(moved)
+            except Exception:                                   # noqa: BLE001
+                check(f'{label}, {rate} rate: runs', False,
+                      traceback.format_exc())
+    check('... and the cameras do turn normals: in most looks the light '
+          'differs from one camera to another (a test that compared one '
+          'light with itself would pass everything above)',
+          turned_somewhere >= len(T1_LOOKS), f'{turned_somewhere} looks')
+
+    # ---- more samples than one shading batch holds, on one thread and on
+    #      four: the bake's batches arrive in the samples' own order
+    for threads in (1, 4):
+        st = _settings(shading_rate='VERTEX')
+        sc = _dense_scene(st)
+        _matte(sc)
+        st.threads = threads
+        at = _corner_rig(sc, st)
+        job0 = at(CAM_A)
+        sides, why = R.corner_light_sides(job0, 1, 'VERTEX', st)
+        n = 0 if sides is None else int(sides.N.shape[0])
+        ok = sides is not None and n > R.MIN_CHUNK
+        for name, pos in CAMS_ROUND[2:6]:
+            job = at(pos)
+            ok = ok and _same_bytes(R.vertex_light_corners(job, 1, 'VERTEX',
+                                                           st),
+                                    sides.corners(job.eye))
+        check(f'{n} samples in more than one batch, {threads} thread'
+              f"{'s' if threads > 1 else ''}: the same", ok, str(why))
+
+    # ---- the flip the choice makes is the flip the frame makes, and the
+    #      loop's second statement of it turns nothing
+    rng = np.random.default_rng(7)
+    N = raster_unit(rng.normal(size=(4096, 3)).astype(np.float32))
+    V = raster_unit(rng.normal(size=(4096, 3)).astype(np.float32))
+    N[:64] = V[:64] * np.float32(1e-20)             # dots at and round zero
+    from ..core import mathx as MX
+    once = np.where((MX.dot(N, V) < 0.0)[:, None], -N, N)
+    check('a normal turned toward the eye is never turned a second time '
+          '(light_surface states the flip twice)',
+          not bool((MX.dot(once, V) < 0.0).any())
+          and bool((MX.dot(N, V) < 0.0).any()))
+
+
+def raster_unit(a):
+    from ..core import mathx as MX
+    return np.asarray(MX.normalize(a), np.float32)
+
+
+# ---- t2: every refusal, by its name, and that the name is one that matters
+
+
+class _silenced:
+    """The verdict with nothing to say: corner_light_sides then bakes
+    whatever it is handed, which is how a row below shows what its
+    refusal is keeping out of the picture."""
+
+    def __enter__(self):
+        self.saved = (R.corner_light_eye, R.corner_batch_eye)
+        R.corner_light_eye = lambda *a, **k: None
+        R.corner_batch_eye = lambda *a, **k: None
+        return self
+
+    def __exit__(self, *exc):
+        R.corner_light_eye, R.corner_batch_eye = self.saved
+
+
+def _node(nid, idn, ins=(), outs=('Value',), **props):
+    from . import test_r255_principled as PT
+    return {'id': nid, 'bl_idname': idn, 'props': dict(props),
+            'inputs': [PT._sk(*i) for i in ins],
+            'outputs': [{'name': o, 'type': 'VALUE'} for o in outs]}
+
+
+def _ball_master(sc, *nodes, model='GOURAUD', mi=1, **socks):
+    """The Ball (or material `mi`) in a Halcyon Shader at Specular Level 0
+    (`socks` sets or links a socket), every other material matte."""
+    from . import test_r255_principled as PT
+    _matte(sc)
+    sc.materials[mi].graph = PT._tree(_master_node(model=model, **socks),
+                                      *nodes)
+    sc.materials[mi].model = model
+
+
+def _lamp_in_the_box(sc):
+    """A lamp INSIDE the Box: no face of it faces the lamp by its normal
+    as it stands, every face does by its normal turned. From outside, the
+    faces toward the camera stand and the far ones are turned, so the two
+    kinds are lit together -- which is where a lamp the light loop skips
+    for one batch and keeps for another shows."""
+    _add_lamp(sc, type='POINT', name='Inside', position=(1.4, -0.4, 0.9),
+              color=(1.0, 0.8, 0.5), energy=300.0, shadow='NONE')
+
+
+def _t2_nearest(sc):
+    _matte(sc)
+    _add_lamp(sc, type='POINT', name='Third', position=(-4.0, -3.0, 2.0),
+              color=(1.0, 0.3, 0.2), energy=700.0, shadow='NONE')
+    _add_lamp(sc, type='POINT', name='Fourth', position=(-3.5, 4.0, 3.0),
+              color=(0.2, 1.0, 0.3), energy=700.0, shadow='NONE')
+
+
+def _t2_soft_ray(sc):
+    _matte(sc)
+    lamp = _lamp(sc, 'Fill')
+    lamp.shadow, lamp.radius, lamp.shadow_samples = 'RAY', 0.5, 4
+
+
+def _t2_shadow_colour(sc):
+    _matte(sc)
+    _lamp(sc, 'Key').shadow_color = (0.2, 0.1, 0.3)
+
+
+def _t2_env_hole(sc):
+    _matte(sc)
+    sc.materials[1].blend_mode = 'ENV_HOLE'
+
+
+def _t2_sss(sc):
+    _matte(sc)
+    sc.materials[1] = _bi_wax(True)
+
+
+_LW = ('lw', 'ShaderNodeLayerWeight',
+       (('Blend', 'VALUE', 0.5), ('Normal', 'VECTOR', [0, 0, 0])),
+       ('Fresnel', 'Facing'))
+_TC = ('tc', 'ShaderNodeTexCoord', (),
+       ('Generated', 'Normal', 'UV', 'Object', 'Camera', 'Window',
+        'Reflection'))
+_GEO = ('geo', 'ShaderNodeNewGeometry', (),
+        ('Position', 'Normal', 'Tangent', 'True Normal', 'Incoming',
+         'Parametric', 'Backfacing', 'Pointiness', 'Random Per Island'))
+
+
+def _t2_layer_weight(sc):
+    _ball_master(sc, _node(*_LW), Ambient=['lw', 1])
+
+
+def _t2_reflection_coords(sc):
+    _ball_master(sc, _node(*_TC), Ambient=['tc', 6])
+
+
+def _t2_camera_coords(sc):
+    _ball_master(sc, _node(*_TC), Diffuse_Level=['tc', 4])
+
+
+def _t2_incoming(sc):
+    _ball_master(sc, _node(*_GEO), Ambient=['geo', 4])
+
+
+def _t2_camera_data(sc):
+    _ball_master(sc, _node('cam', 'ShaderNodeCameraData', (),
+                           ('View Vector', 'View Z Depth', 'View Distance')),
+                 Diffuse_Level=['cam', 2])
+
+
+def _t2_to_camera(sc):
+    _ball_master(
+        sc, _node(*_GEO),
+        _node('vt', 'ShaderNodeVectorTransform',
+              (('Vector', 'VECTOR', [0, 0, 0], ['geo', 1]),), ('Vector',),
+              vector_type='NORMAL', convert_from='WORLD',
+              convert_to='CAMERA'),
+        Ambient=['vt', 0])
+
+
+def _t2_wire_pixels(sc):
+    # a width that a face centre of the Ball is inside from the resting
+    # camera and outside from closer (at a VERTEX the distance to the
+    # nearest edge is zero: the wire covers it at any width). Lambert:
+    # a Gouraud master is lit at its vertices whatever the scene's rate
+    _ball_master(sc, _node('wire', 'ShaderNodeWireframe',
+                           (('Size', 'VALUE', 0.2),), ('Fac',),
+                           use_pixel_size=True),
+                 model='LAMBERT', Ambient=['wire', 0])
+
+
+def _t2_in_a_group(sc):
+    from . import test_r255_principled as PT
+    inner = {'nodes': {
+        'lw': _node(*_LW),
+        'go': {'id': 'go', 'bl_idname': 'NodeGroupOutput', 'props': {},
+               'inputs': [PT._sk('Value', 'VALUE', 0.0, ['lw', 1])],
+               'outputs': []}},
+        'group_output': 'go', 'output': None}
+    grp = {'id': 'grp', 'bl_idname': 'ShaderNodeGroup', 'props': {},
+           'group': inner, 'inputs': [],
+           'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
+    _ball_master(sc, grp, Ambient=['grp', 0])
+
+
+def _t2_unknown_node(sc):
+    _ball_master(sc, _node('new', 'ShaderNodeFromNextYear',
+                           (('Value', 'VALUE', 0.4),)),
+                 Ambient=['new', 0])
+
+
+def _t2_highlight(sc):
+    _matte(sc)
+    sc.materials[1].model = 'PHONG'
+    sc.materials[1].specular_level = 0.9
+
+
+def _t2_gloss(sc):
+    _matte(sc, 'PHONG')
+    sc.materials[1].glossiness = -2.0
+
+
+def _t2_model(name):
+    def prep(sc):
+        _matte(sc)
+        sc.materials[1].model = name
+        sc.materials[1].specular_level = 0.6
+    return prep
+
+
+def _t2_hemi(sc):
+    _matte(sc)
+    sc.materials[1].specular_level = 0.8
+    _add_lamp(sc, type='HEMI', name='Dome', direction=(0.2, -0.3, -1.0),
+              color=(0.5, 0.6, 0.9), energy=1.5)
+
+
+def _t2_console(mi=1, inside=False, **props):
+    def prep(sc):
+        from . import test_r252_console as CT
+        from . import test_r255_principled as PT
+        _matte(sc)
+        sc.materials[mi].graph = CT.console_graph(
+            dict(props), [PT._sk('Specular Level', 'VALUE', 0.0)])
+        if inside:
+            _lamp_in_the_box(sc)
+    return prep
+
+
+def _t2_brilliance(sc):
+    _ball_master(sc, mi=2, Brilliance=0.0)
+    _lamp_in_the_box(sc)
+
+
+def _t2_shadows_only(sc):
+    """A BI material node with Shadows Only on the Box, under a forced
+    model (the node's own BI matrix is refused for its view term)."""
+    _matte(sc)
+    wax = _bi_wax(False)
+    node = wax.graph['nodes']['bi']
+    node['props']['shadow_only'] = True
+    node['inputs'][2]['default'] = 0.0               # Spec
+    wax.index, wax.name = 2, 'Catcher'
+    sc.materials[2] = wax
+    _lamp_in_the_box(sc)
+
+
+T2_ROWS = [
+    # ---- the frame
+    ('fog', _matte, dict(fog=True), 'fog (a corner is fogged', True),
+    ('radiosity', _matte, dict(radiosity=True), 'radiosity (', True),
+    ('ambient occlusion', _matte, dict(ambient_occlusion=True),
+     'ambient occlusion (', True),
+    ('a Light Limit that drops a lamp by Nearest', _t2_nearest,
+     dict(max_lights=2, light_limit_mode='NEAREST'),
+     'Light Limit 2 by Nearest', True),
+    ('a traced shadow of four rays', _t2_soft_ray,
+     dict(shadow_default='PER_LIGHT'), "the soft traced shadow of 'Fill'",
+     True),
+    ("a lamp's Shadow Colour", _t2_shadow_colour, {},
+     "the Shadow Colour of 'Key'", True),
+    ('an Env hole', _t2_env_hole, {}, 'an Env hole', True),
+    ('BI subsurface scattering', _t2_sss, {}, 'subsurface scattering',
+     None),
+    # ---- the node graph
+    ('a Layer Weight node on the Ambient level', _t2_layer_weight, {},
+     'its node graph holds a Layer Weight node', True),
+    ("a Texture Coordinate node's Reflection output",
+     _t2_reflection_coords, {},
+     "a Texture Coordinate node's Reflection output", True),
+    ("a Texture Coordinate node's Camera output", _t2_camera_coords, {},
+     "a Texture Coordinate node's Camera output", True),
+    ("a Geometry node's Incoming output", _t2_incoming, {},
+     "a Geometry node's Incoming output", True),
+    ('a Camera Data node', _t2_camera_data, {}, 'a Camera Data node',
+     True),
+    ('a Vector Transform to Camera space', _t2_to_camera, {},
+     'a Vector Transform node to or from Camera space', True),
+    ('a Wireframe node in Pixel Size', _t2_wire_pixels, {},
+     'a Wireframe node in Pixel Size', 'FACE'),
+    ('a Layer Weight node inside a node group', _t2_in_a_group, {},
+     'a Layer Weight node inside a node group', True),
+    ('a node type nobody has listed', _t2_unknown_node, {},
+     'a ShaderNodeFromNextYear node, which is not on the list', None),
+    # ---- the surface
+    ('a Phong highlight at Specular Level 0.9', _t2_highlight, {},
+     "the PHONG model's highlight", True),
+    ('a Glossiness below zero', _t2_gloss, {}, "the PHONG model's highlight",
+     True),
+    ('the Oren-Nayar model', _t2_model('OREN_NAYAR'), {},
+     "the OREN_NAYAR shading model's view term", True),
+    ('the Minnaert model', _t2_model('MINNAERT'), {},
+     "the MINNAERT shading model's view term", True),
+    ('the Cook-Torrance model', _t2_model('COOK_TORRANCE'), {},
+     "the COOK_TORRANCE shading model's view term", True),
+    ('the Anime cel shading', _t2_model('ANIME'), {},
+     'the ANIME cel shading', True),
+    ('the Mega Drive shadow / highlight class', _t2_model('MEGA_DRIVE_SH'),
+     {}, "the MEGA_DRIVE_SH shading model's view term", None),
+    ("a Hemi lamp's highlight", _t2_hemi, {}, "a Hemi lamp's highlight",
+     True),
+    ('sheen', lambda sc: _ball_master(sc, Sheen=0.8), {}, 'sheen (', True),
+    # (the layer is scaled by the Specular Level: Lambert keeps one and
+    # draws no highlight with it)
+    ('a Fresnel layer', lambda sc: _ball_master(
+        sc, model='LAMBERT', Specular_Level=0.5, Fresnel=0.8), {},
+     'a Fresnel layer', True),
+    ('a rim light', lambda sc: _ball_master(sc, Rim_Amount=0.8), {},
+     'a rim light', True),
+    ('a matcap', lambda sc: _ball_master(
+        sc, Matcap=(0.9, 0.4, 0.1, 1.0), Matcap_Blend=0.5), {},
+     'a matcap', None),
+    ('a reflection of the world', lambda sc: _ball_master(sc, Reflection=0.6),
+     dict(env_reflection=True), 'a reflection (', True),
+    ('an Edge Opacity', lambda sc: _ball_master(sc, Edge_Opacity=0.2),
+     dict(transparency='SORTED'), 'an Edge Opacity', True),
+    # ---- a corner that is lit by which corners are lit with it (the Box,
+    #      with a lamp inside it)
+    ('a Brilliance of 0', _t2_brilliance, {}, 'a Brilliance of 0 or less',
+     True, 2),
+    ('the GX diffuse function None', _t2_console(
+        2, True, console='GAMECUBE', gc_diffuse_fn='NONE'), {},
+     'the GX diffuse function Sign or None', True, 2),
+    ('the GX diffuse function Sign', _t2_console(
+        2, True, console='GAMECUBE', gc_diffuse_fn='SIGN'), {},
+     'the GX diffuse function Sign or None', True, 2),
+    ('a Model 3 polygon with its sun clamp off', _t2_console(
+        2, True, console='MODEL3', m3_sun_clamp=False), {},
+     'a Model 3 polygon with its sun clamp off', True, 2),
+    ('a Shadows Only material under a forced model', _t2_shadows_only,
+     dict(force_model='GOURAUD', transparency='SORTED'),
+     'a Shadows Only material', True, 2),
+]
+
+
+def _frame_corners(job, sc, st):
+    """Every material's corner light, in the order a frame makes them:
+    {material: light} (a frame's lights share the job's random stream)."""
+    out = {}
+    for mi in range(len(sc.materials)):
+        r = _corner_rate(sc, st, mi)
+        if r != 'PIXEL':
+            out[mi] = R.vertex_light_corners(job, mi, r, st)
+    return out
+
+
+def test_t2_the_verdict_names_what_else_follows_the_eye():
+    cams = CAMS_ROUND + _cams_seeded(4) + (
+        ('close above the Ball', (-1.3, 0.2, 2.6)),)
+    for row in T2_ROWS:
+        label, prep, kw, expect, matters = row[:5]
+        mi = row[5] if len(row) > 5 else 1
+        for rate in ('VERTEX', 'FACE'):
+            try:
+                st = _settings(shading_rate=rate, **kw)
+                sc = _scene(st)
+                prep(sc)
+                at = _corner_rig(sc, st)
+                job0 = at(CAM_A)
+                r = _corner_rate(sc, st, mi)
+                sides, why = R.corner_light_sides(job0, mi, r, st)
+                check(f'{label}, {rate} rate: refused, by name',
+                      sides is None and expect in str(why), str(why))
+                if matters is None or matters not in (True, rate):
+                    continue
+                # what the refusal keeps out: every material baked as
+                # a kit would bake them, one job, in the frame's order
+                with _silenced(), np.errstate(all='ignore'):
+                    job0 = at(CAM_A)
+                    baked = {m: R.corner_light_sides(
+                        job0, m, _corner_rate(sc, st, m), st)[0]
+                        for m in range(len(sc.materials))
+                        if _corner_rate(sc, st, m) != 'PIXEL'}
+                    apart = 0
+                    for _name, pos in cams:
+                        job = at(pos)
+                        want = _frame_corners(job, sc, st)[mi]
+                        apart += not _same_bytes(
+                            want, baked[mi].corners(job.eye))
+                check(f'{label}, {rate} rate: ... and rightly -- with the '
+                      'verdict silenced, the choice is another light than '
+                      'the frame computes', apart > 0,
+                      f'from {apart} of {len(cams)} cameras')
+            except Exception:                                   # noqa: BLE001
+                check(f'{label}, {rate} rate: runs', False,
+                      traceback.format_exc())
+
+    # ---- what is NOT refused, beside what is: a node that reads the view
+    #      and feeds nothing, the outputs of the same nodes that do not
+    def stray(sc):
+        _ball_master(sc, _node(*_LW))                 # wired to nothing
+
+    def by_normal(sc):
+        _ball_master(sc, _node(*_TC), _node(*_GEO), Ambient=['tc', 1],
+                     Diffuse_Level=['geo', 6])        # Normal, Backfacing
+
+    def to_object(sc):
+        _ball_master(
+            sc, _node(*_GEO),
+            _node('vt', 'ShaderNodeVectorTransform',
+                  (('Vector', 'VECTOR', [0, 0, 0], ['geo', 1]),),
+                  ('Vector',), vector_type='NORMAL', convert_from='WORLD',
+                  convert_to='OBJECT'),
+            Ambient=['vt', 0])
+
+    def wire_world(sc):
+        _ball_master(sc, _node('wire', 'ShaderNodeWireframe',
+                               (('Size', 'VALUE', 0.05),), ('Fac',),
+                               use_pixel_size=False),
+                     Ambient=['wire', 0])
+
+    for label, prep in (
+            ('a Layer Weight node that feeds nothing', stray),
+            ("a Texture Coordinate node's Normal and a Geometry node's "
+             'Backfacing', by_normal),
+            ('a Vector Transform to Object space', to_object),
+            ('a Wireframe node in world units', wire_world),
+            ('a Console node with fixed shading and a highlight',
+             _t2_console(console='MODEL3', m3_type='FIXED')),
+            ('a GameCube node with the diffuse function Clamp',
+             _t2_console(console='GAMECUBE'))):
+        st = _settings(shading_rate='VERTEX')
+        sc = _scene(st)
+        prep(sc)
+        at = _corner_rig(sc, st)
+        r = _corner_rate(sc, st, 1)
+        sides, why = R.corner_light_sides(at(CAM_A), 1, r, st)
+        ok = sides is not None
+        for _name, pos in cams:
+            job = at(pos)
+            ok = ok and _same_bytes(R.vertex_light_corners(job, 1, r, st),
+                                    sides.corners(job.eye))
+        check(f'{label}: not refused, and the choice is the light', ok,
+              str(why))
+
+    # ---- the gates one by one, on a surface made by hand: each is the
+    #      light loop's own test at the loop's own threshold
+    from ..core import shading as SH
+
+    def gate(model='LAMBERT', lamps=(), st=None, **fields):
+        surf = SH.Surface(8)
+        for k, v in fields.items():
+            cur = getattr(surf, k, None)
+            if isinstance(cur, np.ndarray):
+                cur = cur.copy()
+                cur[3] = v                         # ONE corner of the batch
+                setattr(surf, k, cur)
+            else:
+                setattr(surf, k, v)
+        return R.corner_batch_eye(NS(lights=list(lamps)), surf, model,
+                                  st or _settings())
+
+    hemi = NS(type='HEMI', affect_specular=True, diffuse_only=False)
+    ramp = lambda inp: NS(ramp_dif={'input': inp}, ramp_spec=None,
+                          light_group=None)
+    rays = _settings(raytrace=True)
+    no_env = _settings(env_reflection=False)
+    for label, got, expect in (
+            ('a surface with nothing on it', gate(), None),
+            ('sheen at the loop\'s threshold', gate(sheen=1e-4), None),
+            ('sheen above it', gate(sheen=1.1e-4), 'sheen'),
+            ('a Fresnel layer', gate(fresnel=0.01), 'a Fresnel layer'),
+            ('a rim light', gate(rim=0.01), 'a rim light'),
+            ('a matcap', gate(matcap_blend=0.01), 'a matcap'),
+            ('a ramp by Normal', gate(bi=ramp('NORMAL')),
+             'a ramp by Normal'),
+            ('a ramp by Shader', gate(bi=ramp('SHADER')), None),
+            ('a mirror Fresnel', gate(bi_mir_fresnel=0.2),
+             'a mirror Fresnel'),
+            ('a transparency Fresnel', gate(bi_transp_fresnel=0.2),
+             'a transparency Fresnel'),
+            ('an Edge Opacity', gate(edge_opacity=0.5), 'an Edge Opacity'),
+            ('Reflection where the world is reflected', gate(reflect=0.5),
+             'a reflection'),
+            ('Reflection where nothing reflects',
+             gate(reflect=0.5, st=no_env), None),
+            ('Reflection under ray tracing', gate(reflect=0.5, st=rays),
+             'a reflection'),
+            ('an Opacity below 1 under ray tracing',
+             gate(opacity=0.5, st=rays), 'a traced refraction'),
+            ('an Opacity below 1 without it', gate(opacity=0.5), None),
+            ('Lambert with a highlight nobody draws',
+             gate(specular_level=0.9), None),
+            ('... under a Hemi lamp', gate(specular_level=0.9, lamps=[hemi]),
+             "a Hemi lamp's highlight"),
+            ('... a Hemi lamp with no specular lobe',
+             gate(specular_level=0.9, lamps=[NS(
+                 type='HEMI', affect_specular=False, diffuse_only=False)]),
+             None),
+            ('Phong at Specular Level 0 at seven corners of eight',
+             gate('PHONG', specular_level=0.3),
+             "the PHONG model's highlight"),
+            ('Phong at Specular Level 0',
+             (lambda: (lambda s: R.corner_batch_eye(
+                 NS(lights=[]), s, 'PHONG', _settings()))(
+                     _dark_surface()))(), None),
+            ('Phong at Specular Level 0 and a Glossiness past the bound',
+             _dark_gate(glossiness=R.CORNER_GLOSS_MAX * 2.0),
+             "the PHONG model's highlight"),
+            ('... a Specular colour that is no number',
+             _dark_gate(specular_nan=True), "the PHONG model's highlight"),
+            ('a DS toon material rides the DS light unit',
+             _dark_gate(model='DS_TOON'), None),
+            ('the GX diffuse function Sign',
+             _dark_gate(model='GX_LIGHT', gx_diff_fn=1.0),
+             'the GX diffuse function'),
+            ('the sun clamp off', gate('SEGA_MODEL3', sun_clamp=0.0),
+             'sun clamp off'),
+            ('a Brilliance of 0', gate(brilliance=0.0), 'a Brilliance'),
+            ('a Shadows Only surface', gate(shadows_only=1.0),
+             'a Shadows Only material'),
+            ('a Diffuse Level that is no number',
+             gate(diffuse_level=float('nan')), 'a Brilliance'),
+            ('the Cartoon Shader', gate('CARTOON'), 'the CARTOON cel'),
+            ('a model nobody listed', gate('WARD'),
+             "the WARD shading model's view term")):
+        check(f'the gate: {label}',
+              (got is None) if expect is None
+              else (got is not None and expect in got), str(got))
+
+    surf = SH.Surface(8)
+    surf.fixed_shade[:] = 1.0
+    surf.specular_level[:] = 0.9
+    surf.sheen[:] = 0.5
+    check('the gate: fixed shading leaves the loop before a lamp is read, '
+          'whatever the model and its highlight',
+          R.corner_batch_eye(NS(lights=[]), surf, 'COOK_TORRANCE',
+                             _settings()) is None)
+    surf.reflect[:] = 0.5
+    check('... and is still asked what shade_batch does after the loop',
+          'a reflection' in str(R.corner_batch_eye(
+              NS(lights=[]), surf, 'COOK_TORRANCE', _settings())))
+    surf = SH.Surface(8)
+    surf.fixed_shade[:4] = 1.0
+    surf.specular_level[:] = 0.9
+    check('... a batch that is only partly fixed is lit, and is asked',
+          "the PHONG model's highlight" in str(R.corner_batch_eye(
+              NS(lights=[]), surf, 'PHONG', _settings())))
+
+
+def _dark_surface(**fields):
+    from ..core import shading as SH
+    surf = SH.Surface(8)
+    surf.specular_level[:] = 0.0
+    for k, v in fields.items():
+        cur = getattr(surf, k).copy()
+        cur[3] = v
+        setattr(surf, k, cur)
+    return surf
+
+
+def _dark_gate(model='PHONG', specular_nan=False, **fields):
+    surf = _dark_surface(**fields)
+    if specular_nan:
+        surf.specular[3, 1] = np.float32('nan')
+    return R.corner_batch_eye(NS(lights=[]), surf, model, _settings())
+
+
+# ---- t3: the node tables, held to the evaluator
+
+#: what a ShadeContext derives from the camera, by attribute: the tables
+#: of core/nodeeval call a node eye-free when its evaluator reads none
+EYE_ATTRS = ('I', 'depth', 'camera_pos', 'view_matrix', 'tri_lod',
+             'wire_fields', 'cel_field', 'radiosity_field', 'job', 'scene',
+             'bvh', 'backdrop', 'spot_fog', 'camera', 'eye')
+#: what it carries of the SCREEN: absent at a corner whatever the camera
+SCREEN_ATTRS = ('px', 'py', 'spx', 'spy', 'width', 'height', 'duv', 'dvv',
+                'bump_fields', 'backfacing', 'is_camera_ray', 'ray_depth')
+#: the eye-free nodes whose source does name one of those, and the gate
+#: it stands behind: each is run below at a corner, under tripwires
+GATED = {
+    'ShaderNodeTexImage': 'its level road sits behind the footprint gate '
+                          '(c.duv is None where there is no pixel)',
+    'ShaderNodeBump': 'it returns the normal it was given where c.px is '
+                      'None',
+    'HALCYON_DitherNode': 'its threshold is zero where c.px is None',
+    'HALCYON_MaxCoordsNode': 'its screen coordinates are filled only '
+                             'where c.px is not None',
+    'HALCYON_ImagineRoughnessNode': 'it returns the normal it was given '
+                                    'where c.px is None',
+}
+#: node types with no row in any table: graph_eye refuses them for
+#: having none. The first group names itself unsupported when evaluated
+#: (a material that holds one has no pass on the card); the rest cast
+#: rays or shade through another context and were left unread
+UNLISTED = {
+    'ShaderNodeBevel', 'ShaderNodeLightFalloff', 'ShaderNodeVolumeAbsorption',
+    'ShaderNodeVolumeScatter', 'ShaderNodeVolumePrincipled',
+    'HALCYON_VolumeNode', 'HALCYON_HaloNode', 'ShaderNodeVolumeCoefficients',
+    'ShaderNodeVolumeInfo', 'ShaderNodeTexPointDensity',
+    'ShaderNodeParticleInfo', 'ShaderNodePointInfo', 'ShaderNodeBsdfRayPortal',
+    'ShaderNodeScript', 'ShaderNodeOutputAOV',
+    'ShaderNodeAmbientOcclusion', 'HALCYON_LightMeterNode',
+    'HALCYON_BlurNode',
+}
+GRAPH_EYE_OWN = {'ShaderNodeGroup', 'ShaderNodeVectorTransform',
+                 'ShaderNodeWireframe'}
+
+
+def _evaluator_reads(NE):
+    """{function name: the eye / screen attributes its source reads, its
+    helpers' included}: every function of core/nodeeval, read as text.
+
+    An attribute read is `<name>.<attr>` or getattr(<name>, '<attr>') on
+    anything (`ev.depth` is the evaluator's own recursion counter, and a
+    texture's width is no screen's); a context handed to a function of
+    another module counts as everything, by the function's name."""
+    import inspect
+    funcs = {n: f for n, f in vars(NE).items()
+             if inspect.isfunction(f) and f.__module__ == NE.__name__}
+
+    def text(f):
+        src = inspect.getsource(f)
+        src = re.sub(r'"""(?:.|\n)*?"""', '', src)
+        return re.sub(r'#.*', '', src)
+
+    src = {n: text(f) for n, f in funcs.items()}
+    own = {}
+    for n, t in src.items():
+        got = set()
+        for a in EYE_ATTRS + SCREEN_ATTRS:
+            for m in re.finditer(r'(\w+)\.' + a + r'\b(?!\s*=[^=])', t):
+                base = m.group(1)
+                if a == 'depth' and base in ('ev', 'self'):
+                    continue
+                if a in ('width', 'height') and base in ('tex', 'img', 'lut'):
+                    continue
+                got.add(a)
+            if re.search(r"getattr\(\s*\w+\s*,\s*'" + a + r"'", t):
+                got.add(a)
+        ctx_names = {'ctx'} | set(re.findall(
+            r'(\w+)\s*=\s*ev\.ctx\b(?!\.)', t))
+        for m in re.finditer(r'\b([A-Za-z_][\w.]*)\(([^()]*)\)', t):
+            fn, args = m.group(1), m.group(2)
+            if fn.split('.')[0] in funcs or fn in ('getattr', 'hasattr',
+                                                   'isinstance', 'setattr'):
+                continue
+            for a in re.split(r'\s*,\s*', args):
+                if a.strip() in ctx_names or a.strip() == 'ev.ctx':
+                    got.add(f'the context handed to {fn}')
+        own[n] = got
+    calls = {n: {m for m in funcs if m != n
+                 and re.search(r'\b' + re.escape(m) + r'\b', t)}
+             for n, t in src.items()}
+
+    def closure(n, seen):
+        if n in seen:
+            return set()
+        seen.add(n)
+        out = set(own[n])
+        for m in calls[n]:
+            out |= closure(m, seen)
+        return out
+    return {n: closure(n, set()) for n in funcs}, funcs
+
+
+def _tripwired(NE, ctx):
+    """`ctx` again as a context that keeps a list of the eye attributes
+    read from it (`.read`), and still answers them."""
+    wires = ('I', 'depth', 'camera_pos', 'view_matrix', 'tri_lod',
+             'wire_fields', 'cel_field', 'radiosity_field', 'job', 'scene',
+             'bvh', 'backdrop', 'spot_fog')
+
+    def wire(name):
+        def get(self):
+            self.__dict__.setdefault('read', []).append(name)
+            return self.__dict__.get('_w_' + name)
+
+        def put(self, v):
+            self.__dict__['_w_' + name] = v
+        return property(get, put)
+    cls = type('Tripwired', (NE.ShadeContext,), {w: wire(w) for w in wires})
+    out = cls(ctx.n)
+    for k, v in ctx.__dict__.items():
+        setattr(out, k, v)
+    out.__dict__['read'] = []
+    return out
+
+
+def test_t3_the_node_tables_are_held_to_the_evaluator():
+    from ..core import nodeeval as NE
+    from . import test_r255_principled as PT
+    free, outs, readers = NE.EYE_FREE_NODES, NE.EYE_OUTPUTS, NE.EYE_READERS
+    tables = [set(free), set(outs), set(readers), GRAPH_EYE_OWN, UNLISTED]
+    every = set(NE.DISPATCH)
+    named = set().union(*tables)
+    check('every node type the evaluator knows is in a table, or is refused '
+          'for having no row: a new node cannot arrive unread',
+          every <= named, ', '.join(sorted(every - named)))
+    check('... in ONE of them', sum(len(t) for t in tables) == len(named),
+          ', '.join(sorted(n for n in named
+                           if sum(n in t for t in tables) > 1)))
+    check('... and the tables name no node the evaluator does not know',
+          named <= every, ', '.join(sorted(named - every)))
+    check(f'the eye-free list is most of the shelf ({len(free)} of '
+          f'{len(every)} node types)', len(free) >= 200)
+
+    # ---- (1) read from the source: no eye-free evaluator names the eye
+    reads, funcs = _evaluator_reads(NE)
+    eye, screen = set(EYE_ATTRS), set(SCREEN_ATTRS)
+    bad, gated_seen = [], set()
+    for idn in sorted(free):
+        fn = NE.DISPATCH[idn]
+        name = getattr(fn, '__name__', '')
+        if idn == 'NodeMuted':
+            # the one entry that is no named function: the evaluator's
+            # own pass-through of an input, whatever the node was
+            import inspect
+            line = inspect.getsource(fn)
+            if 'lambda ev, node: ev.fallback(node)' not in line:
+                bad.append(f'NodeMuted is no longer the fallback: {line}')
+            continue
+        if name not in funcs:
+            bad.append(f'{idn}: its evaluator is no function of nodeeval')
+            continue
+        got = reads[name]
+        if idn in GATED:
+            gated_seen.add(idn)
+            continue
+        if got:
+            bad.append(f'{idn} ({name}) reads {sorted(got)}')
+    check('no evaluator of an eye-free node, nor any helper it names, '
+          'reads an attribute a context derives from the camera or the '
+          'screen', not bad, '; '.join(bad[:4]))
+    check('... but for the five that ask the screen behind a gate, which '
+          'are run at a corner below', gated_seen == set(GATED)
+          and all(reads[NE.DISPATCH[i].__name__] for i in GATED),
+          str(sorted(set(GATED) ^ gated_seen)))
+    quiet = [i for i in sorted(readers) if not (
+        reads.get(getattr(NE.DISPATCH[i], '__name__', ''), set()) & eye
+        or any(str(r).startswith('the context handed')
+               for r in reads.get(getattr(NE.DISPATCH[i], '__name__', ''),
+                                  ())))]
+    check('every node listed as a reader does read the eye, or hands its '
+          'context on (a row refuses a material: it must be true)',
+          not quiet, ', '.join(quiet))
+    for idn, (_label, names) in sorted(outs.items()):
+        got = reads[NE.DISPATCH[idn].__name__]
+        check(f'{idn} is in the by-output table because its evaluator '
+              'does read the eye', bool(got & eye), str(sorted(got)))
+
+    # ---- (2) run at a corner under tripwires
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    at = _corner_rig(sc, st)
+    job = at(CAM_A)
+    tri = np.nonzero(np.asarray(sc.mesh.mat_index) == 1)[0][:64]
+    bary = np.zeros((tri.size, 3), np.float32)
+    bary[np.arange(tri.size), np.arange(tri.size) % 3] = 1.0
+    corner = job.context(tri, bary)                  # no pixel: a corner
+    ran, tripped, raised = 0, [], 0
+    for idn in sorted(free):
+        ctx = _tripwired(NE, corner)
+        ev = NE.GraphEvaluator({'nodes': {}}, ctx, job.textures)
+        node = {'id': 't', 'bl_idname': idn, 'props': {}, 'inputs': [],
+                'outputs': []}
+        try:
+            with np.errstate(all='ignore'):
+                NE.DISPATCH[idn](ev, node)
+            ran += 1
+        except Exception:                                       # noqa: BLE001
+            raised += 1
+        if ctx.read:
+            tripped.append(f'{idn}: {sorted(set(ctx.read))}')
+    check('evaluated bare at a corner, no eye-free node touches a '
+          'tripwire', not tripped, '; '.join(tripped[:4]))
+    check(f'... and that ran the evaluators themselves ({ran} of '
+          f'{len(free)}; {raised} want sockets a bare node has not)',
+          ran >= len(free) - 12)
+
+    def run(node, ctx, images=None, extra=()):
+        nodes = {node['id']: node}
+        for e in extra:
+            nodes[e['id']] = e
+        ev = NE.GraphEvaluator({'nodes': nodes}, ctx,
+                               job.textures if images is None else images)
+        with np.errstate(all='ignore'):
+            return NE.DISPATCH[node['bl_idname']](ev, node)
+
+    # the five behind a gate: silent at a corner, and the wire does trip
+    # where there IS a pixel (so the silence above is the gate's)
+    px = np.arange(tri.size, dtype=np.int64) % W
+    py = np.arange(tri.size, dtype=np.int64) % H
+    st_lod = _settings(shading_rate='VERTEX', tex_filter='TRILINEAR',
+                       tex_lod_source='TRIANGLE')
+    job_lod = _corner_rig(_scene(st_lod), st_lod)(CAM_A)
+    tex_node = dict(PT._IMAGE)
+    for label, j in (('at a corner', None), ('at a pixel', (px, py))):
+        base = job_lod.context(tri, bary) if j is None else \
+            job_lod.context(tri, bary, j[0], j[1])
+        ctx = _tripwired(NE, base)
+        run(tex_node, ctx, images=job_lod.textures)
+        check(f'the Image Texture node under a mip filter, {label}: '
+              + ('reads nothing of the eye' if j is None
+                 else 'does read it (the depth of its level road), so '
+                 'the silence at a corner is the footprint gate\'s'),
+              (not ctx.read) if j is None else bool(ctx.read),
+              str(sorted(set(ctx.read))))
+    hgt = _node('h', 'ShaderNodeValue', (), ('Value',), value=0.3)
+    bump = _node('b', 'ShaderNodeBump',
+                 (('Strength', 'VALUE', 1.0), ('Distance', 'VALUE', 1.0),
+                  ('Height', 'VALUE', 0.0, ['h', 0]),
+                  ('Normal', 'VECTOR', [0, 0, 0])), ('Normal',))
+    ctx = _tripwired(NE, corner)
+    got = run(bump, ctx, extra=(hgt,))
+    check('the Bump node at a corner hands back the normal it was given '
+          'and reads nothing of the eye',
+          not ctx.read and _same_bytes(np.asarray(got['Normal']),
+                                       np.asarray(corner.N)),
+          str(ctx.read))
+    for idn in ('HALCYON_DitherNode', 'HALCYON_MaxCoordsNode',
+                'HALCYON_ImagineRoughnessNode'):
+        ctx = _tripwired(NE, corner)
+        run({'id': 't', 'bl_idname': idn, 'props': {}, 'inputs': [],
+             'outputs': []}, ctx)
+        check(f'{idn} at a corner reads nothing of the eye', not ctx.read,
+              str(ctx.read))
+
+    # ---- (3) the by-output table, output by output, at two cameras
+    far = at(CAM_FAR).context(tri, bary)
+    near = at(CAM_A).context(tri, bary)
+    for idn, (_label, names) in sorted(outs.items()):
+        node = {'id': 't', 'bl_idname': idn, 'props': {}, 'inputs': [],
+                'outputs': []}
+        a, b = run(node, near), run(node, far)
+        moved = {k for k in a if a[k] is not None and not _same_bytes(
+            np.asarray(a[k], np.float32), np.asarray(b[k], np.float32))}
+        check(f'{idn}: the outputs that follow the camera are the ones '
+              f"the table names ({', '.join(sorted(names))})",
+              moved == set(names), str(sorted(moved)))
+
+    # ---- (4) the walk itself
+    def master(**socks):
+        return _master_node(**socks)
+
+    lw = _node(*_LW)
+    tc = _node(*_TC)
+    g = PT._tree(master(), lw)
+    check('a node that reads the eye and feeds nothing is no reason: the '
+          'evaluator follows links', NE.graph_eye(g) is None)
+    g = PT._tree(master(Ambient=['lw', 1]), lw)
+    check('... wired in, it is', 'a Layer Weight node' in str(NE.graph_eye(g)))
+    g = PT._tree(master(Ambient=['tc', 2]), tc)
+    check("a Texture Coordinate node by its UV is none",
+          NE.graph_eye(g) is None)
+    tc2 = _node(*_TC)
+    tc2['outputs'][6] = {'name': 'Mirror', 'identifier': 'Reflection',
+                         'type': 'VECTOR'}
+    g = PT._tree(master(Ambient=['tc', 6]), tc2)
+    check('an output is known by its identifier too',
+          "Reflection output" in str(NE.graph_eye(g)))
+    g = PT._tree(master(Ambient=['tc', 9]), tc)
+    check('a link to an output the node does not list is refused, not '
+          'guessed', 'does not name' in str(NE.graph_eye(g)))
+    grp = {'id': 'grp', 'bl_idname': 'ShaderNodeGroup', 'props': {},
+           'inputs': [], 'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
+    g = PT._tree(master(Ambient=['grp', 0]), grp)
+    check('a group node with no tree is the evaluator\'s pass-through',
+          NE.graph_eye(g) is None)
+    check('no graph, no reason', NE.graph_eye(None) is None
+          and NE.graph_eye({'nodes': {}, 'output': 'out'}) is None)
+
+
+# ---- t5: random scenes. The two generators the verdict was hunted with
+#      (21,000 and 30,000 scenes in the write-up's run: no corner light
+#      under the verdict was another light from any camera). The suite
+#      runs a seeded slice of each; T5_SEEDS says how many
+
+T5_SEEDS = 120
+
+_T5_SOCKETS = {
+    'Ambient': (0.0, 0.5, 1.0), 'Anisotropic Rotation': (0.0, 0.3),
+    'Anisotropy': (0.0, 0.5), 'Backface Mix': (0.0, 0.6),
+    'Brilliance': (1.0, 1.0, 2.0, 0.5), 'Bump Strength': (1.0, 0.4),
+    'Crand': (0.0, 0.3), 'Diffuse Level': (1.0, 0.0, 1.6),
+    'Edge Opacity': (1.0, 1.0, 1.0, 0.3), 'Fog Bank': (0.0, 0.4),
+    'Fog Bias': (0.0, 0.2), 'Fog Burn-Through': (0.0, 0.5),
+    'Fresnel': (0.0, 0.0, 0.0, 0.7), 'Fresnel Power': (3.0, 1.0),
+    'Glossiness': (0.0, 1.0, 40.0, 300.0), 'IOR': (1.45, 1.0),
+    'Matcap Blend': (0.0, 0.0, 0.0, 0.5), 'Metallic (POV)': (0.0, 0.6),
+    'Metalness': (0.0, 0.7), 'Opacity': (1.0, 1.0, 0.4),
+    'Reflection': (0.0, 0.0, 0.0, 0.5), 'Refraction Amount': (1.0, 0.3),
+    'Rim Amount': (0.0, 0.0, 0.0, 0.6), 'Rim Power': (3.0, 1.0),
+    'Roughness': (0.3, 0.0, 1.0), 'Sheen': (0.0, 0.0, 0.0, 0.7),
+    'Sheen Roughness': (0.3, 0.9), 'Soften': (0.0, 0.5),
+    'Specular Level': (0.0, 0.0, 0.0, 0.6), 'Specular Level 2': (0.0, 0.4),
+    'Toon Size': (0.5, 0.2), 'Toon Smooth': (0.05, 0.3),
+    'Translucency': (0.0, 0.0, 0.5), 'Vertex Color Mix': (0.0, 0.5),
+    'Glossiness 2': (25.0, 5.0), 'Anisotropy 2': (0.0, 0.4)}
+_T5_COLOURS = {
+    'Backface Color': ((0, 0, 0, 1), (0.8, 0.2, 0.1, 1)),
+    'Fresnel Color': ((1, 1, 1, 1), (0.2, 0.5, 1, 1)),
+    'Matcap': ((0, 0, 0, 1), (0.9, 0.5, 0.1, 1)),
+    'Reflection Color': ((1, 1, 1, 1), (0.5, 0.9, 0.5, 1)),
+    'Rim Light': ((1, 1, 1, 1), (1, 0.4, 0.2, 1)),
+    'Self-Illumination': ((0, 0, 0, 1), (0.3, 0.1, 0, 1)),
+    'Sheen Color': ((1, 1, 1, 1), (0.6, 0.6, 1, 1)),
+    'Specular Color': ((1, 1, 1, 1), (0, 0, 0, 1), (0.9, 0.7, 0.2, 1)),
+    'Specular Color 2': ((0.9, 0.9, 0.9, 1), (0, 0, 0, 1)),
+    'Translucent Color': ((0, 0, 0, 1), (0.4, 0.2, 0.1, 1))}
+
+
+def _t5_lamp(rng, i):
+    from ..core.scene import Light
+    kind = str(rng.choice(['POINT', 'SUN', 'SPOT', 'AREA', 'HEMI'],
+                          p=[0.35, 0.2, 0.2, 0.15, 0.1]))
+    d = rng.normal(size=3)
+    d[2] = -abs(d[2]) - 0.2
+    d = d / np.linalg.norm(d)
+    kw = dict(
+        type=kind, name=f'L{i}',
+        position=tuple(float(v) for v in rng.uniform((-5, -5, 0.2),
+                                                     (5, 5, 6))),
+        direction=tuple(float(v) for v in d),
+        color=tuple(float(v) for v in rng.uniform(0.1, 1.0, 3)),
+        energy=float(rng.choice([0.0, 1.0, 4.0]))
+        if kind in ('SUN', 'HEMI')
+        else float(rng.choice([0.0, 2.0, 6.0, 300.0, 900.0])),
+        shadow=str(rng.choice(['MAP', 'RAY', 'NONE'], p=[0.5, 0.3, 0.2])),
+        radius=float(rng.choice([0.0, 0.0, 0.05, 0.4])),
+        shadow_samples=int(rng.choice([0, 1, 1, 4])),
+        shadow_softness=float(rng.choice([1.0, 1.0, 3.0])),
+        shadow_density=float(rng.choice([1.0, 1.0, 0.6])),
+        shadow_bias=float(rng.choice([0.0, 0.02, 0.05])),
+        shadow_color=(0.2, 0.1, 0.3) if rng.random() < 0.1 else (0, 0, 0),
+        negative=bool(rng.random() < 0.15),
+        only_shadow=bool(rng.random() < 0.1),
+        diffuse_only=bool(rng.random() < 0.1),
+        specular_only=bool(rng.random() < 0.05),
+        affect_diffuse=bool(rng.random() > 0.05),
+        affect_specular=bool(rng.random() > 0.2))
+    if kind == 'SPOT':
+        kw.update(spot_size=float(rng.uniform(0.3, 1.5)),
+                  spot_blend=float(rng.uniform(0, 0.5)))
+    if kind == 'AREA':
+        ax = np.cross(d, [0.0, 0.3, 1.0])
+        ax = ax / np.linalg.norm(ax)
+        kw.update(area_size=(float(rng.uniform(0.3, 2.5)),
+                             float(rng.uniform(0.3, 2.5))),
+                  area_shape=str(rng.choice(['SQUARE', 'DISK'])),
+                  area_x=tuple(float(v) for v in ax),
+                  area_y=tuple(float(v) for v in np.cross(d, ax)))
+    if rng.random() < 0.12:
+        kw.update(exclude_objects=[int(rng.integers(0, 3))],
+                  exclude_mode=str(rng.choice(['EXCLUDE', 'ONLY'])))
+    if rng.random() < 0.1:
+        kw.update(decay=str(rng.choice(['NONE', 'INVERSE',
+                                        'INVERSE_SQUARE'])))
+    return Light(**kw)
+
+
+def _t5_plain(seed):
+    """(scene, settings): plain materials in the models the verdict lets
+    through, one to four random lamps, random light settings."""
+    rng = np.random.default_rng(seed)
+    models = sorted(m for m in (R.CORNER_EYELESS_MODELS
+                                | R.CORNER_HIGHLIGHT_MODELS)
+                    if R.RATE_FOR_MODEL.get(m) != 'PIXEL')
+    st = _settings(
+        shading_rate=str(rng.choice(['VERTEX', 'FACE'])),
+        shadows=bool(rng.random() > 0.1),
+        shadow_default=str(rng.choice(['MAP', 'PER_LIGHT', 'RAY'],
+                                      p=[0.4, 0.4, 0.2])),
+        ray_shadows=bool(rng.random() > 0.15),
+        shadow_samples=int(rng.choice([1, 4, 8])),
+        shadow_softness=float(rng.choice([1.0, 2.5])),
+        light_clamp=float(rng.choice([0.0, 0.0, 0.5])),
+        clamp_specular=bool(rng.random() > 0.3),
+        specular_in_gamma=bool(rng.random() > 0.3),
+        normal_source=str(rng.choice(['AUTO', 'FACE'], p=[0.8, 0.2])),
+        two_sided_lighting=bool(rng.random() > 0.15),
+        max_lights=int(rng.choice([0, 8, 2, 1])),
+        light_limit_mode=str(rng.choice(['BRIGHTEST', 'FIRST', 'NEAREST'],
+                                        p=[0.45, 0.35, 0.2])),
+        specular_viewer=str(rng.choice(['PIXEL', 'AXIS'], p=[0.8, 0.2])),
+        env_reflection=bool(rng.random() > 0.5))
+    sc = _scene(st)
+    for m in sc.materials:
+        m.model = str(rng.choice(models))
+        m.specular_level = float(rng.choice(
+            [0.0, 0.7] if m.model in R.CORNER_EYELESS_MODELS
+            else [0.0, 0.0, 0.0, 0.6]))
+        m.specular = tuple(float(v) for v in rng.choice(
+            [[1, 1, 1], [0, 0, 0], [0.9, 0.5, 0.2]]))
+        m.glossiness = float(rng.choice([0.0, 1.0, 18.0, 48.0, 300.0]))
+        m.ambient_level = float(rng.choice([0.0, 0.6, 1.0]))
+        m.diffuse_level = float(rng.choice([0.0, 1.0, 1.0, 1.7]))
+        m.emission = tuple(float(v) for v in rng.choice(
+            [[0, 0, 0], [0.2, 0.1, 0.0]]))
+        m.emission_level = float(rng.choice([0.0, 1.0]))
+        m.opacity = float(rng.choice([1.0, 1.0, 0.5]))
+        if rng.random() < 0.5:
+            m.graph = None
+    sc.lights[:] = [_t5_lamp(rng, i) for i in range(int(rng.integers(1, 5)))]
+    return sc, st, rng
+
+
+def _t5_nodes(seed):
+    """(scene, settings): every material a Halcyon Shader with random
+    sockets and menus, or a Console Emulation Shader with random
+    properties; sometimes a Hemi lamp, a lamp inside the Box, an Area
+    lamp."""
+    from ..core import console as CON
+    from ..core import shading as SH
+    from . import test_r252_console as CT
+    from . import test_r255_principled as PT
+    rng = np.random.default_rng(seed)
+    st = _settings(
+        shading_rate=str(rng.choice(['VERTEX', 'FACE'])),
+        two_sided_lighting=bool(rng.random() > 0.15),
+        env_reflection=bool(rng.random() > 0.5),
+        raytrace=bool(rng.random() < 0.15),
+        transparency=str(rng.choice(['NONE', 'SORTED', 'STIPPLE'])),
+        specular_in_gamma=bool(rng.random() > 0.3),
+        specular_viewer=str(rng.choice(['PIXEL', 'AXIS'], p=[0.8, 0.2])),
+        normal_source=str(rng.choice(['AUTO', 'FACE'], p=[0.8, 0.2])),
+        alpha_threshold=float(rng.choice([0.0, 0.0, 0.5])),
+        light_clamp=float(rng.choice([0.0, 0.0, 0.5])))
+    sc = _scene(st)
+    _matte(sc)
+    models = [m[0] for m in SH.MODEL_ITEMS if not m[0].startswith('BI_')]
+    for m in sc.materials:
+        if rng.random() < 0.6:
+            socks = {k.replace(' ', '_'): float(v[int(rng.integers(len(v)))])
+                     for k, v in _T5_SOCKETS.items() if rng.random() < 0.35}
+            socks.update({k.replace(' ', '_'):
+                          tuple(v[int(rng.integers(len(v)))])
+                          for k, v in _T5_COLOURS.items()
+                          if rng.random() < 0.25})
+            node = _master_node(model=str(rng.choice(models)), **socks)
+            node['props'].update(
+                toon_steps=int(rng.choice([2, 3])),
+                faceted=bool(rng.random() < 0.15),
+                fresnel_blend=str(rng.choice(['ADD', 'MIX'])),
+                rim_blend=str(rng.choice(['ADD', 'MULTIPLY'])),
+                matcap_mode=str(rng.choice(['MIX', 'ADD'])))
+            m.graph = PT._tree(node)
+        else:
+            props = {prop: (str(rng.choice([it[0] for it in items]))
+                            if rng.random() < 0.7 else default)
+                     for prop, items, default in CON.ENUM_PROPS}
+            for prop, kind, _default in CON.SCALAR_PROPS:
+                props[prop] = bool(rng.random() < 0.5) if kind == 'BOOL' \
+                    else float(rng.choice([1.0, 1.0, 2.2])) \
+                    if kind == 'FLOAT' else int(rng.choice([2, 3]))
+            m.graph = CT.console_graph(props, [
+                PT._sk('Specular Level', 'VALUE',
+                       float(rng.choice([0.0, 0.0, 0.0, 0.7]))),
+                PT._sk('Glossiness', 'VALUE',
+                       float(rng.choice([1.0, 16.0, 48.0]))),
+                PT._sk('Vertex Color Mix', 'VALUE',
+                       float(rng.choice([0.0, 0.5]))),
+                PT._sk('Night Blend', 'VALUE',
+                       float(rng.choice([0.0, 0.5])))])
+    if rng.random() < 0.3:
+        _add_lamp(sc, type='HEMI', name='Dome', direction=(0.2, -0.3, -1.0),
+                  energy=1.5, affect_specular=bool(rng.random() < 0.5))
+    if rng.random() < 0.3:
+        _lamp_in_the_box(sc)
+    if rng.random() < 0.3:
+        _add_lamp(sc, type='AREA', name='Panel', position=(0.0, 3.0, 4.0),
+                  direction=(0.0, -0.6, -0.8), energy=400.0,
+                  area_size=(2.0, 1.0), area_x=(1, 0, 0),
+                  area_y=(0, 0.8, -0.6), shadow='NONE')
+    return sc, st, rng
+
+
+def _t5_run(make, seeds):
+    """(corner lights under the verdict, the ones that were another light
+    from some camera, refusals by name, scenes that raised)."""
+    sided, bad, refused, raised = 0, [], {}, []
+    for seed in seeds:
+        try:
+            with np.errstate(all='ignore'):
+                sc, st, rng = make(seed)
+                at = _corner_rig(sc, st)
+                cams = [CAM_A] + [tuple(float(v) for v in rng.uniform(
+                    (-8, -8, -3), (8, 8, 9))) for _ in range(4)]
+                jobs = [at(pos) for pos in cams]
+                for mi in range(len(sc.materials)):
+                    r = _corner_rate(sc, st, mi)
+                    if r == 'PIXEL':
+                        continue
+                    sides, why = R.corner_light_sides(jobs[0], mi, r, st)
+                    if sides is None:
+                        key = str(why).split(' (')[0]
+                        refused[key] = refused.get(key, 0) + 1
+                        continue
+                    sided += 1
+                    for k, job in enumerate(jobs):
+                        if not _same_bytes(
+                                R.vertex_light_corners(job, mi, r, st),
+                                sides.corners(job.eye)):
+                            bad.append(f'seed {seed}, material {mi}, '
+                                       f'camera {k}')
+        except Exception:                                       # noqa: BLE001
+            raised.append(f'seed {seed}: '
+                          + traceback.format_exc().splitlines()[-1][:120])
+    return sided, bad, refused, raised
+
+
+def test_t5_random_scenes_under_the_verdict_are_the_light():
+    for label, make in (('plain materials under random lamps', _t5_plain),
+                        ('Halcyon Shaders and Console nodes with random '
+                         'sockets', _t5_nodes)):
+        sided, bad, refused, raised = _t5_run(make, range(T5_SEEDS))
+        check(f'{T5_SEEDS} scenes of {label}: every corner light the '
+              'verdict lets through is the light a frame computes, from '
+              f'five cameras ({sided} lights)',
+              not bad and not raised and sided >= T5_SEEDS,
+              '; '.join((bad + raised)[:3]))
+        check(f'... and it does refuse there ({sum(refused.values())} '
+              f'lights, by {len(refused)} names): the generator reaches '
+              'both sides of the verdict',
+              len(refused) >= 5, ', '.join(sorted(refused)[:6]))
 
 def main():
     utf8_console()
