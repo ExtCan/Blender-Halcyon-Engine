@@ -476,6 +476,37 @@ of 2b in the suite, so that fence is a net under a net.
 | A made-up Halcyon Measure node's pass, which the simulator's front-end rejects (`undeclared identifier 'hal_object_loc'`) | 2d: the frame then shades on the CPU, by that name | Not rebuilt with the node's real sockets and properties, so it may be the made-up node; a rejected pass is a refusal, not another picture |
 | Five of the seven divergences R256 listed | `docs-dev/r256/principled.md`, section 8 | Radiosity and ambient occlusion at the corner rates, Normal Source: Face at Shading Rate Vertex, vertex snapping with an image texture, a filtered texture under a corner-rate combine. The other two are this round |
 
+## A random sweep
+
+Hand-picked looks find what one thinks of. 320 cases, two seeds, each on
+HEAD and on this tree: one of the seven master-family nodes at random,
+built from its own socket table; its colour a plain one, one whose own
+alpha is below one, an image with or without an alpha channel, a Texture
+Coordinate output, or either output of a Vector Math node under a random
+operation; up to two of its number sockets wired to a Texture Coordinate
+output, a Vector Math output, a component of the UV or the image's Alpha;
+an Opacity at half, or from the image under a random Alpha Mode flag; now
+and then Vertex Color Mix over a painted layer, and a Console type and
+Rate; under a random Transparency mode, shading rate and Force Model (one
+of the three decal combines in a third of the cases, any of the engine's
+models in a quarter). A case passes when the frame engaged and is within
+1e-4 of the CPU's, or was refused and is the CPU's bit for bit.
+
+| on HEAD | on this tree | cases |
+| --- | --- | --- |
+| engaged, the CPU's frame | the same | 148 |
+| refused by name, the CPU's frame bit for bit | the same | 118 |
+| **another picture**, 0.012 to 15 apart | engaged, the CPU's frame | 52: the decal alpha in 20, a vector or a Vector Math output in 22, both in 10 |
+| engaged, the CPU's frame | refused by name, bit for bit | 1: a Multiply Add on a socket that does not show (2i) |
+| another picture, 1.5 apart | the same | 1, of the sweep's own making |
+
+The widest engaged frame on this tree is 2.9e-05 from the CPU's. The one
+case apart on both trees is a BI Material that the sweep flagged
+see-through while the node's own transparency panel was off -- a state the
+exporter does not write (with the panel off it does not flag the material,
+and the node forces its opacity to one). Not flagged, or with the panel on,
+the same material is 5.0e-06 from the CPU's frame.
+
 ## Neutrality
 
 The comparison of every frame the suite renders on HEAD and on this tree
