@@ -5314,10 +5314,10 @@ def _frame_vlight(job, gbuf, passes, covered=None):
     triangle of each material, a material at a time. A corner's light is
     not always a function of the corner: the radiosity gather and the
     ambient occlusion draw from the job's SEQUENTIAL stream there (a
-    corner has no pixel to hash), and a shared vertex is lit through the
-    last triangle of the call that holds it, with that triangle's face
-    normal under Normal Source: Face. Engaged, and up to 0.59 from the
-    CPU's frame."""
+    corner has no pixel to hash), and a shared vertex is lit through one
+    triangle of the call that holds it, with that triangle's face normal
+    under Normal Source: Face. Engaged, and up to 0.59 from the CPU's
+    frame."""
     from ..core.render import frame_corner_light
     specs = [(int(mi), b['vlight']) for mi, _n, _s, b in passes
              if (b or {}).get('vlight')]

@@ -20,9 +20,9 @@ the driver's road lit every triangle of each material, a material at a
 time (`vertex_light_corners`). A corner's light is not always the
 corner's own: with no pixel to hash, the radiosity gather and the
 ambient occlusion draw from the job's sequential random stream there,
-and a shared vertex is lit through the last triangle of the run that
-holds it -- under Normal Source: Face, with that triangle's normal.
-Another run, other numbers.
+and a shared vertex is lit through one triangle of the run that holds
+it (the last written) -- under Normal Source: Face, with that triangle's
+normal. Another run, other numbers.
 
 The driver's road now makes the CPU road's own call
 (core/render.frame_corner_light). Every test below fails on the tree
@@ -47,7 +47,9 @@ where every face is its own owner:
                                  triangles; a frame the driver refuses
                                  AFTER the corners were lit is the CPU's
                                  bit for bit; a pass at another rate than
-                                 the CPU's refuses by name
+                                 the CPU's refuses by name; the rate
+                                 table the driver's road reads is the
+                                 one `_shade_all` dispatches by
     (R) real time                a motion frame lights every triangle
                                  (its view is the hardware's), so a
                                  corner light that follows the view is
@@ -497,6 +499,111 @@ def test_m7_the_whole_material_light_is_untouched():
     check('with no occlusion and smooth or split faces, that is the light '
           'of the whole material at those corners', worst <= 1e-6,
           f'{worst:.2e} apart')
+
+
+def test_m9_one_rate_table_for_both_roads():
+    # `_shade_all` is 1.94.0's to the letter and builds its rate table
+    # inline; the driver's road cannot run it and reads the same table
+    # from `render.material_rates`. Two copies of three statements, held to
+    # one answer here: every light model, named by a Halcyon Shader, by the
+    # material's own override and by Force Model, at the three scene rates
+    # -- the rate `_shade_all` DISPATCHES each material at (its two
+    # shading calls are stood in for and only say who was sent where)
+    import copy
+    from ..core import shading as SH
+    st = RenderSettings()
+    st.resolution_x, st.resolution_y = W, H
+    st.threads = 1
+    sc = _scene(st, {})
+    R.clear_caches()
+    with contextlib.redirect_stdout(io.StringIO()):
+        view, _p, _vp, eye = R.camera_matrices(sc.camera, W, H)
+        job = R.ShadeJob(sc, st, R.prepare_textures(sc, st), None, view,
+                         eye, W, H)
+    mesh = sc.mesh
+    n_mat = len(sc.materials)
+    tri = np.array([int(np.nonzero(mesh.mat_index == m)[0][0])
+                    for m in range(n_mat)], np.int32)
+    bary = np.full((n_mat, 3), 1.0 / 3.0, np.float32)
+    px = np.zeros(n_mat, np.int64)
+    front = np.ones(n_mat, bool)
+    took = {}
+
+    def chunked(job, tri_idx, bary, px, py, front, blin, st, progress=None):
+        for t in tri_idx:
+            took[int(mesh.mat_index[t])] = 'PIXEL'
+        return np.zeros((tri_idx.size, 4), np.float32)
+
+    def interpolated(job, tri_idx, bary, rate, st=None, px=None, py=None,
+                     front=None, blin=None):
+        for t in tri_idx:
+            took[int(mesh.mat_index[t])] = str(rate)
+        return np.zeros((tri_idx.size, 4), np.float32)
+
+    plain = list(sc.materials)
+    models = [item[0] for item in SH.MODEL_ITEMS]
+    wrong = []
+    rates_met = set()
+    cases = 0
+    keep = R._shade_chunked, R._shade_interpolated
+    R._shade_chunked, R._shade_interpolated = chunked, interpolated
+    try:
+        for model in models:
+            for dial in ('PIXEL', 'VERTEX', 'FACE'):
+                for how in ('node', 'override', 'force'):
+                    sc.materials[:] = plain
+                    st.shading_rate = dial
+                    st.force_model = model if how == 'force' else 'NONE'
+                    if how == 'node':
+                        sc.materials[1] = Material(
+                            name='P1', index=plain[1].index,
+                            graph=_ball(model=model))
+                    elif how == 'override':
+                        mat = copy.copy(plain[2])
+                        mat.use_override = True
+                        mat.model = model
+                        sc.materials[2] = mat
+                    took.clear()
+                    R._shade_all(job, tri, bary, px, px, front, None, st)
+                    table = R.material_rates(sc, st)
+                    per = [str(r) for r in R._frag_rates(
+                        sc, st, np.arange(n_mat))]
+                    cases += 1
+                    rates_met.update(took.values())
+                    if any(took.get(m) != table.get(m) or took.get(m) != per[m]
+                           for m in range(n_mat)):
+                        wrong.append((model, dial, how, dict(took),
+                                      dict(table)))
+    finally:
+        R._shade_chunked, R._shade_interpolated = keep
+        sc.materials[:] = plain
+    check(f'the rate `_shade_all` dispatches a material at is the one '
+          f'`material_rates` gives, for every light model ({len(models)}) '
+          f'named by a node, by the override and by Force Model at the '
+          f'three scene rates ({cases} tables)', not wrong,
+          str(wrong[:2])[:300])
+    check('... and the tables are not all one rate', rates_met ==
+          {'PIXEL', 'VERTEX', 'FACE'}, str(sorted(rates_met)))
+    # a triangle whose material index is past the list: clipped onto it
+    st.shading_rate, st.force_model = 'VERTEX', 'NONE'
+    flat = copy.copy(plain[2])
+    flat.use_override, flat.model = True, 'FLAT'
+    sc.materials[:] = plain[:2] + [flat]
+    try:
+        keep_idx = mesh.mat_index
+        mesh.mat_index = mesh.mat_index.copy()
+        mesh.mat_index[tri[0]] = n_mat + 4
+        took.clear()
+        R._shade_chunked, R._shade_interpolated = chunked, interpolated
+        R._shade_all(job, tri, bary, px, px, front, None, st)
+        past = str(R._frag_rates(sc, st, np.array([n_mat + 4]))[0])
+        check('a material index past the list takes the last material\'s '
+              'rate on both', took.get(n_mat + 4) == past == 'FACE',
+              f'{took} {past}')
+    finally:
+        R._shade_chunked, R._shade_interpolated = keep
+        mesh.mat_index = keep_idx
+        sc.materials[:] = plain
 
 
 # -------------------------------------------------------------- (R) real time

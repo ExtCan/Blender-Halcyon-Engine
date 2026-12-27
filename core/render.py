@@ -8116,13 +8116,20 @@ def _bump_height_fields(job, mat, mi, tri_m, bary_m, px_m, py_m, front_m,
 
 
 def material_rates(scene, st):
-    """The shading rate each material's fragments take, by material index:
-    the table `_shade_all` dispatches by, in one place.
+    """R261: the shading rate each material's fragments take, by material
+    index -- the table `_shade_all` builds for itself, restated for the
+    road that must light the corners WITHOUT running `_shade_all`
+    (`frame_corner_light`, for the deferred pass). `_shade_all` is left as
+    it stood, to the letter: this is its three statements again, and
+    tests/test_r261_corner_light.py holds the two to one answer for every
+    light model, named by a node, by the material's override and by Force
+    Model (test_m9), and to the same corner runs on whole frames (test_m1,
+    test_m2).
 
-    R261: the deferred planner decides a pass's rate from the model its
-    probe's closure names; the CPU decides it here, from `material_model`.
-    The two are the same for every material that names its model in one
-    place, and the GPU road now checks that they are before it draws
+    The deferred planner decides a pass's rate from the model its probe's
+    closure names; the CPU decides it here, from `material_model`. The
+    two are the same for every material that names its model in one
+    place, and the GPU road checks that they are before it draws
     (gpu/shade._corner_rates_why) -- a material override over a node that
     names another model shaded at one rate on the CPU and at another in
     its pass."""
@@ -8137,8 +8144,9 @@ def material_rates(scene, st):
 
 def _frag_rates(scene, st, mat_idx):
     """`material_rates` for an array of material indices (an object array
-    of rate names): an index past the list is clipped onto it, and a scene
-    with no material takes the scene's own rate."""
+    of rate names), by `_shade_all`'s own two statements: an index past
+    the list is clipped onto it, and a scene with no material takes the
+    scene's own rate."""
     rates = material_rates(scene, st)
     per_frag = np.array([rates.get(int(m), st.shading_rate) for m in
                          range(max(len(scene.materials), 1))], dtype=object)
@@ -8158,7 +8166,15 @@ def _shade_all(job, tri_idx, bary, px, py, front, blin, st, progress=None):
     out = np.zeros((n, 4), np.float32)
     mat_idx = mesh.mat_index[tri_idx] if mesh.mat_index is not None else \
         np.zeros(n, np.int32)
-    frag_rate = _frag_rates(scene, st, mat_idx)
+    rates = {}
+    for i, mat in enumerate(scene.materials):
+        model = material_model(mat, st)
+        rates[i] = (CB.rate_for_model(model, st, mat)
+                    or RATE_FOR_MODEL.get(model, st.shading_rate)) if model \
+            else st.shading_rate
+    per_frag = np.array([rates.get(int(m), st.shading_rate) for m in
+                         range(max(len(scene.materials), 1))], dtype=object)
+    frag_rate = per_frag[np.clip(mat_idx, 0, per_frag.size - 1)]
     for rate in ('PIXEL', 'VERTEX', 'FACE'):
         sel = np.nonzero(frag_rate == rate)[0]
         if sel.size == 0:
@@ -8479,9 +8495,10 @@ def frame_corner_light(job, tri_idx, st):
       per-pixel hash streams -- which corner gets which numbers is the
       order and the size of the call;
     * the vertex's OWNER. `shade_vertex_rate` lights a shared vertex once,
-      through the last triangle of the call that holds it, and whatever
-      that triangle alone carries goes with it: its face normal (Normal
-      Source: Face, a flat face, a master's Faceted), its material.
+      through ONE triangle of the call that holds it (the last written),
+      and whatever that triangle alone carries goes with it: its face
+      normal (Normal Source: Face, a flat face, a master's Faceted), its
+      material.
 
     So this is that call and no other: the same triangles (`tri_idx` are
     the frame's shaded fragments, exactly what `_shade_all` is handed),

@@ -1209,9 +1209,9 @@ def _view_bound_vlight(rec):
     corner's own -- and part where it is the run's: ambient occlusion,
     the radiosity gather and a soft traced shadow draw from the job's
     sequential stream at a corner, and a shared vertex takes its face
-    normal (Normal Source: Face, a flat face) from the last triangle of
-    the run that holds it. The recorded refine measured both and left
-    the distance on its note; past VLIGHT_VIEW_TOL the frame is the
+    normal (Normal Source: Face, a flat face) from one triangle of the
+    run that holds it. The recorded refine measured both and left the
+    distance on its note; past VLIGHT_VIEW_TOL the frame is the
     standard road's, by name. No measurement (a record past its byte
     bound) is no verdict: the trial and the audits have the frame."""
     worst = None
