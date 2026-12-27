@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,431-check test suite.
+without Blender for its 16,570-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,7 +73,7 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,431-check suite that runs without Blender · about 161,000 lines
+16,570-check suite that runs without Blender · about 161,000 lines
 of Python and NumPy (295,000 with the tests), no compiled dependencies.
 
 ---
@@ -1946,7 +1946,7 @@ Fifteen further modules (`tests/test_r251_*.py`, 1.90) hold the period
 features: each pins its pack's defaults bitwise against the 1.89.0 zip,
 then its laws, its GLSL twins and its refusals by name. The light audit's
 modules (`tests/test_r254_*.py`, 1.92) hold each package's fixes on both
-roads, and its unedited frames against the tree before it. Three modules hold
+roads, and its unedited frames against the tree before it. Four modules hold
 1.93. `tests/test_r255_realtime.py` drives the real-time road on the fake
 device -- a recorded refine against the unrecorded one bit for bit, the
 hardware G-buffer against the CPU's, the replay against the standard road at
@@ -1965,6 +1965,14 @@ Vertex and Face rates and under the console shading models, the Pixel rate's
 alpha plane to the bit, the frame pass's text carrying the cutoff, and the
 materials the pass refuses because the cutoff would cut them where it writes
 no alpha.
+`tests/test_r255_bi_alpha.py` holds the Blender Internal node's own alpha in
+the opaque frame pass: a Transparency Fresnel and a live Transparency
+Specular refused by name under Screen Door at the Pixel rate, and a
+Transparency Fresnel left in the opaque pass of the blended modes, each with
+the CPU device's frame bit for bit; a wired socket read from the node, not
+from the probe's sample; and everything the pass does carry still on the
+driver (a constant Alpha, the layers, the hit passes, the Vertex and Face
+rates).
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2114,7 +2122,22 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   noise compare reads the CPU's own map, uploaded per frame); the PS2's
   two-pass alpha keeps a constant alpha's layer and refuses a per-pixel
   one. The Elite and vector-beam wires are drawn on the CPU over the wire
-  road's readback.
+  road's readback. **Screen Door keeps or drops a pixel whole**, so the
+  frame pass stipples only an alpha that is one number on both devices: a
+  constant Opacity. An alpha the driver would compute per pixel refuses by
+  name and shades on the CPU -- a linked Opacity, an Edge Opacity, and
+  (1.93) at the Pixel shading rate the Blender Internal node's
+  Transparency Fresnel, and its Transparency Specular wherever that can
+  lift the alpha: a lit material with Alpha under 1, which at the node's
+  default of 1.0 is every see-through Blender Internal material. A
+  driver's `pow` and its light loop are held to 0.006, and a pixel that
+  close to its threshold would be kept by one device and dropped by the
+  other. Set Transparency Specular and Transparency Fresnel to 0 (or Alpha
+  to 1) and the material shades on the device; so do its layers under
+  Sorted Blend and A-Buffer, where both terms are emitted and an alpha is
+  composited. (At the Vertex and Face rates neither device applies those
+  two terms -- see *Known limitations* -- and the pass stays on the
+  device.)
 - **Shadow values and the depth pack** (1.92): everything a lamp's shadow
   reads beside its depth texels -- the light-space rows, the clip planes,
   Bias, Softness, Density, Shadow Colour and the lamp's size -- rides the
@@ -2736,14 +2759,10 @@ is the fastest way to tell me what happened.
   runs on the same corner road), on either device: that road takes its alpha
   from the albedo pass, which runs the Alpha Threshold and the alpha law and
   none of the pixel road's other alpha steps -- the Edge Opacity blend at the
-  silhouette, and the Blender Internal node's Transparency Fresnel, Shadows
-  Only and Cast Only. Under Sorted Blend and A-Buffer such a material is
-  see-through and its layers shade per pixel at every rate. Older than 1.93.
-- **A Transparency Fresnel material under Screen Door draws another alpha on
-  Device: GPU at the Pixel rate:** the CPU stipples the Blender Internal
-  node's Fresnel alpha there, the frame pass its Opacity socket. Older than
-  1.93. If a Screen Door frame of such a material differs between the two
-  devices, that is this; Device: CPU has the picture meant.
+  silhouette, and the Blender Internal node's Transparency Fresnel,
+  Transparency Specular, Shadows Only and Cast Only. Under Sorted Blend and
+  A-Buffer such a material is see-through and its layers shade per pixel at
+  every rate. Older than 1.93.
 - **A Coded Shader's `discard` compiles and cuts nothing in a material.** The
   compiler returns the mask; the shading never receives it. Until it does,
   give the program a second output for the cut-out (`out float Mask;`), link

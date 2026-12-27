@@ -5668,7 +5668,22 @@ def _stipple_alpha_lines(consts, bake, perpix_exprs):
     0.5 (on 1.92 too); for one review this pass followed the CPU and
     left the cutoff out at the corner rates (a `corner` argument), until
     the CPU's corner road was given the cutoff the alpha test of every
-    machine it imitates has: per fragment, whatever the shading rate."""
+    machine it imitates has: per fragment, whatever the shading rate.
+
+    What the chain does NOT carry, and must not be handed: the Blender
+    Internal node's Transparency Fresnel, which on the CPU's pixel road
+    REPLACES the alpha before the cutoff, and its Transparency Specular,
+    which lifts it by the highlight. The layer branch of assemble_frame
+    emits both, where an alpha is composited; here each would be the
+    driver's own per-pixel arithmetic in front of a keep/drop compare
+    (a pow of the view angle, the light loop's highlight: held to the
+    deferred bar, never to the bit), so the probe refuses such a
+    material by name before a pass is assembled
+    (shade._probe_material, the BI_*_REFUSAL texts) -- as it refuses a
+    per-pixel Opacity, an Edge Opacity, a Shadows Only and a Cast Only
+    material. The chain was built from the Opacity alone with nothing
+    refusing: Transparency Fresnel 2.0 on the demo Ball was alpha 1.0
+    from the CPU's frame on 66 of 152 pixels, on 1.92 too."""
     lines = []
     aexpr = perpix_exprs.get('opacity',
                              _mv(consts, float(bake.get('opacity', 1.0))))

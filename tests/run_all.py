@@ -95,6 +95,8 @@ def run_tests():
     from . import test_r255_principled
     # R255: the Alpha Threshold at every shading rate, on both devices
     from . import test_r255_alpha_threshold
+    # R255: the Blender Internal node's own alpha in the opaque frame pass
+    from . import test_r255_bi_alpha
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -364,6 +366,12 @@ def run_tests():
     print('R255 ALPHA THRESHOLD (THE HARD CUTOFF AT EVERY SHADING RATE)')
     print('=' * 66)
     rc |= test_r255_alpha_threshold.main()
+    print()
+    print('=' * 66)
+    print("R255 BLENDER INTERNAL ALPHA (THE NODE'S FRESNEL AND SPECULAR IN "
+          'THE OPAQUE PASS)')
+    print('=' * 66)
+    rc |= test_r255_bi_alpha.main()
     return rc
 
 
