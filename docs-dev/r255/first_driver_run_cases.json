@@ -1,0 +1,668 @@
+{
+ "about": "The cases of first_driver_run.py (Halcyon 1.93.0, R255). Each case is the defaults with its own keys on top; 'settings' are scene.halcyon properties, written after the preset.",
+ "defaults": {
+  "window": [
+   1280,
+   720
+  ],
+  "preset": null,
+  "convert_game": false,
+  "principled": false,
+  "checker": false,
+  "decal": false,
+  "decal_size": 2.6,
+  "light_scene": false,
+  "ortho": false,
+  "fullscreen": true,
+  "steps": 16,
+  "step_deg": 3.0,
+  "stream_s": 6.0,
+  "stream_deg_s": 40.0,
+  "dist": 9.0,
+  "phases": [
+   "baseline",
+   "orbit1",
+   "orbit2",
+   "panzoom",
+   "stream"
+  ],
+  "then": [],
+  "spy": true,
+  "simulate_events": false,
+  "timeout": 900.0,
+  "settings": {
+   "render_device": "GPU"
+  }
+ },
+ "report": [
+  "render_device",
+  "viewport_realtime",
+  "viewport_gpu",
+  "preview_scale",
+  "orbit_scale",
+  "shading_rate",
+  "depth_sort",
+  "gpu_raster",
+  "gpu_shading",
+  "gpu_post",
+  "backface_cull",
+  "vertex_snap",
+  "vertex_snap_grid",
+  "depth_precision",
+  "tex_perspective",
+  "near_clip_mode",
+  "depth_encoding",
+  "color_depth",
+  "glow"
+ ],
+ "cases": {
+  "s_720_ps4": {
+   "about": "step 2: the simple scene, 1280x720 region, the default Preview Scale (4): frames of 320x180"
+  },
+  "s_720_ps1": {
+   "about": "step 2: 1280x720 region, Preview Scale 1: frames of 1280x720",
+   "settings": {
+    "preview_scale": 1
+   }
+  },
+  "s_1080_ps4": {
+   "about": "step 2: 1920x1080 region, the default Preview Scale: frames of 480x270",
+   "window": [
+    1920,
+    1080
+   ]
+  },
+  "s_1080_ps1": {
+   "about": "step 2: 1920x1080 region, Preview Scale 1: frames of 1920x1080; then Preview Scale 2 in the same session",
+   "window": [
+    1920,
+    1080
+   ],
+   "settings": {
+    "preview_scale": 1
+   },
+   "then": [
+    {
+     "tag": "ps2",
+     "settings": {
+      "preview_scale": 2
+     },
+     "phases": [
+      "orbit1",
+      "stream"
+     ]
+    }
+   ]
+  },
+  "s_720_ps1_pure": {
+   "about": "s_720_ps1 with nothing of the add-on wrapped",
+   "settings": {
+    "preview_scale": 1
+   },
+   "spy": false
+  },
+  "s_720_ps1_off": {
+   "about": "Real-Time Navigation off: drafts as in 1.92",
+   "settings": {
+    "preview_scale": 1,
+    "viewport_realtime": false
+   },
+   "phases": [
+    "orbit1",
+    "stream"
+   ]
+  },
+  "s_720_ps4_off": {
+   "about": "the same at the default Preview Scale",
+   "settings": {
+    "viewport_realtime": false
+   },
+   "phases": [
+    "orbit1",
+    "stream"
+   ]
+  },
+  "s_720_ps1_cpu": {
+   "about": "Device: CPU",
+   "settings": {
+    "preview_scale": 1,
+    "render_device": "CPU"
+   },
+   "steps": 6,
+   "stream_s": 5.0,
+   "phases": [
+    "orbit1",
+    "stream"
+   ]
+  },
+  "s_720_mouse": {
+   "about": "orbit, pan and zoom by simulated middle-mouse drags (Blender's own modal operators)",
+   "settings": {
+    "preview_scale": 1
+   },
+   "phases": [
+    "mouse"
+   ],
+   "simulate_events": true
+  },
+  "v_ortho": {
+   "about": "step 5: an orthographic view",
+   "settings": {
+    "preview_scale": 1
+   },
+   "ortho": true
+  },
+  "v_vertex": {
+   "about": "step 5: Shading Rate: Vertex",
+   "settings": {
+    "preview_scale": 1,
+    "shading_rate": "VERTEX"
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_vertex_light": {
+   "about": "... on three meshes (974 triangles, 3 materials)",
+   "settings": {
+    "preview_scale": 1,
+    "shading_rate": "VERTEX"
+   },
+   "light_scene": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_face": {
+   "about": "Shading Rate: Face",
+   "settings": {
+    "preview_scale": 1,
+    "shading_rate": "FACE"
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_face_light": {
+   "about": "... on three meshes",
+   "settings": {
+    "preview_scale": 1,
+    "shading_rate": "FACE"
+   },
+   "light_scene": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_painters": {
+   "about": "step 5: Depth Method: Painter's algorithm",
+   "settings": {
+    "preview_scale": 1,
+    "depth_sort": "PAINTERS"
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_principled": {
+   "about": "step 5: Principled BSDF materials",
+   "settings": {
+    "preview_scale": 1
+   },
+   "principled": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_psx": {
+   "about": "step 5: preset PlayStation",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "PSX",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_psx_game": {
+   "about": "... with Convert to Game > From Preset",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "PSX",
+   "convert_game": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_psx_hires": {
+   "about": "preset PlayStation high-res",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "PSX_HIRES",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_ps2": {
+   "about": "step 5: preset PlayStation 2",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "PS2",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_renderware_ps2": {
+   "about": "preset RenderWare on PlayStation 2",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "RENDERWARE_PS2",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "v_gta_ps2": {
+   "about": "preset GTA-era PS2",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "GTA_PS2",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_dreamcast": {
+   "about": "preset Dreamcast (vertex rate)",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "DREAMCAST",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_dreamcast_light": {
+   "about": "... on three meshes",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "DREAMCAST",
+   "light_scene": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_saturn": {
+   "about": "preset Saturn: Painter's, affine textures, culling, a 1 px vertex grid",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "SATURN",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_psp": {
+   "about": "preset PSP (vertex rate, culling)",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "PSP",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_psp_light": {
+   "about": "... on three meshes",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "PSP",
+   "light_scene": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_snes": {
+   "about": "preset SNES: Painter's, an adaptive 8-bit palette",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "SNES",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_n64": {
+   "about": "preset N64: expected refused (coverage)",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "N64",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_gamecube": {
+   "about": "preset GameCube: expected refused (depth encoding)",
+   "settings": {
+    "preview_scale": 1
+   },
+   "preset": "GAMECUBE",
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_cull": {
+   "about": "Backface Cull: the winding",
+   "settings": {
+    "preview_scale": 1,
+    "backface_cull": true
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_snap": {
+   "about": "Vertex Snapping, 2 px grid; the floor crosses the near plane",
+   "settings": {
+    "preview_scale": 1,
+    "vertex_snap": true,
+    "vertex_snap_grid": 2.0
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_snap_far": {
+   "about": "... from far enough that nothing crosses the near plane",
+   "settings": {
+    "preview_scale": 1,
+    "vertex_snap": true,
+    "vertex_snap_grid": 2.0
+   },
+   "dist": 30.0,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_z16": {
+   "about": "Z-Buffer Bits 16: the rounded depth",
+   "settings": {
+    "preview_scale": 1,
+    "depth_precision": 16
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_texture": {
+   "about": "a checker on the floor, perspective correct",
+   "settings": {
+    "preview_scale": 1
+   },
+   "checker": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_affine": {
+   "about": "... with Perspective Correction off (the no_perspective program)",
+   "settings": {
+    "preview_scale": 1,
+    "tex_perspective": false
+   },
+   "checker": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_painters_affine": {
+   "about": "... and Painter's algorithm",
+   "settings": {
+    "preview_scale": 1,
+    "tex_perspective": false,
+    "depth_sort": "PAINTERS"
+   },
+   "checker": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_glow": {
+   "about": "Glow: a stage moving frames leave out",
+   "settings": {
+    "preview_scale": 1,
+    "glow": true
+   },
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_decal": {
+   "about": "a 2.6 unit plane lying in the floor's own plane (coincident surfaces)",
+   "settings": {
+    "preview_scale": 1
+   },
+   "decal": true,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_decal_big": {
+   "about": "... 7 units",
+   "settings": {
+    "preview_scale": 1
+   },
+   "decal": true,
+   "decal_size": 7.0,
+   "phases": [
+    "orbit1",
+    "orbit2",
+    "stream"
+   ]
+  },
+  "x_decal_session": {
+   "about": "... then Backface Cull, then Painter's, then the plane hidden",
+   "settings": {
+    "preview_scale": 1
+   },
+   "decal": true,
+   "decal_size": 7.0,
+   "phases": [
+    "orbit1"
+   ],
+   "steps": 6,
+   "then": [
+    {
+     "tag": "cull",
+     "settings": {
+      "backface_cull": true
+     }
+    },
+    {
+     "tag": "painters",
+     "settings": {
+      "depth_sort": "PAINTERS"
+     }
+    },
+    {
+     "tag": "no_decal",
+     "hide": [
+      "Decal"
+     ],
+     "settings": {
+      "backface_cull": false,
+      "depth_sort": "ZBUFFER"
+     }
+    }
+   ]
+  },
+  "x_decal_dead": {
+   "about": "... then Glow, then Star Filter (three frame structures in a row), then the plane hidden",
+   "settings": {
+    "preview_scale": 1
+   },
+   "decal": true,
+   "decal_size": 7.0,
+   "phases": [
+    "orbit1"
+   ],
+   "steps": 6,
+   "then": [
+    {
+     "tag": "glow",
+     "settings": {
+      "glow": true
+     }
+    },
+    {
+     "tag": "star",
+     "settings": {
+      "star_filter": true
+     }
+    },
+    {
+     "tag": "no_decal",
+     "hide": [
+      "Decal"
+     ],
+     "settings": {
+      "glow": false,
+      "star_filter": false
+     }
+    }
+   ]
+  },
+  "x_session": {
+   "about": "one session through ten changes",
+   "settings": {
+    "preview_scale": 1
+   },
+   "phases": [
+    "orbit1"
+   ],
+   "steps": 8,
+   "then": [
+    {
+     "tag": "ortho",
+     "ortho": true
+    },
+    {
+     "tag": "persp",
+     "ortho": false
+    },
+    {
+     "tag": "vertex",
+     "settings": {
+      "shading_rate": "VERTEX"
+     }
+    },
+    {
+     "tag": "pixel",
+     "settings": {
+      "shading_rate": "PIXEL"
+     }
+    },
+    {
+     "tag": "painters",
+     "settings": {
+      "depth_sort": "PAINTERS"
+     }
+    },
+    {
+     "tag": "zbuffer",
+     "settings": {
+      "depth_sort": "ZBUFFER"
+     }
+    },
+    {
+     "tag": "rt_off",
+     "settings": {
+      "viewport_realtime": false
+     }
+    },
+    {
+     "tag": "rt_on",
+     "settings": {
+      "viewport_realtime": true
+     }
+    },
+    {
+     "tag": "cpu",
+     "settings": {
+      "render_device": "CPU"
+     }
+    },
+    {
+     "tag": "gpu",
+     "settings": {
+      "render_device": "GPU"
+     }
+    }
+   ]
+  }
+ }
+}
