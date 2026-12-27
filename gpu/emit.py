@@ -13,7 +13,13 @@ Every emitter here is checked against the NumPy evaluator by running the
 generated GLSL through Halcyon's own front-end and comparing outputs.
 """
 
+import re
+
 FLOAT, VEC2, VEC3, VEC4 = 'float', 'vec2', 'vec3', 'vec4'
+
+#: R257: a bare GLSL name (a temp, a varying) -- Emitter.cast swizzles
+#: one directly and binds anything else to a temp first
+_IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 
 #: socket type in the exported graph -> GLSL type
 SOCKET_TYPE = {'VALUE': FLOAT, 'RGBA': VEC4, 'VECTOR': VEC3,
@@ -94,7 +100,17 @@ class Emitter:
         if to_t == FLOAT:
             if from_t == VEC4:
                 return f'dot(({var}).rgb, vec3(0.2126, 0.7152, 0.0722))'
-            return f'dot({var}, vec3(0.2126, 0.7152, 0.0722))'
+            # R257: a THREE-wide value read as a number is the mean of
+            # its components -- to_value in core/nodeeval.py, and
+            # Blender's own vector-to-float link -- where this read its
+            # Rec.709 luminance, which is what a COLOUR (four wide)
+            # reads as. Texture Coordinate's UV on a Halcyon Shader's
+            # Diffuse Level was 0.51 from the CPU's frame, and every
+            # number socket of every node took this road. NumPy's row
+            # mean is ((x + y) + z) / 3 in float32 (mathx.sum3 keeps
+            # the same order), so this is the CPU's statement
+            v = var if _IDENT.match(var) else self.tmp(VEC3, var)[0]
+            return f'((({v}.x + {v}.y) + {v}.z) / 3.0)'
         if to_t == VEC3:
             if from_t == FLOAT:
                 return f'vec3({var})'
@@ -489,24 +505,61 @@ VECMATH_SCALAR = {
 }
 
 
+def _vector_math_output(node, index):
+    """R257: which of Vector Math's two values an output IS -- 'Vector',
+    'Value', or '' for one the evaluator cannot name either. The same
+    order eval_output asks in: the serialized name, the identifier,
+    then the renamed alias."""
+    outs = node.get('outputs') or []
+    o = outs[index] if index < len(outs) else {}
+    nm = o.get('name')
+    for k in (nm, o.get('identifier'), {'Val': 'Value'}.get(nm)):
+        if k in ('Vector', 'Value'):
+            return k
+    return ''
+
+
 def e_vector_math(em, node, _i):
     op = str(prop(node, 'operation', 'ADD')).upper()
     a = em.input_indexed(em, node, 'Vector', 0, VEC3) if False else \
         _input_indexed(em, node, 'Vector', 0, VEC3)
     b = _input_indexed(em, node, 'Vector', 1, VEC3)
+    # R257: the node has TWO outputs and this handed both the same
+    # thing. n_vector_math gives a vector operation's Value the LENGTH
+    # of its result and a scalar operation's Vector zero; here Value
+    # under Add was the sum itself (a vec3, read as its luminance by a
+    # number socket) and Vector under Dot Product was the dot product
+    # (a float, splatted into a colour). An output neither side can
+    # name keeps the operation's own result, as before
+    out = _vector_math_output(node, _i)
     if op in VECMATH_SCALAR:
+        if out == 'Vector':
+            return em.tmp(VEC3, 'vec3(0.0)')
         return em.tmp(FLOAT, VECMATH_SCALAR[op].format(a=f'({a})', b=f'({b})'))
     if op in VECMATH_UNARY:
-        return em.tmp(VEC3, VECMATH_UNARY[op].format(a=f'({a})'))
-    if op in VECMATH:
-        return em.tmp(VEC3, VECMATH[op].format(a=f'({a})', b=f'({b})'))
-    if op == 'SCALE':
+        res = em.tmp(VEC3, VECMATH_UNARY[op].format(a=f'({a})'))
+    elif op in VECMATH:
+        res = em.tmp(VEC3, VECMATH[op].format(a=f'({a})', b=f'({b})'))
+    elif op == 'SCALE':
         s = _input_indexed(em, node, 'Scale', 0, FLOAT)
-        return em.tmp(VEC3, f'({a}) * ({s})')
-    if op == 'MULTIPLY_ADD':
-        c = _input_indexed(em, node, 'Vector', 2, VEC3)
-        return em.tmp(VEC3, f'({a}) * ({b}) + ({c})')
-    raise Unsupported(f'VectorMath {op}')
+        res = em.tmp(VEC3, f'({a}) * ({s})')
+    elif op == 'MULTIPLY_ADD':
+        # R257: refused by name. n_vector_math has no Multiply Add: the
+        # operation falls to its last branch, which hands the FIRST
+        # vector on, and `a * b + c` here was another picture than the
+        # CPU's (0.73 from its frame as a colour on the test object;
+        # found measuring this node's two outputs). The CPU's pictures
+        # do not change in this round, so the pass stands down until
+        # the evaluator has the operation
+        raise Unsupported('VectorMath MULTIPLY_ADD: the evaluator has no '
+                          'Multiply Add and hands the first vector on, '
+                          'so the material shades on the CPU')
+    else:
+        raise Unsupported(f'VectorMath {op}')
+    if out == 'Value':
+        # mathx.length: sqrt(max(x*x + y*y + z*z, 0))
+        return em.tmp(FLOAT, f'length({res[0]})')
+    return res
 
 
 def e_invert(em, node, _i):
@@ -4005,7 +4058,12 @@ def e_hair_info(em, node, index):
     o = (outs[index] if index < len(outs) else {}).get('name', '')
     strand = bool((em.graph or {}).get('strand'))
     if o == 'Tangent Normal':
-        return em.tmp(VEC3, 'hal_N')
+        # R257: FOUR wide, as n_hair_info hands it on (to_color of the
+        # normal, alpha one). A number socket reads a four-wide value as
+        # its luminance on the CPU, and that is what this vec3 read as
+        # too until Emitter.cast took a three-wide value's mean -- so
+        # the output is typed as what it is
+        return em.tmp(VEC4, 'vec4(hal_N, 1.0)')
     if not strand:
         return em.tmp(FLOAT, '0.0')
     sw = {'Is Strand': None, 'Intercept': 'hal_vcol.r',

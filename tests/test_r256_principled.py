@@ -1291,35 +1291,12 @@ def test_s7_the_maps_under_ray_tracing():
 
 
 def test_s8_the_fences_that_remain():
-    _refuses('a vector output wired into Roughness',
-             _lone(_principled(Roughness=['nmap', 0]), _normal_map(), _NTEX),
-             'a Principled BSDF with a vector output wired into Roughness')
-    _refuses('a vector output wired into Metallic',
-             _lone(_principled(Metallic=['nmap', 0]), _normal_map(), _NTEX),
-             'a Principled BSDF with a vector output wired into Metallic')
-    _refuses('a vector output wired into Specular IOR Level',
-             _lone(_principled(Specular_IOR_Level=['nmap', 0]),
-                   _normal_map(), _NTEX),
-             'a Principled BSDF with a vector output wired into Specular '
-             'IOR Level')
-    # ...and into Alpha, on each road an alpha takes: the cut-out's pass,
-    # the solid pass of Transparency: None, the layer pass
-    vec_alpha = _lone(_principled(Alpha=['nmap', 0]), _normal_map(), _NTEX)
-    _refuses('a vector output wired into Alpha, on a cut-out',
-             (vec_alpha, _CLIP),
-             'a Principled BSDF with a vector output wired into Alpha')
-    _refuses('... under Transparency: None', vec_alpha,
-             'a Principled BSDF with a vector output wired into Alpha',
-             transparency='NONE')
-    cpu, gpu, v, said = _said((vec_alpha, _BLEND))
-    lines = [ln for ln in said.splitlines()
-             if 'transparent layers on the CPU' in ln]
-    check('... under Alpha Mode Blend: its layers are refused by name',
-          bool(lines) and 'a vector output wired into Alpha' in lines[0],
-          (lines or [said[-200:]])[0][:200])
-    check('... and the frame is the CPU\'s',
-          float(np.abs(gpu - cpu).max()) <= TOL,
-          f'{float(np.abs(gpu - cpu).max()):.2e} apart')
+    # R257: a VECTOR output wired into Roughness, Metallic, Specular IOR
+    # Level or Alpha was refused here, by name ("the CPU reads the mean
+    # of its components there, the pass their luminance"), on each road
+    # an alpha takes. Emitter.cast reads the mean now, so the fence is
+    # lifted: the same looks are held as agreements by
+    # test_r257_sockets (p1), layers and all
     _refuses('a linked Anisotropic',
              _lone(_principled(Anisotropic=['val', 0]), _value(0.4)),
              'a Principled BSDF with a linked Anisotropic')

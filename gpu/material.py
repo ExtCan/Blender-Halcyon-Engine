@@ -5247,12 +5247,12 @@ def _principled_block(em, ps, base, bake, consts, perpix_exprs):
       weight being one.
 
     Every scalar socket is bound to a float first: an unlinked one is
-    the value ev.input reads, a linked one the chain's -- except a
-    VECTOR output (a three-component value, by the emitter's type or by
-    the source socket's own), which the evaluator reads as the mean of
-    its components and Emitter.cast as their luminance. That refuses, by
-    name -- and so does an output the graph declares a number for which
-    the emitter hands a colour."""
+    the value ev.input reads, a linked one the chain's, cast as the
+    evaluator's to_value reads it (a colour's luminance, the mean of a
+    vector's components -- R257; R256 refused a vector output here
+    while Emitter.cast read its luminance). An output the graph
+    declares a number for which the emitter hands a colour still
+    refuses, by name."""
     node = ps['node']
 
     def scalar(name):
@@ -5267,11 +5267,11 @@ def _principled_block(em, ps, base, bake, consts, perpix_exprs):
                 declared = outs[link[1]].get('type') \
                     if isinstance(link[1], int) and 0 <= link[1] < len(outs) \
                     else None
-                if vt == 'vec3' or declared == 'VECTOR':
-                    raise Unsupported(
-                        f'a Principled BSDF with a vector output wired '
-                        f'into {name} (the CPU reads the mean of its '
-                        f'components there, the pass their luminance)')
+                # R257: a VECTOR output is no longer refused here.
+                # R256 fenced it because Emitter.cast read a three-wide
+                # value as its luminance where the evaluator reads the
+                # mean of its components; the cast is the mean now
+                # (gpu/emit.py), so the chain below is the CPU's value
                 if vt != 'float' and declared == 'VALUE':
                     # an output the graph declares a NUMBER for which
                     # the emitter hands a colour: an emitter that does
@@ -5759,7 +5759,6 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
     emission_slot = str(bake.get('__slot', '')) == 'emission'
     em.bare_shader_zero = emission_slot
     base = None
-    base_alpha = '1.0'
     body = ''
     perpix = {}
     perpix_exprs = {}
@@ -5779,9 +5778,12 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
         try:
             var, vt = em.output(link[0], link[1])
             base = em.cast(var, vt, 'vec3')
-            # R252: the texel's alpha for the decal combines (the albedo
-            # pass's fourth channel on the CPU)
-            base_alpha = f'({var}).a' if vt == 'vec4' else '1.0'
+            # R257: the chain's fourth component is NOT read here any
+            # more. R252 took it for "the texel's alpha for the decal
+            # combines (the albedo pass's fourth channel on the CPU)";
+            # that channel is the surface's alpha after the alpha law,
+            # and the colour's own alpha never reaches the CPU's surface
+            # (see `comb_alpha` at the corner-rate branch below)
             # linked surface-parameter sockets on the master node: their
             # chains are emitted here, through the same emitter -- shared
             # subexpressions and all -- and assigned per pixel below
@@ -5906,31 +5908,6 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
         # in the CPU-lit corners -- and multiplies them by the constant
         # diffuse
         perpix_exprs['emission'] = base
-    if str(bake.get('__slot', '')) in ('specular', 'emission'):
-        # a ROUTED chain is not the albedo, so its alpha is not the
-        # texel alpha the decal combines read (DS_DECAL, DECAL_ALPHA,
-        # N64_BLENDRGBA): the CPU's albedo pass hands them the constant
-        # diffuse and the surface's own opacity, the opaque 1.0. Left at
-        # the chain's alpha, a lone Glossy BSDF (the specular route,
-        # since it was ported) whose colour carried alpha 0.3 drew 0.48
-        # off the CPU at the corner rates under those three combines
-        base_alpha = '1.0'
-    elif link is not None and master_node(graph) is None:
-        # R256: ...and neither is the alpha of a colour wired into one of
-        # Blender's own BSDF nodes. What the CPU hands those combines is
-        # the SURFACE's alpha after the alpha law (the albedo pass's
-        # fourth channel, render.ShadeJob._alpha_law), and wherever an
-        # opaque pass of such a graph engages that alpha is one at every
-        # pixel it draws: nothing see-through is in it, a cut-out was
-        # promoted (the law forces one), Transparency None forces one, a
-        # Screen Door pixel is kept at one or dropped. The colour
-        # socket's fourth component never reaches the CPU's surface at
-        # all -- so an image WITH an alpha channel on Base Color (the
-        # ordinary cut-out material: colour and Alpha from one image)
-        # drew 0.8 off the CPU under Force Model DS_DECAL, DECAL_ALPHA
-        # and N64_BLENDRGBA, since the node had an emitter. A master or
-        # Console shader keeps what R252 gave it (its own socket rules)
-        base_alpha = '1.0'
 
     # image textures: the CPU samples the *prepared* pixels -- resized,
     # quantised, colourspace-converted -- so those exact pixels travel, and
@@ -6823,7 +6800,30 @@ void main()
         # cheats, matcap, backface, env -- is already IN the corner
         # values, computed by the renderer's own CPU code
         from ..core.combine import ALPHA_COMBINES
-        comb_alpha = base_alpha
+        # R257: the alpha a decal combine reads (DS_DECAL, DECAL_ALPHA,
+        # N64_BLENDRGBA) is the SURFACE's alpha after the alpha law --
+        # the albedo pass's fourth channel on the CPU
+        # (render.ShadeJob.shade_batch, 'ALBEDO': surf.opacity through
+        # _alpha_law; core/combine.recombine's `alb_a`) -- and in every
+        # pass that reaches this branch that is ONE at each pixel it
+        # draws: a corner-rate pass is an opaque one (the probe refuses
+        # a transparent layer at these rates by name), its opacity read
+        # 1.0 at every probed fragment unless a cut-out was promoted
+        # (the law forces one), Transparency None forces one, and under
+        # Screen Door it is the stipple bit below. The pass handed the
+        # combine the COLOUR chain's fourth component instead (R252),
+        # which the CPU drops before the surface exists
+        # (closure_to_surface keeps the colour's rgb): an image with an
+        # alpha channel on Diffuse Color of a Halcyon Shader drew 0.84
+        # to 0.87 off the CPU's frame on 152 pixels of the test object
+        # under the three combines, and the same on the Anime, Cartoon,
+        # BI, Max Standard, Max Raytrace and Console shaders -- the
+        # Console's own DS / Decal, PSP / Decal and N64 / Blend by
+        # texel alpha types included. The routed slots (R253: a lone
+        # Glossy BSDF whose colour carried alpha 0.3 was 0.48 off) and
+        # graphs of Blender's own BSDF nodes (R256) were handed one
+        # already; this is every graph
+        comb_alpha = '1.0'
         if stipple_pass and bake.get('__model') in ALPHA_COMBINES:
             # R256: under Screen Door the alpha a decal combine reads is
             # the STIPPLE BIT. The CPU hands the combine the albedo

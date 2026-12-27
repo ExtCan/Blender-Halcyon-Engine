@@ -224,8 +224,10 @@ full surface-node registry, and the audit came back clean: every shader node Ble
 has an evaluator except Freestyle's stroke UV, which has no meaning outside
 Freestyle. That includes the full Principled BSDF, node groups (recursively),
 muted nodes, reroutes, all the texture and colour nodes, and every Math and
-Vector Math operation. Nodes the engine doesn't know pass their first matching
-input through and are reported as a warning rather than failing the render.
+Vector Math operation but one (Vector Math's Multiply Add hands its first
+vector on: *Known limitations*). Nodes the engine doesn't know pass their
+first matching input through and are reported as a warning rather than
+failing the render.
 A second audit stands behind the first: every property a Halcyon node
 declares must reach the renderer — a node whose dial changes nothing fails
 the build with the dial named.
@@ -1956,7 +1958,16 @@ driver road and compares the two frames across textured and constant inputs,
 shadows on, off and ray-traced, the shading rates and a set of light models;
 checks each remaining fence by its refusal text; pins the two cut-out corners
 of the CPU device and the Screen Door corners of the driver road the round
-found; and arms the real-time road on scenes of such materials.
+found; and arms the real-time road on scenes of such materials. One module
+holds 1.95: `tests/test_r257_sockets.py` renders, on both devices, the three
+decal combines over every road an alpha takes into a colour (the seven
+master-family shaders, the Console shader's own types) and a vector output
+on number sockets of the pass and of the nodes (Texture Coordinate's seven
+outputs, both outputs of every Vector Math operation, the Coded Shader, a
+Principled BSDF); holds Vector Math's Multiply Add to its refusal by name;
+and holds every node type the two devices share to one rule, output by
+output: the type the driver's emitter declares is the width the CPU's
+evaluator returns.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2243,12 +2254,15 @@ of this has run on a hardware GPU yet.
   (Punch-Through), shaded as sorted layers under Alpha: Blend, solid under
   Transparency: None, one stipple under Screen Door where it is a constant.
   What the pass writes is decided from the node's sockets and links, never
-  from the values a few fragments read. @@FRAMES@@ frames on the simulator
+  from the values a few fragments read. 248 frames on the simulator
   are within 0.000015 of the CPU device's; the tables are in
-  `docs-dev/r256/principled.md`. **Refusing by name, shading on the
+  `docs-dev/r256/principled.md`. Since 1.95 a vector output wired into
+  Metallic, Roughness, Specular or Alpha shades there too (1.94 refused it:
+  the pass read a vector's luminance where the CPU reads the mean of its
+  components, under every number socket of every node; see *A vector wired
+  into a number socket* below). **Refusing by name, shading on the
   CPU:** Transmission; a linked Anisotropic; a linked Emission Strength; a
-  vector output wired into Metallic, Roughness, Specular or Alpha; a linked
-  Alpha under Screen Door or under ray-traced refraction; an Alpha on a
+  linked Alpha under Screen Door or under ray-traced refraction; an Alpha on a
   material that is not flagged see-through; and, on a Principled BSDF under a
   blend or behind a Reroute, everything 1.93 fenced (an Emission Strength
   above 0, an Alpha linked or below 1, a linked Metallic, Roughness,
@@ -2268,6 +2282,28 @@ of this has run on a hardware GPU yet.
   weight (Diffuse, Specular and Principled at Metallic 0 with one another and
   with master shaders, or Glossy with Metallic); a Mix Shader whose Fac is
   pinned at 0 or 1; one node alone under a Max compound.
+- **A vector wired into a number socket** (1.95). A number socket fed by a
+  vector output reads the mean of its three components, on both devices and
+  as Blender's own link does; a colour output reads as its luminance. Until
+  1.95 the pass read a vector's luminance too, so Texture Coordinate's UV on
+  a Halcyon Shader's Diffuse Level was 0.51 from the CPU device's frame, and
+  every number socket of every node behind a vector drew another picture
+  (154 sockets of 94 node types on the simulator, up to 4.1 apart). Vector
+  Math's two outputs are two values there now -- Value is the length of a
+  vector operation's result, Vector is zero under Dot Product, Distance and
+  Length -- and the Coded Shader's vec3 outputs and float uniforms convert
+  the same way. **Refusing by name:** Vector Math set to Multiply Add, an
+  operation the CPU device does not have (*Known limitations*). The tables
+  are in `docs-dev/r257/sockets.md`.
+- **The decal combines read the surface's alpha** (1.95). DS_DECAL,
+  DECAL_ALPHA and N64_BLENDRGBA -- as a Force Model, or as the Console
+  shader's DS / Decal, PSP / Decal and N64 / Blend by texel alpha -- combine
+  the texel with the lit colour by the surface's alpha: the Opacity after
+  the alpha law, which is one wherever an opaque pass draws and the stipple
+  bit under Screen Door. Until 1.95 the pass handed them the fourth
+  component of the colour instead, for every master-family shader: an image
+  with an alpha channel on the colour socket was 0.84 to 0.87 from the CPU
+  device's frame.
 - **Real-Time Navigation** (1.93). While the view of the rendered viewport
   moves, the device replays the last finished frame under the new camera
   (`gpu/realtime.py`). The refine at rest is recorded at the device boundary
@@ -2720,19 +2756,37 @@ is the fastest way to tell me what happened.
   rebuilt from the other two) and is also behind the vertex-snapping and
   filtered-texture items below; the measurements are in
   `docs-dev/r256/principled.md`, section 9.
-- **Seven faults of the GPU device were measured in 1.94's testing and not
+- **Five faults of the GPU device were measured in 1.94's testing and not
   changed**, all with Halcyon Shaders, on the simulator: Radiosity, and
   ambient occlusion, at Shading Rate Vertex or Face or under a light model
   that shades there (0.03 to 0.13, and 0.009 to 0.085, from the CPU's frame;
   the pixel rate agrees); Normal Source: Face at Shading Rate Vertex or under
   such a model (0.15 to 0.59; Shading Rate Face agrees); Vertex Snapping
-  with an image texture (three pixels of the test object, up to 1.4); a
+  with an image texture (three pixels of the test object, up to 1.4); and a
   filtered texture under a corner-rate combine (one 8-bit step on
-  one to three pixels); a Halcyon Shader whose Diffuse Color reads an image
-  with an alpha channel under DS_DECAL, DECAL_ALPHA or N64_BLENDRGBA (0.8);
-  and a vector output wired into a scalar socket of a Halcyon Shader (0.51).
-  Render those looks on Device: CPU where the difference matters; the
-  measurements are in `docs-dev/r256/principled.md`.
+  one to three pixels). Render those looks on Device: CPU where the
+  difference matters; the measurements are in `docs-dev/r256/principled.md`.
+  The two others of that list -- the alpha the decal combines read, and a
+  vector output wired into a number socket -- are fixed in 1.95
+  (`docs-dev/r257/sockets.md`).
+- **Vector Math's Multiply Add is not Blender's, on either device.** The
+  CPU device has no such operation: the node hands its first vector on.
+  Until 1.95 the GPU device drew a x b + c there, another picture than
+  Device: CPU's (0.73 apart as a colour on the simulator); it refuses by
+  name now, so the material shades on the CPU and both devices draw the
+  first vector. Build the operation from a Multiply and an Add node, which
+  both devices compute.
+- **"By its own alpha" and "by texel alpha" read the polygon's alpha.** The
+  Console shader's DS / Decal, PSP / Decal and N64 / Blend by texel alpha,
+  and the Force Models behind them, combine by the surface's alpha -- the
+  Opacity socket after the alpha law -- on both devices. A texture's alpha
+  channel plays no part in the combine unless it is wired into Opacity, and
+  then the surface is a cut-out or a transparent layer as well. With Opacity
+  at 1 these types draw the texel unlit, to within a step of the machine's
+  grid.
+- **A Max Raytrace material with a per-pixel Glossiness** is up to 0.008
+  from Device: CPU's frame at low values on Device: GPU (34 pixels of the
+  test object on the simulator). Measured in 1.95's testing and not changed.
 - **A Max Composite with an empty Base draws another picture on Device: GPU,
   master shaders included.** Found in 1.93's testing and not changed: two Mix
   layers of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from
@@ -3463,6 +3517,9 @@ halcyon/
     test_r255_realtime.py  test_r255_principled.py
                  and 1.94.0's: a Principled BSDF's maps on the driver:
     test_r256_principled.py
+                 and 1.95.0's: the alpha the decal combines read, and a
+                 vector wired into a number socket:
+    test_r257_sockets.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)
