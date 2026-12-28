@@ -339,11 +339,17 @@ def test_corner_road_alpha_law():
         a = np.asarray(R.render(sc_a, st_a))
         check(f'an opaque corner material under {tr} keeps alpha 1.0 everywhere it covers',
               bool(np.all(a[:, :, 3][a[:, :, 3] > 0] == 1.0)))
-    # the law is one method, used by both roads
+    # the law is one method, used by both roads -- since R255 through
+    # the one alpha chain both of them run (ShadeJob._alpha_chain; it
+    # was a call of the law in each road)
     import inspect
     src = inspect.getsource(R.ShadeJob)
     check('the pixel road and the ALBEDO pass call the same _alpha_law',
-          src.count('self._alpha_law(') >= 2 and 'def _alpha_law' in src)
+          'def _alpha_law' in src
+          and inspect.getsource(R.ShadeJob._alpha_chain).count(
+              'self._alpha_law(') == 1
+          and inspect.getsource(R.ShadeJob.shade_batch).count(
+              'self._alpha_chain(') == 2)
 
 
 def _textured(props, **kw):

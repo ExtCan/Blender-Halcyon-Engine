@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,431-check test suite.
+without Blender for its 16,899-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,431-check suite that runs without Blender · about 161,000 lines
-of Python and NumPy (295,000 with the tests), no compiled dependencies.
+16,899-check suite that runs without Blender · about 161,000 lines
+of Python and NumPy (296,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -1836,6 +1836,21 @@ because that is where the hardware tested it: what a Gouraud polygon
 interpolates is its light, never whether a texel is there. (A material's Edge
 Opacity is blended in after the test, so a cut surface can keep its rim.)
 
+**A fragment's whole alpha is decided per fragment, at every shading rate.**
+The threshold is one statement of a chain: the Opacity; the Blender Internal
+node's Transparency Fresnel, which replaces it, and its Transparency
+Specular, which turns the highlight opaque; the threshold; the Edge Opacity
+blend at the silhouette; the alpha law of the transparency mode (the
+punch-through clip, the Screen Door compare, Transparency None); then
+Shadows Only, Cast Only, the object's alpha under Object Color, and the Env
+hole. The Vertex and Face rates and the console shading models interpolate
+or combine the *light* of a polygon's corners; its alpha runs that same
+chain at each pixel, with the normal the lamps are given and, where a step
+reads the lamps (a shadow catcher's alpha is the shadow on that pixel), the
+lamps asked at that pixel. So a Shadows Only floor of two triangles catches
+a shadow at any rate, and a material with one of those options costs
+per-pixel lighting for its alpha even where its colour is lit per corner.
+
 ### Shadows
 
 Shadow maps are compared in **linear light-space distance**, not NDC z, so the
@@ -1946,7 +1961,7 @@ Fifteen further modules (`tests/test_r251_*.py`, 1.90) hold the period
 features: each pins its pack's defaults bitwise against the 1.89.0 zip,
 then its laws, its GLSL twins and its refusals by name. The light audit's
 modules (`tests/test_r254_*.py`, 1.92) hold each package's fixes on both
-roads, and its unedited frames against the tree before it. Three modules hold
+roads, and its unedited frames against the tree before it. Four modules hold
 1.93. `tests/test_r255_realtime.py` drives the real-time road on the fake
 device -- a recorded refine against the unrecorded one bit for bit, the
 hardware G-buffer against the CPU's, the replay against the standard road at
@@ -1965,6 +1980,13 @@ Vertex and Face rates and under the console shading models, the Pixel rate's
 alpha plane to the bit, the frame pass's text carrying the cutoff, and the
 materials the pass refuses because the cutoff would cut them where it writes
 no alpha.
+`tests/test_r255_alpha_chain.py` holds the rest of that chain at every rate:
+an Edge Opacity, the Blender Internal node's Transparency Fresnel and
+Specular, Shadows Only, Cast Only, the object's alpha and an Env hole each
+drawn at seven corner rows with the Pixel rate's alpha plane to the bit, the
+chain's order statement by statement, when the albedo pass asks the lamps
+and when it must not, and the materials the frame pass refuses by name
+because it carries no such term.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2283,6 +2305,17 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   Layer Weight or Fresnel factor -- two sides of different shading models
   are planned once for each side of the flip: both shade on the device, and
   a real-time move across the flip takes the draft road for that motion.
+- **Alpha the frame pass does not carry** (1.93). The pass writes the stipple
+  of a constant Opacity under Screen Door and no alpha of its own in the
+  other modes, so a material whose alpha is more than that shades on the
+  CPU, by name: an Edge Opacity off 1 (outside Transparency None, which
+  forces the alpha on both devices), a Shadows Only catcher, Cast Only, an
+  Object Color alpha, an Env hole -- and, from 1.93, the Blender Internal
+  node's Transparency Fresnel and its Transparency Specular below an Alpha
+  of 1. Those two engaged before and drew the Alpha slider's stipple, alpha
+  1.0 apart from the CPU device on 66 pixels of the demo scene's Ball. A
+  see-through material's layers under Sorted Blend and the A-buffer carry
+  the Fresnel, the highlight and the Edge blend, and stay on the device.
 - **Real-Time Navigation** (1.93). While the view of the rendered viewport
   moves, the device replays the last finished frame under the new camera
   (`gpu/realtime.py`). The refine at rest is recorded at the device boundary
@@ -2731,19 +2764,23 @@ is the fastest way to tell me what happened.
   and keeps that plan when the view moves. If a material's highlight looks
   uniform on Device: GPU and patterned on Device: CPU, that is this; Convert
   to Halcyon Shader carries such a socket per pixel.
-- **Edge Opacity does nothing at the Vertex and Face shading rates under
-  Screen Door, nor at any rate under a console shading model** (their combine
-  runs on the same corner road), on either device: that road takes its alpha
-  from the albedo pass, which runs the Alpha Threshold and the alpha law and
-  none of the pixel road's other alpha steps -- the Edge Opacity blend at the
-  silhouette, and the Blender Internal node's Transparency Fresnel, Shadows
-  Only and Cast Only. Under Sorted Blend and A-Buffer such a material is
-  see-through and its layers shade per pixel at every rate. Older than 1.93.
-- **A Transparency Fresnel material under Screen Door draws another alpha on
-  Device: GPU at the Pixel rate:** the CPU stipples the Blender Internal
-  node's Fresnel alpha there, the frame pass its Opacity socket. Older than
-  1.93. If a Screen Door frame of such a material differs between the two
-  devices, that is this; Device: CPU has the picture meant.
+- **A Blender Internal material with its Transparency panel on takes a
+  Screen Door frame off the GPU.** The node's Transparency Specular is 1 by
+  default, so below an Alpha of 1 (or with a Transparency Fresnel) its
+  alpha is an alpha per pixel, and the frame pass stipples a constant
+  Opacity only: such a material shades on the CPU there, by name, and one
+  material that shades on the CPU takes the frame with it. Set
+  Transparency Specular to 0 to keep a constant Alpha on the device. Until
+  1.93 the frame shaded on the device with another alpha than the CPU's.
+- **The Model 3 node's Alpha Steps do not reach a see-through material's
+  layers.** Under Screen Door the 32 levels step what the stipple compares;
+  under Sorted Blend and the A-buffer a Model 3 material below Opacity 1 is
+  blended at the Opacity it was given, with the option on or off. Older than
+  1.93.
+- **The light passes of an Env hole at the Vertex and Face rates are not the
+  hole's.** The beauty shows the world along the view ray at every rate; the
+  Diffuse and Light passes of such a material still carry its albedo times
+  the sky its corners saw. Older than 1.93.
 - **A Coded Shader's `discard` compiles and cuts nothing in a material.** The
   compiler returns the mask; the shading never receives it. Until it does,
   give the program a second output for the cut-out (`out float Mask;`), link
@@ -3471,11 +3508,12 @@ halcyon/
     test_r254_lights_core.py  test_r254_panels.py
     test_r254_old_files.py  test_r254_integration.py
     test_r254_world_light.py
-                 and 1.93.0's three: the real-time road and the CPU road's
-                 economies, Blender's own BSDF nodes on the driver, and the
-                 Alpha Threshold at every shading rate:
+                 and 1.93.0's four: the real-time road and the CPU road's
+                 economies, Blender's own BSDF nodes on the driver, the
+                 Alpha Threshold at every shading rate, and the rest of
+                 the alpha chain at every shading rate:
     test_r255_realtime.py  test_r255_principled.py
-    test_r255_alpha_threshold.py
+    test_r255_alpha_threshold.py  test_r255_alpha_chain.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

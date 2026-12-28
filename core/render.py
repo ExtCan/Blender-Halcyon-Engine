@@ -3418,6 +3418,17 @@ class ShadeJob:
         #: must not overwrite the surface the pixel's Combined shows)
         self.pass_sink = None
         self.pass_sink_armed = False
+        #: R255 (the alpha chain at every rate): the corner road's two
+        #: side doors, both None outside `_shade_interpolated`'s albedo
+        #: pass. `rate_skip` is the material indices `shade` leaves to
+        #: another call (a material whose alpha reads past its Opacity
+        #: is dispatched as the pixel road dispatches it). `rate_final`
+        #: is (mask, rgb) at render resolution, made by the first batch
+        #: that needs it: the fragments whose colour the albedo pass
+        #: finished itself -- a catcher's black, an Env hole's world --
+        #: which the corner road shows as they are, never times a light
+        self.rate_skip = None
+        self.rate_final = None
 
     def object_bounds(self):
         """Per-object bounding boxes, for Generated texture coordinates.
@@ -3955,7 +3966,12 @@ class ShadeJob:
         mat_idx = mesh.mat_index[tri_idx] if mesh.mat_index is not None else \
             np.zeros(n, np.int32)
         spx, spy = sample_xy if sample_xy is not None else (None, None)
+        skip = getattr(self, 'rate_skip', None)
         for mi in np.unique(mat_idx):
+            if skip and int(mi) in skip:
+                # R255: another call shades this material's fragments
+                # (_shade_interpolated), in batches of its own
+                continue
             sel = np.nonzero(mat_idx == mi)[0]
             mat = self.scene.materials[int(mi)] if int(mi) < len(self.scene.materials) \
                 else None
@@ -3976,11 +3992,11 @@ class ShadeJob:
         """The render's Alpha Threshold: a fragment whose alpha is under
         it has none -- the era's alpha test, a hard cutoff and never a
         blend. ONE statement for every road that asks whether a fragment
-        is there: the pixel road's chain (shade_batch), the corner
-        road's ALBEDO pass and the punch-through z-pass
-        (_promote_clip). It runs BEFORE the alpha law, so the
-        punch-through clip and the Screen Door compare read the alpha
-        that survived it.
+        is there: the alpha chain (_alpha_chain, which the pixel road
+        and the corner road's ALBEDO pass both run) and the
+        punch-through z-pass (_promote_clip). It runs BEFORE the alpha
+        law, so the punch-through clip and the Screen Door compare read
+        the alpha that survived it.
 
         R255 (the Alpha Threshold at every rate): the statement stood in
         the pixel road alone, a few lines above the law that R253
@@ -4082,6 +4098,288 @@ class ShadeJob:
             alpha = np.ones_like(alpha)
         return alpha
 
+    def _alpha_chain(self, surf, ctx, st, extras=None, discard=None,
+                     levels=False, bend=None):
+        """R255 (the alpha chain at every rate): what a fragment's alpha
+        is, from the surface's Opacity to the last statement that can
+        take it away -- the pixel road's statements, in the pixel
+        road's order, standing ONCE. Returns (alpha, only): `only` is
+        the catcher's fragments when the Shadows Only step ran (the
+        caller renders them black), else None.
+
+        `shade_batch` held this chain inline for its pixel road and a
+        shorter copy of it in its ALBEDO branch, the per-pixel half of
+        the corner road (`_shade_interpolated`: the Vertex and Face
+        rates, and every console shading model at any rate). The copy
+        fell behind each time the chain grew: it had no alpha law until
+        R253 and no Alpha Threshold until R255, and it still returned
+        before the Blender Internal node's Transparency Fresnel and
+        Transparency Specular, the Edge Opacity blend, Shadows Only and
+        Cast Only. Under Screen Door the demo Ball's alpha plane at the
+        Vertex rate was the Pixel rate's but for 9 pixels at Edge
+        Opacity 0.1, 66 under a Transparency Fresnel of 2, 37 inside a
+        wide highlight at Alpha 0.3, 136 for a catcher and all 152 for
+        Cast Only -- those last two in every mode, Transparency None
+        included, where a catcher was an opaque black object. The
+        answer is the threshold's: whether a fragment is there is
+        decided per fragment at every rate; what a Gouraud polygon
+        interpolates is its light.
+
+        What the steps read beyond the surface's own numbers is the
+        caller's to have ready. `extras` is the lamps' word
+        (light_surface's side channels: 'spec_acc' for the highlight,
+        'only_shadow' for the catcher), or None where nobody asked them.
+        `bend` is how the corner road's albedo pass gets the normal the
+        two steps that read `N . V` need: it has not bent its normal
+        when it calls (nothing else of it reads one), so the chain asks
+        for the bend the moment a step does; the pixel road bent it
+        for its lamps and passes nothing. `levels` is the one step that
+        is the corner road's alone: the Model 3 node's alpha levels
+        quantise the polygon's Opacity (the header's 5-bit alpha), after
+        the cutoff -- which tests the Opacity the material was given --
+        and before the Edge blend, which is no part of that register.
+        (That the pixel road runs without them is how it was found, not
+        a rule taken here: a see-through Model 3 material's layers have
+        never been stepped. The 1.93.0 entry lists it under "Not right
+        yet".)"""
+        alpha = np.clip(surf.opacity, 0.0, 1.0)
+        if np.any(surf.bi_transp_fresnel != 0.0):
+            # Transparency > Fresnel REPLACES the alpha slider outright,
+            # exactly 2.79's shade_lamp_loop
+            if bend is not None:
+                bend()
+            ndv = M.dot(M.normalize(ctx.N), -M.normalize(ctx.I))
+            fr = SH.bi_fresnel_fac(-ndv, surf.bi_transp_blend,
+                                   surf.bi_transp_fresnel)
+            alpha = np.where(surf.bi_transp_fresnel != 0.0,
+                             np.clip(fr, 0.0, 1.0), alpha)
+        if extras is not None and np.any(surf.bi_spectra > 0.0) and \
+                'spec_acc' in extras:
+            # Transparency > Specular: highlights turn opaque --
+            # t = spectra * max(spec), alpha = (1-t)*alpha + t
+            t = np.clip(extras['spec_acc'].max(axis=1) * surf.bi_spectra,
+                        0.0, 1.0)
+            alpha = (1.0 - t) * alpha + t
+        alpha = self._alpha_cutoff(alpha, st)
+        if levels and np.any(surf.alpha_steps > 0.5):
+            # R252: the polygon alpha on the machine's step count
+            # (Model 3's 32 translucency levels), half up
+            _as = np.maximum(surf.alpha_steps, 1.0)
+            alpha = np.where(surf.alpha_steps > 0.5,
+                             np.floor(alpha * _as + 0.5) / _as, alpha)
+        if np.any(np.abs(surf.edge_opacity - 1.0) > 1e-4):
+            if bend is not None:
+                bend()
+            facing = np.clip(np.abs(M.dot(M.normalize(ctx.N),
+                                          -M.normalize(ctx.I))), 0.0, 1.0)
+            t = np.power(1.0 - facing, np.maximum(surf.fresnel_power, 0.01))
+            alpha = np.clip(alpha * (1.0 - t) + surf.edge_opacity * t, 0.0, 1.0)
+        alpha = self._alpha_law(alpha, surf, ctx, st)
+        only = None
+        if extras is not None and 'only_shadow' in extras and \
+                np.any(surf.shadows_only > 0.5):
+            # Shadow > Shadows Only: the classic catcher. The material
+            # renders black at the mean of its lamps' shadow, exactly
+            # 2.79's shade_only_shadow: alpha = mat_alpha * accum/ir
+            accum, ir = extras['only_shadow']
+            catch = np.clip(surf.opacity, 0.0, 1.0) * \
+                (accum / ir if ir > 0.0 else np.zeros_like(accum))
+            only = surf.shadows_only > 0.5
+            alpha = np.where(only, np.clip(catch, 0.0, 1.0), alpha)
+        if np.any(surf.cast_only > 0.5) and \
+                bool(getattr(ctx, 'is_camera_ray', True)):
+            # Shadow > Cast Only: invisible to the CAMERA, while shadow
+            # maps and secondary rays keep seeing the geometry
+            alpha = np.where(surf.cast_only > 0.5, 0.0, alpha)
+        if discard is not None:
+            alpha = np.where(np.asarray(discard).reshape(-1)[:alpha.size], 0.0, alpha)
+        return alpha, only
+
+    def _bend(self, ctx, surf, nrm, disp, st):
+        """The normal the lamps light and the alpha chain's `N . V`
+        reads, written into `ctx.N`: the graph's own (`nrm`), the
+        face's under Normal Source: Face, a linked Displacement's bump.
+        One statement for the pixel road, which bends before its lamps,
+        and for the corner road's albedo pass, which bends when a step
+        of its alpha asks (R255: it returned before this, so an Edge
+        Opacity read no normal at all there)."""
+        if nrm is not None:
+            ctx.N = M.normalize(nrm)
+        if st.normal_source == 'FACE':
+            ctx.N = ctx.Ng
+        if disp is not None and st.displacement_scale > 0.0:
+            d = np.asarray(disp, np.float32)
+            h = d if d.ndim == 1 else (d[:, 2] if d.shape[1] >= 3
+                                       else d.mean(axis=1))
+            bumped = bump_from_height(ctx, h, st.displacement_scale)
+            if bumped is not None:
+                ctx.N = bumped
+                surf.tangent, surf.bitangent = M.orthonormal_basis(ctx.N)
+        surf.tangent, surf.bitangent = M.orthonormal_basis(ctx.N)
+        # the context knows which fragments face away; the surface never did,
+        # so the backface override had nothing to key off
+        if getattr(ctx, 'backfacing', None) is not None:
+            surf.backfacing = np.asarray(ctx.backfacing, np.float32)
+
+    def _sss_entry(self, mat):
+        """(tree, params) of an SSS material's main pass, or None: the
+        tree is queried by the main pass only; nothing samples during
+        the pre-pass (2.79's sample_sss returns 0 before it exists)."""
+        if self.sss_trees and mat is not None and not self.sss_prepass:
+            return self.sss_trees.get(int(getattr(mat, 'index', -1)))
+        return None
+
+    def _lit(self, surf, model, ctx, mat, st, rng, extras):
+        """The lamps' answer for a batch: (rgb, sss) -- `sss` is the
+        scatter sample the diffuse was replaced by, None for a material
+        without a tree. ONE door for the pixel road and for the corner
+        road's albedo pass, which comes through it for what its alpha
+        reads of the lamps (`extras`: the highlight, the catcher's
+        shadow) and drops the colour: the same call, so the same
+        numbers at the same pixel."""
+        # the SSS main-pass sample: shi->co was CAMERA space, so the
+        # tree is queried there
+        sss_arg = None
+        entry = self._sss_entry(mat)
+        if entry is not None:
+            tree, sparams = entry
+            vm = np.asarray(self.view, np.float32)
+            p_cam = ctx.P @ vm[:3, :3].T + vm[:3, 3]
+            sss_arg = {'sampled': tree.sample(p_cam),
+                       'texfac': sparams['texfac']}
+        rgb = light_surface(surf, model, ctx, self.scene, st, self.bvh,
+                            rng if rng is not None else self.rng, self.lights,
+                            extras=extras, suppress_spec=self.sss_prepass,
+                            sss=sss_arg)
+        return rgb, sss_arg
+
+    @staticmethod
+    def _albedo_asks_lamps(surf, ctx, st):
+        """Whether the corner road's albedo pass must ask the lamps for
+        this batch's alpha (R255). Asking them per pixel is what the
+        pixel rate costs, so they are asked only where a step of the
+        chain would read the answer and the answer could reach the
+        frame:
+
+        - never without a pixel (the Super FX plot's albedo at a face
+          centre: nobody reads that alpha);
+        - always for a catcher (its alpha is their shadow, written
+          after the law: in every transparency mode);
+        - for Transparency Specular only where it can move the alpha:
+          not under Transparency None (the law forces the alpha after
+          it), and not while every fragment's alpha is 1 going in --
+          `(1 - t) * 1 + t` is 1.0 exactly, for every float32 t in
+          [0, 1]. The Blender Internal node's dial is 1 by default, so
+          without this an opaque material with the Transparency panel
+          on would light itself twice at every corner rate."""
+        if ctx.px is None:
+            return False
+        if np.any(surf.shadows_only > 0.5):
+            return True
+        if st.transparency == 'NONE' or not np.any(surf.bi_spectra > 0.0):
+            return False
+        return bool(np.any(surf.opacity < 1.0)
+                    or np.any(surf.bi_transp_fresnel != 0.0))
+
+    def _object_colour(self, surf, ctx, mat, sss_done):
+        """R164: MA_OBCOLOR -- (oc, with_alpha): the (n, 4) object
+        colour of each fragment and whether its alpha scales the
+        material's (the Blender Internal node's Transparency panel on),
+        or (None, False) where the material does not ask.
+
+        The colour modulates the WHOLE combined at the very end of
+        shade_lamp_loop (after emit and spec joined), alpha under
+        transparency -- and an SSS material with its tree built SKIPS
+        the modulation, the C's own sss_pass_done gate (kept with its
+        quirk: skipped once the tree exists -- `sss_done` -- AND when
+        the scene switch is off, done = baking || !R_SSS || tree, but
+        never in the material's own pre-pass, where the tree is not
+        built yet).
+
+        R255: the pixel road multiplies both; the corner road's corners
+        carry the colour and its albedo pass the alpha, which it
+        dropped until the chain was one (152 pixels of the demo Ball at
+        an object alpha of 0.4, in every mode)."""
+        bi_x = getattr(surf, 'bi', None)
+        if bi_x is None or not getattr(bi_x, 'use_obcolor', False):
+            return None, False
+        if (bi_sss_params(mat) is not None) and (
+                sss_done
+                or (not getattr(self.settings, 'sss', True)
+                    and not self.sss_prepass)):
+            return None, False
+        oi = getattr(ctx, 'object_index_raw', None)
+        if oi is None or not getattr(self.scene, 'objects', None):
+            return None, False
+        cols = np.array([tuple(getattr(o, 'color',
+                                       (1, 1, 1, 1)))[:4]
+                         for o in self.scene.objects],
+                        np.float32)
+        oc = cols[np.clip(np.asarray(oi, np.int64), 0,
+                          len(cols) - 1)]
+        oc[:, 3] = np.clip(oc[:, 3], 0.0, 1.0)
+        with_alpha = bool(getattr(mat, 'graph', None)) and any(
+            nd.get('props', {}).get('use_transparency')
+            for nd in mat.graph.get('nodes', {}).values()
+            if nd.get('bl_idname')
+            == 'HALCYON_BIMaterialNode')
+        return oc, with_alpha
+
+    def _env_holes(self, ctx, mat, n, st):
+        """R251 C126 (Blender 2.4x Env): (hole, world) -- which of the
+        batch's `n` fragments belong to an Env-hole material and the
+        world's colour along the view ray of each (the same evaluator
+        the background uses, ground plane included), or (None, None)
+        when none does. Per FRAGMENT through the material index (the
+        vertex/face roads batch across materials)."""
+        _hole_mats = getattr(self, '_r251_env_hole_mats', None)
+        if _hole_mats is None:
+            _hole_mats = self._r251_env_hole_mats = np.array(
+                [str(getattr(m, 'blend_mode', 'INHERIT')) == 'ENV_HOLE'
+                 for m in (self.scene.materials or [])] or [False], bool)
+        if not bool(_hole_mats.any()):
+            return None, None
+        _tri_h = getattr(ctx, 'tri', None)
+        _mi_h = getattr(self.scene.mesh, 'mat_index', None)
+        if _tri_h is not None and _mi_h is not None:
+            hole = _hole_mats[np.clip(_mi_h[np.asarray(_tri_h)], 0,
+                                      _hole_mats.size - 1)]
+        elif mat is not None:
+            hole = np.full(n, str(getattr(
+                mat, 'blend_mode', 'INHERIT')) == 'ENV_HOLE', bool)
+        else:
+            hole = None
+        if hole is None or not bool(hole.any()):
+            return None, None
+        wc = world_color(self.scene, st,
+                         M.normalize(np.asarray(ctx.I)[hole]),
+                         self.textures, int(hole.sum()),
+                         eye=self.eye)
+        return hole, np.asarray(wc, np.float32)
+
+    def _final(self, ctx, mask, rgb):
+        """R255: the corner road's albedo pass says which of its
+        fragments it has FINISHED, and with what colour: a catcher
+        (black) and an Env hole (the world). The corner road's picture
+        is `light x albedo` or a machine's combine of the two, and
+        neither holds for these: the Saturn's add, the carried
+        highlight of the PS2 and the DS and the Mega Drive's ramp each
+        make something of a light of zero, and a hole's corners saw
+        another sky than its pixels. Written at the batch's pixels
+        (`_shade_interpolated` reads it back there); a batch with no
+        pixel has nobody to tell."""
+        if ctx.px is None:
+            return
+        fin = getattr(self, 'rate_final', None)
+        if fin is None:
+            fin = self.rate_final = (
+                np.zeros((self.height, self.width), bool),
+                np.zeros((self.height, self.width, 3), np.float32))
+        py = np.asarray(ctx.py)[mask]
+        px = np.asarray(ctx.px)[mask]
+        fin[0][py, px] = True
+        fin[1][py, px] = rgb
+
     #: how many of a material's triangles the lobe vote reads (their
     #: centroids, evenly spaced through the material's own triangle list)
     RANK_SAMPLES = 64
@@ -4182,47 +4480,55 @@ class ShadeJob:
         rate_mode = getattr(self, 'rate_mode', None)
         if rate_mode == 'ALBEDO':
             alb = np.asarray(surf.diffuse, np.float32)
-            _op = np.clip(surf.opacity, 0.0, 1.0)
-            # R255 (the Alpha Threshold at every rate): the hard cutoff,
-            # where the pixel road has it -- on the clamped Opacity,
-            # FIRST, before the law. This pass went from the Opacity
-            # straight to the law, so a vertex- or face-rate material
-            # under the threshold (and any material of a console shading
-            # model, at any rate) kept the Screen Door pixels the pixel
-            # rate drops. Before the machine's alpha levels too: the
-            # threshold tests the Opacity the material was given, the
-            # one number the pixel road, the transparent layers and the
-            # punch-through z-pass test, so a fragment that is there on
-            # one road is there on all of them
-            _op = self._alpha_cutoff(_op, st)
-            if np.any(surf.alpha_steps > 0.5):
-                # R252: the polygon alpha on the machine's step count
-                # (Model 3's 32 translucency levels), half up
-                _as = np.maximum(surf.alpha_steps, 1.0)
-                _op = np.where(surf.alpha_steps > 0.5,
-                               np.floor(_op * _as + 0.5) / _as, _op)
-            _op = self._alpha_law(np.asarray(_op, np.float32), surf, ctx, st)
+            # R255 (the alpha chain at every rate): the alpha of this
+            # pass is the pixel road's, statement for statement -- the
+            # chain both roads run. The pass went from the Opacity to
+            # the law (and, since the Alpha Threshold round, through the
+            # cutoff) and returned: no Transparency Fresnel or Specular,
+            # no Edge blend, no catcher, no Cast Only, no object alpha,
+            # no Env hole. The chain's order is the pixel road's, with
+            # this road's alpha levels after the cutoff (the threshold
+            # tests the Opacity the material was given, the one number
+            # every road tests, so a fragment that is there on one road
+            # is there on all of them).
+            #
+            # What a step reads beyond the surface is fetched here, and
+            # only where one reads it: the normal is bent the moment a
+            # step asks (nothing else of this pass reads one), and the
+            # lamps are asked where their answer can reach the frame
+            # (_albedo_asks_lamps) -- at the fragment, through the door
+            # the pixel road uses, never interpolated from the corners:
+            # two triangles of floor would catch what four corners see
+            bent = []
+
+            def bend():
+                if not bent:
+                    bent.append(True)
+                    self._bend(ctx, surf, nrm, disp, st)
+
+            extras = None
+            if self._albedo_asks_lamps(surf, ctx, st):
+                bend()
+                extras = {}
+                self._lit(surf, model, ctx, mat, st, rng, extras)
+            alpha, only = self._alpha_chain(surf, ctx, st, extras, discard,
+                                            levels=True, bend=bend)
+            oc, oc_alpha = self._object_colour(
+                surf, ctx, mat, self._sss_entry(mat) is not None)
+            if oc is not None and oc_alpha:
+                alpha = alpha * oc[:, 3]
+            if only is not None:
+                # the catcher is black whatever its corners were lit to
+                self._final(ctx, only, 0.0)
+            hole, world = self._env_holes(ctx, mat, n, st)
+            if hole is not None:
+                alpha = np.where(hole, 0.0, alpha)
+                self._final(ctx, hole, world)
             return np.concatenate(
-                [alb, _op[:, None]], axis=1).astype(np.float32)
+                [alb, alpha[:, None]], axis=1).astype(np.float32)
         if rate_mode == 'LIGHT':
             surf.diffuse = np.ones_like(np.asarray(surf.diffuse, np.float32))
-        if nrm is not None:
-            ctx.N = M.normalize(nrm)
-        if st.normal_source == 'FACE':
-            ctx.N = ctx.Ng
-        if disp is not None and st.displacement_scale > 0.0:
-            d = np.asarray(disp, np.float32)
-            h = d if d.ndim == 1 else (d[:, 2] if d.shape[1] >= 3
-                                       else d.mean(axis=1))
-            bumped = bump_from_height(ctx, h, st.displacement_scale)
-            if bumped is not None:
-                ctx.N = bumped
-                surf.tangent, surf.bitangent = M.orthonormal_basis(ctx.N)
-        surf.tangent, surf.bitangent = M.orthonormal_basis(ctx.N)
-        # the context knows which fragments face away; the surface never did,
-        # so the backface override had nothing to key off
-        if getattr(ctx, 'backfacing', None) is not None:
-            surf.backfacing = np.asarray(ctx.backfacing, np.float32)
+        self._bend(ctx, surf, nrm, disp, st)
         extras = {} if (np.any(surf.bi_spectra > 0.0)
                         or np.any(surf.shadows_only > 0.5)) else None
         # R253: the light split is asked for at the opaque frame's own
@@ -4248,22 +4554,7 @@ class ShadeJob:
             if ex:
                 extras = dict(extras or {})
                 extras.update(ex)
-        # the SSS main-pass sample: shi->co was CAMERA space, so the
-        # tree is queried there; nothing samples during the pre-pass
-        # (2.79's sample_sss returns 0 before the tree exists)
-        sss_arg = None
-        if self.sss_trees and mat is not None and not self.sss_prepass:
-            entry = self.sss_trees.get(int(getattr(mat, 'index', -1)))
-            if entry is not None:
-                tree, sparams = entry
-                vm = np.asarray(self.view, np.float32)
-                p_cam = ctx.P @ vm[:3, :3].T + vm[:3, 3]
-                sss_arg = {'sampled': tree.sample(p_cam),
-                           'texfac': sparams['texfac']}
-        rgb = light_surface(surf, model, ctx, self.scene, st, self.bvh,
-                            rng if rng is not None else self.rng, self.lights,
-                            extras=extras, suppress_spec=self.sss_prepass,
-                            sss=sss_arg)
+        rgb, sss_arg = self._lit(surf, model, ctx, mat, st, rng, extras)
         if want_split and extras is not None and 'split' in extras:
             # R253: the split lands in the sink at this batch's pixels
             # (the sink holds exactly the wanted names; the rest is
@@ -4314,78 +4605,19 @@ class ShadeJob:
         else:
             rgb = apply_fog(rgb, ctx.depth, st, self.scene, P=ctx.P,
                             ctx=ctx, surf=surf)
-        alpha = np.clip(surf.opacity, 0.0, 1.0)
-        if np.any(surf.bi_transp_fresnel != 0.0):
-            # Transparency > Fresnel REPLACES the alpha slider outright,
-            # exactly 2.79's shade_lamp_loop
-            ndv = M.dot(M.normalize(ctx.N), -M.normalize(ctx.I))
-            fr = SH.bi_fresnel_fac(-ndv, surf.bi_transp_blend,
-                                   surf.bi_transp_fresnel)
-            alpha = np.where(surf.bi_transp_fresnel != 0.0,
-                             np.clip(fr, 0.0, 1.0), alpha)
-        if extras is not None and np.any(surf.bi_spectra > 0.0) and \
-                'spec_acc' in extras:
-            # Transparency > Specular: highlights turn opaque --
-            # t = spectra * max(spec), alpha = (1-t)*alpha + t
-            t = np.clip(extras['spec_acc'].max(axis=1) * surf.bi_spectra,
-                        0.0, 1.0)
-            alpha = (1.0 - t) * alpha + t
-        alpha = self._alpha_cutoff(alpha, st)
-        if np.any(np.abs(surf.edge_opacity - 1.0) > 1e-4):
-            facing = np.clip(np.abs(M.dot(M.normalize(ctx.N),
-                                          -M.normalize(ctx.I))), 0.0, 1.0)
-            t = np.power(1.0 - facing, np.maximum(surf.fresnel_power, 0.01))
-            alpha = np.clip(alpha * (1.0 - t) + surf.edge_opacity * t, 0.0, 1.0)
-        alpha = self._alpha_law(alpha, surf, ctx, st)
-        if extras is not None and 'only_shadow' in extras and \
-                np.any(surf.shadows_only > 0.5):
-            # Shadow > Shadows Only: the classic catcher. The material
-            # renders black at the mean of its lamps' shadow, exactly
-            # 2.79's shade_only_shadow: alpha = mat_alpha * accum/ir
-            accum, ir = extras['only_shadow']
-            catch = np.clip(surf.opacity, 0.0, 1.0) * \
-                (accum / ir if ir > 0.0 else np.zeros_like(accum))
-            only = surf.shadows_only > 0.5
-            alpha = np.where(only, np.clip(catch, 0.0, 1.0), alpha)
+        # R255: the alpha is the chain's (_alpha_chain), which the corner
+        # road's albedo pass runs too; what it does to the COLOUR stays
+        # here, in the order it always had -- the catcher's black, then
+        # the object's colour
+        alpha, only = self._alpha_chain(surf, ctx, st, extras, discard)
+        if only is not None:
             rgb = np.where(only[:, None], 0.0, rgb).astype(np.float32)
-        if np.any(surf.cast_only > 0.5) and \
-                bool(getattr(ctx, 'is_camera_ray', True)):
-            # Shadow > Cast Only: invisible to the CAMERA, while shadow
-            # maps and secondary rays keep seeing the geometry
-            alpha = np.where(surf.cast_only > 0.5, 0.0, alpha)
-        if discard is not None:
-            alpha = np.where(np.asarray(discard).reshape(-1)[:alpha.size], 0.0, alpha)
-        # R164: MA_OBCOLOR modulates the WHOLE combined at the very
-        # end of shade_lamp_loop (after emit and spec joined), alpha
-        # under transparency -- and an SSS material with its tree
-        # built SKIPS the modulation, the C's own sss_pass_done gate
-        bi_x = getattr(surf, 'bi', None)
-        # sss_pass_done quirk kept: an SSS-flagged material skips the
-        # modulation once its tree exists AND when the scene switch is
-        # off (done = baking || !R_SSS || tree) -- but never in its
-        # own pre-pass, where the tree is not built yet
-        _skip_obcol = (bi_sss_params(mat) is not None) and (
-            sss_arg is not None
-            or (not getattr(self.settings, 'sss', True)
-                and not self.sss_prepass))
-        if bi_x is not None and getattr(bi_x, 'use_obcolor', False) \
-                and not _skip_obcol:
-            oi = getattr(ctx, 'object_index_raw', None)
-            if oi is not None and getattr(self.scene, 'objects', None):
-                cols = np.array([tuple(getattr(o, 'color',
-                                               (1, 1, 1, 1)))[:4]
-                                 for o in self.scene.objects],
-                                np.float32)
-                oc = cols[np.clip(np.asarray(oi, np.int64), 0,
-                                  len(cols) - 1)]
-                oc[:, 3] = np.clip(oc[:, 3], 0.0, 1.0)
-                rgb = rgb * oc[:, :3]
-                if bool(getattr(mat, 'graph', None)) and any(
-                        nd.get('props', {}).get('use_transparency')
-                        for nd in mat.graph.get('nodes', {}).values()
-                        if nd.get('bl_idname')
-                        == 'HALCYON_BIMaterialNode'):
-                    alpha = alpha * oc[:, 3]
+        oc, oc_alpha = self._object_colour(surf, ctx, mat,
+                                           sss_arg is not None)
+        if oc is not None:
+            rgb = rgb * oc[:, :3]
+            if oc_alpha:
+                alpha = alpha * oc[:, 3]
         if rate_mode == 'LIGHT':
             # R251 (MAT-A): the corner quantiser (the lit colour saturated
             # and quantised to the machine's depth, AFTER fog, shadows-only
@@ -4403,30 +4635,11 @@ class ShadeJob:
         # (a mirror sees the sky through the hole, as 2.4x's Env did).
         # Per FRAGMENT through the material index (the vertex/face
         # roads batch across materials)
-        _hole_mats = getattr(self, '_r251_env_hole_mats', None)
-        if _hole_mats is None:
-            _hole_mats = self._r251_env_hole_mats = np.array(
-                [str(getattr(m, 'blend_mode', 'INHERIT')) == 'ENV_HOLE'
-                 for m in (self.scene.materials or [])] or [False], bool)
-        if bool(_hole_mats.any()):
-            _tri_h = getattr(ctx, 'tri', None)
-            _mi_h = getattr(self.scene.mesh, 'mat_index', None)
-            if _tri_h is not None and _mi_h is not None:
-                hole = _hole_mats[np.clip(_mi_h[np.asarray(_tri_h)], 0,
-                                          _hole_mats.size - 1)]
-            elif mat is not None:
-                hole = np.full(alpha.shape[0], str(getattr(
-                    mat, 'blend_mode', 'INHERIT')) == 'ENV_HOLE', bool)
-            else:
-                hole = None
-            if hole is not None and bool(hole.any()):
-                wc = world_color(self.scene, st,
-                                 M.normalize(np.asarray(ctx.I)[hole]),
-                                 self.textures, int(hole.sum()),
-                                 eye=self.eye)
-                rgb = np.asarray(rgb, np.float32).copy()
-                rgb[hole] = np.asarray(wc, np.float32)
-                alpha = np.where(hole, 0.0, alpha)
+        hole, world = self._env_holes(ctx, mat, alpha.shape[0], st)
+        if hole is not None:
+            rgb = np.asarray(rgb, np.float32).copy()
+            rgb[hole] = world
+            alpha = np.where(hole, 0.0, alpha)
         return np.concatenate([rgb, alpha[:, None]], axis=1).astype(np.float32)
 
     def _add_raytraced(self, rgb, surf, ctx, ray_depth):
@@ -8456,46 +8669,6 @@ def _shade_all(job, tri_idx, bary, px, py, front, blin, st, progress=None):
                 nm = int(sm.size)
                 bary_s = REYES.snap(bary[sm], tri_idx[sm], reyes_grid) \
                     if reyes_grid is not None else bary[sm]
-                # a material too covered for ONE batch would have its
-                # n_bump gradients cut at every chunk boundary -- so its
-                # height chains render to whole-material gradient fields
-                # FIRST (chunked themselves: heights are per-pixel
-                # independent), and every shading chunk gathers from
-                # those. Materials that fit one batch never pay this.
-                mchunk = int(min(max(int(np.ceil(nm / max(workers * 4, 1))),
-                                     MIN_CHUNK), MAX_CHUNK))
-                mat = job.scene.materials[int(m)] \
-                    if int(m) < len(job.scene.materials) else None
-                src = getattr(job, 'bump_field_source', None)
-                if src is not None and mat is not None \
-                        and getattr(mat, 'graph', None) \
-                        and int(m) not in {k[0] for k in job.bump_fields}:
-                    # banded shading: the fields come from the G-buffer's
-                    # FULL coverage (context row included), so the band's
-                    # gradients equal the whole frame's
-                    ftri, fbary, fpx, fpy, ffront, fblin = src
-                    fm = job.scene.mesh.mat_index[ftri] \
-                        if job.scene.mesh.mat_index is not None \
-                        else np.zeros(ftri.size, np.int32)
-                    fs = np.nonzero(fm == m)[0]
-                    if fs.size:
-                        fchunk = int(min(max(
-                            int(np.ceil(fs.size / max(workers * 4, 1))),
-                            MIN_CHUNK), MAX_CHUNK))
-                        job.bump_fields.update(_bump_height_fields(
-                            job, mat, int(m), ftri[fs],
-                            REYES.snap(fbary[fs], ftri[fs], reyes_grid)
-                            if reyes_grid is not None else fbary[fs],
-                            fpx[fs], fpy[fs],
-                            ffront[fs] if ffront is not None else None,
-                            fblin[fs] if fblin is not None else None,
-                            fchunk))
-                elif mchunk < nm and mat is not None \
-                        and getattr(mat, 'graph', None):
-                    job.bump_fields.update(_bump_height_fields(
-                        job, mat, int(m), tri_idx[sm], bary_s, px[sm],
-                        py[sm], front[sm] if front is not None else None,
-                        blin[sm] if blin is not None else None, mchunk))
                 if progress is not None:
                     def _prog(v, msg, _d=done, _nm=nm):
                         # remap this material's local shade fraction into
@@ -8506,11 +8679,10 @@ def _shade_all(job, tri_idx, bary, px, py, front, blin, st, progress=None):
                                                 / max(total, 1)), msg)
                 else:
                     _prog = None
-                out[sm] = _shade_chunked(job, tri_idx[sm], bary_s,
-                                         px[sm], py[sm], front[sm],
-                                         blin[sm] if blin is not None
-                                         else None,
-                                         st, progress=_prog)
+                out[sm] = _shade_material(
+                    job, m, tri_idx[sm], bary_s, px[sm], py[sm], front[sm],
+                    blin[sm] if blin is not None else None, st, workers,
+                    reyes_grid=reyes_grid, progress=_prog)
                 done += nm
         else:
             out[sel] = _shade_interpolated(
@@ -8520,6 +8692,61 @@ def _shade_all(job, tri_idx, bary, px, py, front, blin, st, progress=None):
                 front[sel] if front is not None else None,
                 blin[sel] if blin is not None else None)
     return out
+
+
+def _shade_material(job, m, tri_m, bary_m, px_m, py_m, front_m, blin_m, st,
+                    workers, reyes_grid=None, progress=None):
+    """ONE material's fragments in chunked calls of their own: the pixel
+    road's dispatch (`_shade_all`), and -- R255 -- the corner road's for
+    a material whose alpha reads past its Opacity
+    (`_shade_interpolated`: its albedo pass then bends a normal and asks
+    the lamps exactly as the pixel road would, so it is batched exactly
+    as the pixel road batches).
+
+    A material too covered for ONE batch would have its n_bump
+    gradients cut at every chunk boundary -- so its height chains render
+    to whole-material gradient fields FIRST (chunked themselves: heights
+    are per-pixel independent), and every shading chunk gathers from
+    those. Materials that fit one batch never pay this. `bary_m` is
+    what the caller shades at (the pixel road's REYES snap already
+    applied); `reyes_grid` snaps the banded field's own barycentrics
+    the same way, None where the road does not snap."""
+    nm = int(tri_m.size)
+    mchunk = int(min(max(int(np.ceil(nm / max(workers * 4, 1))),
+                         MIN_CHUNK), MAX_CHUNK))
+    mat = job.scene.materials[int(m)] \
+        if int(m) < len(job.scene.materials) else None
+    src = getattr(job, 'bump_field_source', None)
+    if src is not None and mat is not None \
+            and getattr(mat, 'graph', None) \
+            and int(m) not in {k[0] for k in job.bump_fields}:
+        # banded shading: the fields come from the G-buffer's
+        # FULL coverage (context row included), so the band's
+        # gradients equal the whole frame's
+        ftri, fbary, fpx, fpy, ffront, fblin = src
+        fm = job.scene.mesh.mat_index[ftri] \
+            if job.scene.mesh.mat_index is not None \
+            else np.zeros(ftri.size, np.int32)
+        fs = np.nonzero(fm == m)[0]
+        if fs.size:
+            fchunk = int(min(max(
+                int(np.ceil(fs.size / max(workers * 4, 1))),
+                MIN_CHUNK), MAX_CHUNK))
+            job.bump_fields.update(_bump_height_fields(
+                job, mat, int(m), ftri[fs],
+                REYES.snap(fbary[fs], ftri[fs], reyes_grid)
+                if reyes_grid is not None else fbary[fs],
+                fpx[fs], fpy[fs],
+                ffront[fs] if ffront is not None else None,
+                fblin[fs] if fblin is not None else None,
+                fchunk))
+    elif mchunk < nm and mat is not None \
+            and getattr(mat, 'graph', None):
+        job.bump_fields.update(_bump_height_fields(
+            job, mat, int(m), tri_m, bary_m, px_m, py_m, front_m, blin_m,
+            mchunk))
+    return _shade_chunked(job, tri_m, bary_m, px_m, py_m, front_m, blin_m,
+                          st, progress=progress)
 
 
 MIN_CHUNK = 16384            # below this, per-chunk overhead dominates
@@ -8647,13 +8874,41 @@ def _shade_interpolated(job, tri_idx, bary, rate, st=None,
         c2 = col[lookup[tris[:, 2]]]
         light = (c0 * bary[:, 0:1] + c1 * bary[:, 1:2]
                  + c2 * bary[:, 2:3]).astype(np.float32)
+    # R255 (the alpha chain at every rate): the albedo pass's alpha is
+    # the pixel road's whole chain now (ShadeJob._alpha_chain), and for
+    # some materials that reads a bent normal or the lamps. Such a
+    # material is dispatched as the pixel road dispatches it: one
+    # material per chunked call, its Bump fields first when it is cut
+    # (_shade_material). The shared chunks below cut ACROSS materials,
+    # which nothing read until a normal bent by a Bump node was: its
+    # gradients are "shaded in the same batch". Every other material's
+    # fragments stay in the shared chunks, cut where they always were
+    late = _late_alpha_materials(job, tri_idx) \
+        if (st is not None and px is not None) else ()
+    final = None
     try:
         job.rate_mode = 'ALBEDO'
+        job.rate_skip = frozenset(late) if late else None
         alb = _shade_chunked(job, tri_idx, bary, px, py, front, blin, st) \
             if st is not None else \
             job.shade(tri_idx, bary, px, py, front, blin)
+        job.rate_skip = None
+        if late:
+            mat_idx = mesh.mat_index[tri_idx] \
+                if mesh.mat_index is not None \
+                else np.zeros(tri_idx.size, np.int32)
+            workers = resolve_threads(st)
+            for m in late:
+                sm = np.nonzero(mat_idx == m)[0]
+                alb[sm] = _shade_material(
+                    job, m, tri_idx[sm], bary[sm], px[sm], py[sm],
+                    front[sm] if front is not None else None,
+                    blin[sm] if blin is not None else None, st, workers)
+        final = job.rate_final
     finally:
         job.rate_mode = saved
+        job.rate_skip = None
+        job.rate_final = None
     out = np.empty_like(light)
     # R251 (MAT-A): the period combiners' hook -- None unless a period
     # model is present, and then the plain product on every other pixel
@@ -8679,7 +8934,29 @@ def _shade_interpolated(job, tri_idx, bary, rate, st=None,
                 _buf[py, px] = np.float32(1.0)
             else:
                 _buf[py, px] = np.float32(0.0)
+    if final is not None:
+        # R255: what the albedo pass finished itself (ShadeJob._final): a
+        # catcher is black and an Env hole is the world along the view
+        # ray, per fragment, whatever the corners were lit to and
+        # whatever the combine made of it. After the passes above, which
+        # stay the corner road's own product, as they were
+        done = final[0][py, px]
+        out[done, :3] = final[1][py[done], px[done]]
     return out
+
+
+def _late_alpha_materials(job, tri_idx):
+    """R255: the material indices among `tri_idx` whose alpha reads past
+    the Opacity (core/scene.alpha_reads_past_opacity: read from the
+    node tree, before anything is evaluated) -- the ones the corner
+    road's albedo pass dispatches per material."""
+    from .scene import alpha_reads_past_opacity
+    mesh = job.scene.mesh
+    mats = job.scene.materials or []
+    ids = np.unique(mesh.mat_index[tri_idx]) \
+        if mesh.mat_index is not None else np.zeros(1, np.int32)
+    return [int(m) for m in ids
+            if int(m) < len(mats) and alpha_reads_past_opacity(mats[int(m)])]
 
 
 def vertex_light_corners(job, mi, rate, st):

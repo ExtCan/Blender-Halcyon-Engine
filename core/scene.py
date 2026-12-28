@@ -833,6 +833,60 @@ def material_see_through(mat):
     return None
 
 
+def alpha_reads_past_opacity(mat):
+    """R255 (the alpha chain at every rate): whether a step of this
+    material's alpha may read the BENT NORMAL or the LAMPS -- more than
+    the surface's own Opacity. Read from the node tree, groups
+    included, without evaluating anything:
+
+    - an Edge Opacity socket that is linked or off 1 (the Halcyon
+      Shader's, the Console Emulation Shader's): the blend at the
+      silhouette reads `N . V`;
+    - on a Blender Internal node with its Transparency panel on, a
+      Transparency Fresnel that is linked or off 0 (it replaces the
+      alpha by a function of `N . V`) and a Transparency Specular that
+      is linked or above 0 (the lamps' highlight);
+    - a Blender Internal node's Shadows Only (the lamps' shadow).
+
+    Only the corner road's dispatch asks (`render._shade_interpolated`):
+    a material this names has its albedo pass batched as the pixel road
+    batches it, because a Bump node's gradients, a Displacement's bump
+    and the lamps' answer are each a function of the batch. WHICH steps
+    run is never decided here -- the chain reads the evaluated surface
+    (`render.ShadeJob._alpha_chain`) -- so a material this misses is
+    still shaded by the same statements, in the shared chunks, and one
+    it names needlessly costs nothing but its own call."""
+    return _graph_reads_past_opacity(getattr(mat, 'graph', None))
+
+
+def _graph_reads_past_opacity(graph):
+    for node in ((graph or {}).get('nodes') or {}).values():
+        idn = node.get('bl_idname')
+        if idn == 'ShaderNodeGroup':
+            if _graph_reads_past_opacity(node.get('group')):
+                return True
+            continue
+        props = node.get('props') or {}
+        bi = idn == 'HALCYON_BIMaterialNode'
+        if bi and props.get('shadow_only'):
+            return True
+        panel = bi and bool(props.get('use_transparency'))
+        for s in node.get('inputs') or ():
+            names = (s.get('identifier'), s.get('name'))
+            d = s.get('default')
+            d = float(d) if isinstance(d, (int, float)) else None
+            if 'Edge Opacity' in names:
+                if s.get('link') or (d is not None and abs(d - 1.0) > 1e-4):
+                    return True
+            elif panel and 'Transp Fresnel' in names:
+                if s.get('link') or (d is not None and d != 0.0):
+                    return True
+            elif panel and 'Transp Specular' in names:
+                if s.get('link') or (d is not None and d > 0.0):
+                    return True
+    return False
+
+
 def material_is_absent(mat):
     """R247: a CLIP material whose alpha is a CONSTANT below its
     threshold has no fragment anywhere -- it draws no surface in ANY
