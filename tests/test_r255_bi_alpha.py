@@ -26,6 +26,10 @@ the simulator against the CPU's frame, on 1.92.0 too:
                                                       strong highlight)
     Sorted Blend / A-Buffer, Fresnel 2.0, a material  alpha up to 0.75
     left in the opaque pass                           apart on all 152
+    Sorted Blend / A-Buffer, a see-through material   1.11 apart on 22
+    whose Fresnel is wired to a mask (its LAYERS      pixels (a wired
+    bake the slider as one number)                    Specular: 1.84 on
+                                                      33)
 
 They are refused by name now, and shade on the CPU. Why refused and not
 emitted: under Screen Door the alpha is kept or dropped WHOLE against an
@@ -43,16 +47,25 @@ keep/drop cliff"); an Edge Opacity, whose blend is the same kind of
                                   for bit; read from the tree where the
                                   sixteen probed fragments cannot say
     (B) what did not move         what the chain does carry still shades
-                                  on the driver; the corner rates are
-                                  not asked (neither device applies the
-                                  terms there: the corner road's own
-                                  open item)
+                                  on the driver; the corner road is not
+                                  asked (neither device applies the
+                                  terms there: that road's own open
+                                  item)
     (C) outside Screen Door       a Transparency Fresnel material the
                                   split leaves in the opaque pass is
-                                  refused by name; a see-through one is
-                                  not asked (its layers carry the term)
+                                  refused by name; a see-through one's
+                                  layers emit the terms, and shade on
+                                  the CPU, by name, where a slider is
+                                  wired
     (D) the plan                  what the gate reads is in the plan's
                                   signature
+
+The change was read by a second pair of eyes before it was called done.
+The reading found the layer row of the table above (older than the
+change, which had said the layers carry the term), two refusals of
+frames that were right (a wired slider on a node that carries no weight,
+or on one wired to nothing), and six mutants of the gate that every
+check survived. Each has its rows below.
 
 Each test below fails on the tree before this change, but for the pins
 of what did not move (marked "unchanged").
@@ -147,10 +160,11 @@ def _bi(*extra, **kw):
     return P._tree(_bi_node(**kw), *extra)
 
 
-def _fresnel(**kw):
+def _fresnel(*extra, **kw):
     """The node at Transparency Fresnel 2.0 with its Specular term off:
     the Fresnel alone (the frame the defect was reported on)."""
-    return _bi(**dict(dict(Transp_Fresnel=2.0, Transp_Specular=0.0), **kw))
+    return _bi(*extra, **dict(dict(Transp_Fresnel=2.0, Transp_Specular=0.0),
+                              **kw))
 
 
 #: a mask by world position the frame probe's sixteen fragments do not
@@ -161,6 +175,17 @@ _TIMES4 = {'id': 'x4', 'bl_idname': 'ShaderNodeMath',
                       P._sk('Value', 'VALUE', 4.0)],
            'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
 _MASK = (P._GEO, P._SEP, P._gt(-0.5), _TIMES4)
+
+
+def _below(thr):
+    """A mask by world position the LAYER probe's sixteen do not see:
+    y under `thr`, times 4 (the layer probe draws its own fragments)."""
+    lt = {'id': 'gt', 'bl_idname': 'ShaderNodeMath',
+          'props': {'operation': 'LESS_THAN'},
+          'inputs': [P._sk('Value', 'VALUE', 0.5, ['sep', 1]),
+                     P._sk('Value', 'VALUE', thr)],
+          'outputs': [{'name': 'Value', 'type': 'VALUE'}]}
+    return (P._GEO, P._SEP, lt, _TIMES4)
 
 
 def _value(v):
@@ -199,6 +224,28 @@ def _refuses(label, graph, token, prep=None, **kw):
     check(f'{label}: ... and the frame is the CPU\'s, bit for bit',
           np.array_equal(cpu, gpu),
           f'{float(np.abs(gpu - cpu).max()):.3g} apart')
+    return cpu
+
+
+def _layers_refused(label, graph, name, **kw):
+    """A see-through material (flagged as an export of `graph` flags it)
+    whose layers must shade on the CPU for the slider `name`, by name,
+    with the opaque frame still on the driver."""
+    prep = _exported(graph)
+    cpu, gpu, v = P._pair(graph, prep=prep, **kw)
+    plans = _plans(graph, prep, **kw)
+    whys = [str(atl.get('__layers_why') or '') for atl in plans]
+    check(f'{label}: its layers shade on the CPU, by name',
+          v.get('engaged') is True and bool(plans) and all(
+              not atl.get('__layers') for atl in plans) and all(
+              f"node's {name} is wired" in w
+              and "'P1' (as a transparent layer)" in w for w in whys),
+          f'engaged {v.get("engaged")}, layers on the driver '
+          f'{[[q[0] for q in (atl.get("__layers") or ())] for atl in plans]}'
+          f' {whys[0][:90] if whys else ""}')
+    d = float(np.abs(gpu - cpu).max())
+    check(f'{label}: ... and the frame is the CPU\'s', d <= TOL,
+          f'{d:.2e} apart')
     return cpu
 
 
@@ -328,6 +375,15 @@ def test_a1_a_transparency_fresnel_under_screen_door_is_refused_by_name():
              _fresnel(props={'transp_mode': 'RAYTRACE'}), None, _kw()),
             ('... with the Specular term at the node\'s default too',
              _bi(Transp_Fresnel=2.0), None, _kw()),
+            # (where both terms are live it is the Fresnel that is named:
+            # the Specular refusal's way back to the driver, "Alpha 1",
+            # is none for a material whose alpha the Fresnel replaces)
+            ('... at Alpha 0.3 under a strong highlight, both terms live',
+             _bi(Transp_Fresnel=2.0, Opacity=0.3, Specular_Level=2.0,
+                 Glossiness=20.0), None, _kw()),
+            # (the rule reads the TERM, not this frame: at 0.05 the
+            # Fresnel alpha is above every threshold of this map and both
+            # devices kept all 152 pixels -- from this view, on this map)
             ('Transparency Fresnel 0.05', _fresnel(Transp_Fresnel=0.05),
              None, _kw()),
             # the Fresnel REPLACES the slider: at Blend 1.0 it is 1.0
@@ -374,6 +430,30 @@ def test_a2_transparency_specular_under_screen_door_is_refused_by_name():
              _kw()),
             ('Alpha 0', _bi(Opacity=0.0), _kw())):
         _refuses(label, graph, SPECULAR, **kw)
+    # (review) the case an export produces: the exporter flags an Alpha
+    # under 0.999 see-through, and Screen Door has no split to send such
+    # a material anywhere but the opaque pass
+    why = _alpha_reason(_bi(**shiny))
+    check('an export flags Alpha 0.3 see-through (unchanged)',
+          why is not None and 'Alpha' in why, str(why))
+    _refuses('... flagged see-through, as an export flags it', _bi(**shiny),
+             SPECULAR, prep=_exported(_bi(**shiny)), **_kw())
+    # (review) ... and under the punch-through law, which reads the
+    # LIFTED alpha: an Alpha of 0.3 under a Clip Threshold of 0.5 is
+    # absent but for the highlight, which the law then makes solid (39
+    # pixels kept by the CPU where the pass kept none; 30 more than the
+    # slider's 50 under Clip+Blend)
+    for mode, base in (('CLIP', 0), ('CLIP_BLEND', 50)):
+        clip = AT._alpha_mode(mode, 0.5)
+        cpu = _refuses(f'... on a material whose alpha mode is {mode}, '
+                       'under its Clip Threshold', _bi(**shiny), SPECULAR,
+                       prep=clip, **_kw())
+        off = _cpu(_bi(Transp_Specular=0.0, **shiny), clip, **_kw())
+        check(f'{mode}: ... a frame the highlight alone puts pixels in '
+              '(unchanged)', _kept(off, ball) == base
+              and _kept(cpu, ball) > base + 20,
+              f'{_kept(cpu, ball)} kept, {_kept(off, ball)} with the '
+              'Specular term off')
     # the edge is exact: an Alpha under 1 by ANY margin is lifted to 1.0
     # by a saturated highlight alone, which then passes an Alpha
     # Threshold the slider fails (the CPU kept 23 pixels, the pass none)
@@ -392,7 +472,9 @@ def test_a3_the_rule_reads_the_tree_where_the_tree_can_say():
     reads elsewhere on the surface, and the plan outlives the view it
     was made from: a link that is not one number for the whole surface
     is refused from the node's own socket, whatever the sixteen read. A
-    Value node is the constant it is."""
+    Value node is the constant it is. And the tree is read at the nodes
+    that can carry weight under the Surface, through Reroutes and
+    blends -- every one of them, and no other."""
     ball = _ball()
     cpu = _refuses('a Transparency Fresnel wired to a mask the probe does '
                    'not see', _bi(*_MASK, Transp_Specular=0.0,
@@ -401,8 +483,20 @@ def test_a3_the_rule_reads_the_tree_where_the_tree_can_say():
     n = int(ball.sum())
     check('... which the CPU applies on the mask\'s pixels (unchanged)',
           0 < n - _kept(cpu, ball) < 16, f'{n - _kept(cpu, ball)} dropped')
-    _refuses('a Transparency Specular wired to that mask, at Alpha 0.3',
-             _bi(*_MASK, Opacity=0.3, links={'Transp Specular': ['x4', 0]}),
+    shiny = dict(Opacity=0.3, Specular_Level=2.0, Glossiness=20.0)
+    cpu = _refuses('a Transparency Specular wired to that mask, at Alpha '
+                   '0.3', _bi(*_MASK, links={'Transp Specular': ['x4', 0]},
+                              **shiny), SPECULAR, **_kw())
+    off = _cpu(_bi(Transp_Specular=0.0, **shiny), **_kw())
+    check('... which the CPU applies where the mask meets the highlight '
+          '(unchanged)', _kept(cpu, ball) > _kept(off, ball),
+          f'{_kept(cpu, ball)} kept, {_kept(off, ball)} with the Specular '
+          'term off')
+    # (review) a wired socket is read by its WIRE: the number the socket
+    # holds beside the wire is not read by anything
+    _refuses('... the same wire into a socket whose own number is 0',
+             _bi(*_MASK, Transp_Specular=0.0,
+                 links={'Transp Specular': ['x4', 0]}, **shiny),
              SPECULAR, **_kw())
     _refuses('a Transparency Fresnel fed by a Value node at 2',
              _bi(_value(2.0), Transp_Specular=0.0,
@@ -427,6 +521,30 @@ def test_a3_the_rule_reads_the_tree_where_the_tree_can_say():
              P._tree(P._mix(plain, fres, fac_link=['gt', 0]), plain, fres,
                      P._GEO, P._SEP, P._gt(-0.5)),
              'differ in bi_transp_fresnel', **_kw())
+    # (review) ... and the tree is read at every node that carries
+    # weight, wherever it stands in the node table: a wired Fresnel on
+    # ONE side of a Mix Shader at 0.5 (3 pixels apart, either way round)
+    wired = _bi_node('pa', Transp_Specular=0.0,
+                     links={'Transp Fresnel': ['x4', 0]})
+    for label, a, b in (('the second side', plain, wired),
+                        ('the first side', wired, plain)):
+        _refuses(f'Mix Shader at 0.5 with a wired Transparency Fresnel on '
+                 f'{label}', P._tree(P._mix(a, b), a, b, *_MASK), FRESNEL,
+                 **_kw())
+    # (review) ... and ONLY there. A node that hands the Surface nothing
+    # has no say at any pixel, whatever is wired into it: the side a
+    # held Fac drops, a node left in the tree unconnected. Both were
+    # refused by this change's first form, with frames that were right
+    _agrees('Mix Shader at Fac 0, which drops the node with the wired '
+            'Fresnel (unchanged)',
+            P._tree(P._mix(plain, wired, 0.0), plain, wired, *_MASK),
+            **_kw())
+    _refuses('Mix Shader at Fac 1, which keeps it',
+             P._tree(P._mix(plain, wired, 1.0), plain, wired, *_MASK),
+             FRESNEL, **_kw())
+    _agrees('a Halcyon Shader on the Surface, a Blender Internal node with '
+            'a wired Fresnel left unconnected beside it (unchanged)',
+            P._lone(P._master('m'), wired, *_MASK), **_kw())
     # ---- the reading itself: (the Fresnel replaces, the Specular lifts)
     def surf(fresnel=0.0, spectra=0.0):
         return types.SimpleNamespace(
@@ -470,8 +588,50 @@ def test_a3_the_rule_reads_the_tree_where_the_tree_can_say():
             ('a link of that name on another kind of node',
              terms(surf(), P._lone(dict(P._master('m'), inputs=[
                  P._sk('Transp Fresnel', 'VALUE', 0.0, ['x4', 0])]),
-                 *_MASK)), (False, False))):
+                 *_MASK)), (False, False)),
+            ('a wired Fresnel on the side a Mix Shader at Fac 0 drops',
+             terms(surf(), P._tree(P._mix(plain, wired, 0.0), plain, wired,
+                                   *_MASK)), (False, False)),
+            ('... on the side it keeps at Fac 1',
+             terms(surf(), P._tree(P._mix(plain, wired, 1.0), plain, wired,
+                                   *_MASK)), (True, False)),
+            ('... on a node the Surface is not wired to',
+             terms(surf(), P._lone(P._master('m'), wired, *_MASK)),
+             (False, False))):
         check(f'the reading: {label}', got == want, f'{got}')
+    # ---- which sliders are wired, and on which nodes
+    sockets = GS._bi_wired_sockets
+    rr2 = {'id': 'r2', 'bl_idname': 'NodeReroute', 'props': {},
+           'inputs': [P._sk('Input', 'SHADER', None, ['pa', 0])],
+           'outputs': [{'name': 'Output', 'type': 'SHADER'}]}
+    odd = {'id': 'm', 'bl_idname': 'X_FutureBlendNode', 'props': {},
+           'inputs': [P._sk('One', 'SHADER', None, ['pb', 0]),
+                      P._sk('Two', 'SHADER', None, ['pa', 0])],
+           'outputs': [{'name': 'Shader', 'type': 'SHADER'}]}
+    every = _bi(*_MASK, links={'Transp Fresnel': ['x4', 0],
+                              'Transp Blend': ['x4', 0],
+                              'Transp Specular': ['x4', 0]})
+    for label, got, want in (
+            ('no graph', sockets(None), set()),
+            ('a node at its defaults', sockets(_bi()), set()),
+            ('all three sliders wired', sockets(every),
+             {'Transp Fresnel', 'Transp Blend', 'Transp Specular'}),
+            ('the Blend alone',
+             sockets(_bi(*_MASK, links={'Transp Blend': ['x4', 0]})),
+             {'Transp Blend'}),
+            ('the Alpha wired is not one of them',
+             sockets(_bi(*_MASK, links={'Opacity': ['x4', 0]})), set()),
+            ('behind a Reroute', sockets(P._tree(rr2, wired, *_MASK)),
+             {'Transp Fresnel'}),
+            ('under a blend node nobody listed',
+             sockets(P._tree(odd, plain, wired, *_MASK)),
+             {'Transp Fresnel'}),
+            ('on the side a Max Blend at Mix Amount 0 drops',
+             sockets(P._tree(P._blend(plain, wired, 0.0), plain, wired,
+                             *_MASK)), set()),
+            ('on a node wired to nothing',
+             sockets(P._lone(P._master('m'), wired, *_MASK)), set())):
+        check(f'the wired sliders: {label}', got == want, f'{sorted(got)}')
 
 
 # ------------------------------------------------- (B) what did not move
@@ -480,8 +640,11 @@ def test_a3_the_rule_reads_the_tree_where_the_tree_can_say():
 def test_b1_what_the_chain_does_carry_still_shades_on_the_driver():
     """A constant Alpha is one number on both devices and passes the
     threshold identically: the Screen Door chain carries it, as before.
-    So does every material on which the two terms are inert -- by the
-    CPU's own arithmetic, not by a sample."""
+    So does every material on which the two terms are inert by the
+    CPU's own arithmetic -- an alpha of exactly 1, a model that lights
+    nothing, a panel that is off -- and not because a frame happened to
+    agree. (What the arithmetic stands on, "the Alpha is 1", is the
+    probe's reading, as every number the pass bakes is.)"""
     ball = _ball()
     n = int(ball.sum())
     for pattern in ('BAYER4', 'N64_NOISE'):
@@ -530,15 +693,20 @@ def test_b1_what_the_chain_does_carry_still_shades_on_the_driver():
         _agrees(f'{label} (unchanged)', graph, **kw)
 
 
-def test_b2_the_corner_rates_are_not_asked():
-    """At the Vertex and Face rates, and under a console shading model
-    at any rate, the CPU takes its alpha from the albedo pass, which
-    runs the Alpha Threshold and the alpha law and neither of these two
-    terms (the corner road's own open item, older than this). Both
-    devices stipple the Alpha slider there, so the pass is the CPU's
-    frame and is left on the driver. The day the corner road is given
-    the terms, the "where the CPU does not apply" checks below fail --
-    and the gate must ask those rates as well."""
+def test_b2_the_corner_road_is_not_asked():
+    """On the corner road -- the Vertex and Face rates, and at any rate
+    the shading models whose combine needs the light and the albedo
+    apart -- the CPU takes its alpha from the albedo pass, which runs
+    the Alpha Threshold and the alpha law and neither of these two terms
+    (that road's own open item, older than this). Both devices stipple
+    the Alpha slider there, so the pass is the CPU's frame and is left
+    on the driver. The day the corner road is given the terms, the
+    "where the CPU does not apply" checks below fail -- and the gate
+    must ask those rates as well.
+
+    (review) Not every console shading model is on that road: the two
+    console LIGHT UNITS, GX and the DS's, shade per pixel at the Pixel
+    rate, where the CPU does apply the terms and the gate asks."""
     ball = _ball()
     n = int(ball.sum())
     for label, rate, model in CORNER:
@@ -559,18 +727,25 @@ def test_b2_the_corner_rates_are_not_asked():
               '(unchanged)', 0 < _kept(cpu, ball) < n
               and np.array_equal(cpu[..., 3], flat[..., 3]),
               f'{_kept(cpu, ball)} of {n} kept')
+    for model in ('GX_LIGHT', 'DS_FIXED'):
+        cpu = _refuses(f'{model} at the Pixel rate (a light unit: the '
+                       'pixel road): Transparency Fresnel 2.0', _fresnel(),
+                       FRESNEL, **_kw('PIXEL', model))
+        check(f'{model}: ... where the CPU does apply it (unchanged)',
+              0 < _kept(cpu, ball) < n, f'{_kept(cpu, ball)} of {n} kept')
 
 
-def test_b3_the_gate_asks_the_opaque_pass_alone():
-    """One probe serves three kinds of pass, and the gate is about one.
-    A transparent LAYER emits both terms and composites its alpha (an
-    ulp is an ulp); a ray HIT's alpha is coverage, and a hit never
-    stipples. Neither is asked, whatever else is true of the material:
-    a refusal of a hit pass would take the frame of every mirror that
-    can see such a material, on or off screen. A material no pixel shows
-    is probed over its own triangles and its OPAQUE pass is asked all
-    the same -- left without a pass, by name, at no cost to the frame,
-    and refused the first frame that shows it (test_d1)."""
+def test_b3_each_kind_of_pass_is_asked_its_own_question():
+    """One probe serves three kinds of pass. The OPAQUE pass carries
+    neither term, and is asked whether one is there. A transparent LAYER
+    emits both from the bake, and is asked only whether the bake can be
+    right: a slider that is one number is, a wired one is not. A ray
+    HIT's alpha is coverage, and a hit never stipples: it is asked
+    nothing, and a refusal there would take the frame of every mirror
+    that can see such a material, on or off screen. A material no pixel
+    shows is probed over its own triangles and its opaque pass is asked
+    all the same -- left without a pass, by name, at no cost to the
+    frame, and refused the first frame that shows it (test_d1)."""
     for label, graph, token in (
             ('a Transparency Fresnel', _fresnel(), FRESNEL),
             ('a Transparency Specular at Alpha 0.3', _bi(Opacity=0.3),
@@ -605,6 +780,35 @@ def test_b3_the_gate_asks_the_opaque_pass_alone():
         check(f'{mode}, a Transparency Specular at Alpha 0.3: a layer pass '
               'is not asked (unchanged)', bake is not None
               and bake.get('bi_spectra') == 1.0, why[:100])
+        # (review) ... but a WIRED slider is not what a layer bakes
+        for name, graph in (
+                ('Transparency Fresnel',
+                 _bi(*_MASK, Transp_Specular=0.0,
+                     links={'Transp Fresnel': ['x4', 0]})),
+                ('Transparency Blend',
+                 _fresnel(*_MASK, links={'Transp Blend': ['x4', 0]})),
+                ('Transparency Specular',
+                 _bi(*_MASK, Opacity=0.3,
+                     links={'Transp Specular': ['x4', 0]}))):
+            bake, why = _probe(graph, layer=True, **_kw(transparency=mode))
+            check(f'{mode}, a wired {name}: the layer pass is refused, by '
+                  'the slider\'s name', bake is None
+                  and f"node's {name} is wired" in why, why[:110])
+            bake, why = _probe(graph, secondary=True,
+                               **_kw(transparency=mode))
+            check(f'{mode}, a wired {name}: a hit pass is not asked '
+                  '(unchanged)', bake is not None, why[:100])
+        # ... and a wire nothing reads is no reason: the Blend shapes a
+        # Fresnel that is off, the Specular lifts an alpha that is 1
+        for label, graph in (
+                ('a wired Blend under a Transparency Fresnel of 0',
+                 _bi(*_MASK, Transp_Specular=0.0,
+                     links={'Transp Blend': ['x4', 0]})),
+                ('a wired Specular at Alpha 1',
+                 _bi(*_MASK, links={'Transp Specular': ['x4', 0]}))):
+            bake, why = _probe(graph, layer=True, **_kw(transparency=mode))
+            check(f'{mode}, {label}: the layer pass is not refused '
+                  '(unchanged)', bake is not None, why[:100])
 
 
 # -------------------------------------------------- (C) outside Screen Door
@@ -637,10 +841,10 @@ def test_c1_the_opaque_pass_of_the_blended_modes():
                  _bi(*_MASK, Transp_Specular=0.0,
                      links={'Transp Fresnel': ['x4', 0]}), OPAQUE,
                  **_kw(transparency=mode))
-        # a see-through material is not asked: no fragment of it is in
-        # the opaque pass, its layers carry the term, and a refusal
-        # would leave it without a pass in the plan (which the real-time
-        # road reads as a material it cannot draw)
+        # a see-through material's opaque pass is not asked: no
+        # fragment of it is in that pass, so its alpha there is in no
+        # picture, and a refusal would only name the material for a
+        # pass it never draws. Its layers emit the term
         flag = _exported(_fresnel())
         _agrees(f'{mode}: the same material flagged see-through, as an '
                 'export flags it (unchanged)', _fresnel(), prep=flag,
@@ -661,6 +865,56 @@ def test_c1_the_opaque_pass_of_the_blended_modes():
                 '(unchanged)', _fresnel(), **_kw('VERTEX',
                                                  transparency=mode))
     note(f'the Ball is {n} pixels at {P.W} x {P.H}')
+
+
+def test_c2_a_layer_bakes_a_slider_that_is_one_number():
+    """(review) The layers of a see-through material emit both terms --
+    from the BAKE: the Fresnel, its Blend and the Specular slider as one
+    number each for the material, read at sixteen fragments. A slider
+    wired to a texture or a mask is another number at another pixel, and
+    where the sixteen happened to read one, the layers drew that one
+    everywhere: an EXPORTED material (the exporter flags a wired
+    Transparency Fresnel see-through) under the default transparency
+    mode, 1.11 from the CPU's frame on 22 pixels of the Ball, and for a
+    wired Transparency Specular 1.84 on 33. Older than this change,
+    which had said of such a material that its layers carry the term.
+    The layers of a material with a wired slider shade on the CPU now,
+    by the slider's name; the opaque frame keeps its driver."""
+    shiny = dict(Opacity=0.3, Specular_Level=2.0, Glossiness=20.0)
+    wired = (
+        ('Transparency Fresnel',
+         _bi(*_below(-0.7), Transp_Specular=0.0,
+             links={'Transp Fresnel': ['x4', 0]})),
+        ('Transparency Blend',
+         _fresnel(*_below(-0.7), links={'Transp Blend': ['x4', 0]})),
+        ('Transparency Specular',
+         _bi(*_below(-0.6), links={'Transp Specular': ['x4', 0]}, **shiny)))
+    for name, graph in wired:
+        why = _alpha_reason(graph)
+        check(f'an export flags a material with a wired {name} see-through '
+              '(unchanged)', why is not None, str(why))
+    for mode in ('SORTED', 'ABUFFER'):
+        for name, graph in wired:
+            _layers_refused(f'{mode}: a see-through material whose {name} '
+                            'is wired to a mask the probe does not see',
+                            graph, name, **_kw(transparency=mode))
+        # one number is what a layer bakes: unwired, or a Value node
+        for label, graph in (
+                ('Transparency Fresnel 2.0', _fresnel()),
+                ('Alpha 0.3 under a strong highlight, as the node is '
+                 'added', _bi(**shiny)),
+                ('a Transparency Fresnel fed by a Value node at 2',
+                 _bi(_value(2.0), Transp_Specular=0.0,
+                     links={'Transp Fresnel': ['val', 0]}))):
+            prep = _exported(graph)
+            _agrees(f'{mode}: {label}, see-through (unchanged)', graph,
+                    prep=prep, **_kw(transparency=mode))
+            plans = _plans(graph, prep, **_kw(transparency=mode))
+            check(f'{mode}: ... its layers on the driver (unchanged)',
+                  bool(plans) and all(
+                      [q[0] for q in (atl.get('__layers') or ())] == [1]
+                      and not atl.get('__layers_why') for atl in plans),
+                  str([atl.get('__layers_why') for atl in plans])[:120])
 
 
 # ---------------------------------------------------------- (D) the plan
@@ -725,23 +979,43 @@ def test_d1_a_plan_is_good_for_the_alpha_it_was_made_for():
     # material leaves it without a pass, by name, and keeps the frame on
     # the driver; the first frame that shows it plans again and refuses
     g = _fresnel()
-    hidden = _plans(g, _aside, **_kw())
-    _c, _g, v0 = P._pair(g, prep=_aside, **_kw())
-    check('Screen Door: off screen, a Transparency Fresnel material does '
-          'not cost the frame its driver, and is named',
-          v0.get('engaged') is True and bool(hidden) and all(
-              FRESNEL in str((a.get('__unplanned') or {}).get(1))
-              for a in hidden),
-          f'engaged {v0.get("engaged")}, '
-          f'{str([a.get("__unplanned") for a in hidden])[:90]}')
-    cpu, gpu, v, hits = _then((g, _aside), (g, None), **_kw())
-    why = str(v.get('why') or '')
-    check('... and the first frame that shows it is refused by name, not '
-          'drawn from that plan', v.get('engaged') is False
-          and FRESNEL in why and hits == 0,
-          f'engaged {v.get("engaged")}, {hits} plan hit(s) {why[:80]}')
-    check('... the CPU\'s frame, bit for bit', np.array_equal(cpu, gpu),
-          f'{float(np.abs(gpu - cpu).max()):.3g} apart')
+    for mode, token in (('STIPPLE', FRESNEL), ('SORTED', OPAQUE),
+                        ('ABUFFER', OPAQUE)):
+        kw = _kw(transparency=mode)
+        hidden = _plans(g, _aside, **kw)
+        c0, g0, v0 = P._pair(g, prep=_aside, **kw)
+        check(f'{mode}: off screen, a Transparency Fresnel material does '
+              'not cost the frame its driver, and is named',
+              v0.get('engaged') is True
+              and float(np.abs(g0 - c0).max()) <= TOL and bool(hidden)
+              and all(token in str((atl.get('__unplanned') or {}).get(1))
+                      for atl in hidden),
+              f'engaged {v0.get("engaged")}, '
+              f'{str([atl.get("__unplanned") for atl in hidden])[:90]}')
+        cpu, gpu, v, hits = _then((g, _aside), (g, None), **kw)
+        why = str(v.get('why') or '')
+        check(f'{mode}: ... and the first frame that shows it is refused '
+              'by name, not drawn from that plan', v.get('engaged') is False
+              and token in why and hits == 0,
+              f'engaged {v.get("engaged")}, {hits} plan hit(s) {why[:80]}')
+        check(f'{mode}: ... the CPU\'s frame, bit for bit',
+              np.array_equal(cpu, gpu),
+              f'{float(np.abs(gpu - cpu).max()):.3g} apart')
+    # the transparency mode: Transparency None's plan (the gate asks
+    # nothing there) is not Screen Door's
+    with fakedevice.installed():
+        GS._PLAN_CACHE.clear()
+        try:
+            _i, v1 = P._render({1: g}, 'GPU', **_kw(transparency='NONE'))
+            hits = GS.PLAN_STATS['hit']
+            _i, v2 = P._render({1: g}, 'GPU', **_kw())
+            hits = GS.PLAN_STATS['hit'] - hits
+        finally:
+            GS._PLAN_CACHE.clear()
+    check('Transparency None\'s plan is not served to Screen Door',
+          v1.get('engaged') is True and v2.get('engaged') is False
+          and FRESNEL in str(v2.get('why')) and hits == 0,
+          f'{v1.get("engaged")} / {v2.get("engaged")}, {hits} plan hit(s)')
     # the rate: the Vertex rate's plan (test_b2) is not the Pixel rate's
     with fakedevice.installed():
         GS._PLAN_CACHE.clear()

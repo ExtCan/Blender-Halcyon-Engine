@@ -124,11 +124,11 @@ def emission_route_refusal(idname):
 #: Alpha slider by a Fresnel of the view angle, and Transparency >
 #: Specular lifts the alpha toward 1 by the highlight's own light. The
 #: frame pass carries both in its transparent LAYERS, where an alpha is
-#: composited and an ulp is an ulp. Its OPAQUE pass carries neither: the
-#: Screen Door chain is built from the Opacity alone
-#: (material._stipple_alpha_lines), and outside Screen Door the pass
-#: writes no alpha at all. Nothing refused such a material, so the frame
-#: engaged and drew another picture (_probe_material has the numbers).
+#: composited. Its OPAQUE pass carries neither: the Screen Door chain is
+#: built from the Opacity alone (material._stipple_alpha_lines), and
+#: outside Screen Door the pass writes no alpha at all. Nothing refused
+#: such a material, so the frame engaged and drew another picture
+#: (_probe_material has the numbers).
 #:
 #: Refused, not emitted, under Screen Door: the alpha there is kept or
 #: dropped WHOLE against an ordered threshold, and both terms are the
@@ -139,6 +139,11 @@ def emission_route_refusal(idname):
 #: 1920 x 1080, 1,625 of the demo Ball's 136,529 pixels under a
 #: Transparency Fresnel of 2.0 and 495 under the Specular term. It is
 #: the rule a per-pixel Opacity under Screen Door already has, below.
+#: (A layer pass is not free of hard compares either: under an Alpha
+#: Threshold or an Alpha Clip law it tests the same driver-computed
+#: alpha, as it does for a linked Opacity. That is the layer road's
+#: standing rule for every per-pixel alpha and is left as it was; the
+#: CHANGELOG's "Not right yet" has the count.)
 BI_FRESNEL_STIPPLE_REFUSAL = (
     'a Transparency Fresnel under Screen Door is a keep/drop cliff (the '
     "Blender Internal node's Fresnel of the view angle replaces the alpha "
@@ -154,6 +159,48 @@ BI_FRESNEL_OPAQUE_REFUSAL = (
     "the material's Transparency Fresnel replaces its alpha in the opaque "
     'pass, and the frame pass writes no alpha of its own outside Screen '
     'Door -- this material shades on the CPU exactly')
+#: the Blender Internal node's three Transparency sliders, by socket
+#: identifier, with the words a refusal calls each by
+BI_TRANSPARENCY_SOCKETS = (('Transp Fresnel', 'Transparency Fresnel'),
+                           ('Transp Blend', 'Transparency Blend'),
+                           ('Transp Specular', 'Transparency Specular'))
+
+
+def bi_layer_wired_refusal(name):
+    """Why a transparent-LAYER pass of a Blender Internal material one
+    of whose Transparency sliders is wired is not planned, by that
+    slider's name. A layer pass emits the Fresnel and the Specular term
+    from the BAKE: one number each for the material, read at sixteen
+    fragments. Wired to a texture or a mask the slider is another number
+    at another pixel, and the layers drew the sampled one everywhere."""
+    return (f"the Blender Internal node's {name} is wired to something "
+            'that is not one number for the surface (a texture, a mask), '
+            'and a layer pass bakes that slider as one number for the '
+            "material -- this material's layers shade on the CPU exactly")
+
+
+def _bi_wired_sockets(graph):
+    """The Transparency sliders (BI_TRANSPARENCY_SOCKETS, by identifier)
+    that a Blender Internal node of `graph` has wired to anything that
+    is not ONE number for the whole surface. Read from the tree alone.
+
+    The nodes asked are the ones that can carry weight under the Surface
+    (material.weighted_leaves: a node wired to nothing, or on the side a
+    held Fac drops, has no say at any pixel) with their Transparency
+    panel on (off, the node reads none of the three). One number is an
+    unlinked socket or one fed by a Value node (material._held_constant);
+    a texture or a mask is whatever it reads elsewhere."""
+    from .material import _held_constant, _socket, weighted_leaves
+    nodes = (graph or {}).get('nodes', {}) or {}
+    wired = set()
+    for node in weighted_leaves(graph):
+        if node.get('bl_idname') != 'HALCYON_BIMaterialNode' \
+                or not (node.get('props') or {}).get('use_transparency'):
+            continue
+        for ident, _name in BI_TRANSPARENCY_SOCKETS:
+            if not _held_constant(nodes, _socket(node, ident))[0]:
+                wired.add(ident)
+    return wired
 
 
 def _bi_alpha_terms(surf, graph):
@@ -163,25 +210,17 @@ def _bi_alpha_terms(surf, graph):
 
     Two readings, either one enough. The probed surface: the CPU's own
     tests, `bi_transp_fresnel != 0` and `bi_spectra > 0`
-    (render.shade_batch), on the fragments the probe holds. And the
-    tree, for what sixteen fragments cannot say: a socket of a Blender
-    Internal node (its Transparency panel on -- off, the node reads none
-    of the three sliders) wired to anything that is not ONE number for
-    the whole surface (material._held_constant: unlinked, or a Value
-    node). A texture or a mask is whatever it reads elsewhere, and the
-    plan outlives the view it was probed from."""
-    from .material import _held_constant, _socket
-    fresnel = bool(np.any(np.asarray(surf.bi_transp_fresnel) != 0.0))
-    specular = bool(np.any(np.asarray(surf.bi_spectra) > 0.0))
-    nodes = (graph or {}).get('nodes', {}) or {}
-    for node in nodes.values():
-        if node.get('bl_idname') != 'HALCYON_BIMaterialNode' \
-                or not (node.get('props') or {}).get('use_transparency'):
-            continue
-        fresnel = fresnel or not _held_constant(
-            nodes, _socket(node, 'Transp Fresnel'))[0]
-        specular = specular or not _held_constant(
-            nodes, _socket(node, 'Transp Specular'))[0]
+    (render.shade_batch), on the fragments the probe holds -- under a
+    blend of shader nodes that is the WEIGHED term, so a node without
+    weight is not in it. And the tree, for what sixteen fragments cannot
+    say: a slider wired to anything that is not one number
+    (_bi_wired_sockets), which is whatever it reads elsewhere, on a
+    surface the plan will be asked to draw from other views."""
+    wired = _bi_wired_sockets(graph)
+    fresnel = 'Transp Fresnel' in wired or bool(
+        np.any(np.asarray(surf.bi_transp_fresnel) != 0.0))
+    specular = 'Transp Specular' in wired or bool(
+        np.any(np.asarray(surf.bi_spectra) > 0.0))
     return fresnel, specular
 
 
@@ -621,27 +660,63 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                     'in the opaque pass, and the frame pass carries no '
                     'alpha test outside Screen Door -- this material '
                     'shades on the CPU exactly')
-    if rate == 'PIXEL' and not (layer or secondary) \
+    if rate == 'PIXEL' and not secondary \
             and str(getattr(st, 'transparency', 'SORTED')) != 'NONE':
         # R255 (the Blender Internal node's own alpha: the constants
-        # above _bi_alpha_terms say why these refuse). Asked of the
-        # OPAQUE pass alone -- a layer pass emits both terms, a hit
-        # pass's alpha is coverage -- at the PIXEL rate alone -- the
-        # CPU's corner road takes its alpha from the albedo pass, which
-        # returns before either term (its own open item), so a corner
-        # pass's chain IS the CPU's there -- and never under
+        # above _bi_alpha_terms say why these refuse). Never asked of a
+        # hit pass, whose alpha is coverage; at the PIXEL rate alone --
+        # the CPU's corner road takes its alpha from the albedo pass,
+        # which returns before either term (its own open item), so a
+        # corner pass's chain IS the CPU's there -- and never under
         # Transparency None, which forces alpha to 1 after everything.
+        # The OPAQUE pass carries neither term and is asked whether one
+        # is there at all; a LAYER pass emits both from the bake, and is
+        # asked only whether the bake can be right (below).
         # Measured on the demo Ball at 64 x 48, each frame ENGAGED, on
         # 1.92 too: Screen Door, Transparency Fresnel 2.0 at Alpha 1,
         # alpha 1.0 apart on 66 of 152 pixels (the CPU stipples the
         # Fresnel alpha, the pass stippled the slider); at Blend 1.0 and
         # Alpha 0.3 on 102; Alpha 0.3 with Transparency Specular at the
         # node's default of 1.0 on 6, on 25 under a strong highlight
-        _fresnel, _specular = _bi_alpha_terms(
-            surf, getattr(mat, 'graph', None) if mat is not None else None)
-        if _fresnel and stipple_mode:
+        _graph = getattr(mat, 'graph', None) if mat is not None else None
+        _fresnel, _specular = _bi_alpha_terms(surf, _graph)
+        # alpha = (1 - t) * alpha + t, t from the highlight: inert by
+        # the CPU's own arithmetic where the clamped Opacity is exactly
+        # 1.0 (the sum is 1.0 for every float32 t in 0..1, all
+        # 1,065,353,217 of them: under 1 by any margin, a saturated
+        # highlight still passes an Alpha Threshold the slider fails)
+        # and where no light is evaluated (light_surface returns before
+        # the accumulation for a shadeless model, so there is no
+        # highlight to lift by). "Exactly 1" is the probed fragments'
+        # answer, like every bake of the pass
+        _solid = bool(np.all(np.clip(
+            np.asarray(surf.opacity, np.float32), 0.0, 1.0) >= 1.0))
+        _lifts = _specular and model not in SHADELESS_MODELS \
+            and not _solid
+        if layer:
+            # (review) a layer pass emits the two terms from the BAKE --
+            # s.bi_transp_fresnel, s.bi_transp_blend, s.bi_spectra: one
+            # number each, read at sixteen fragments -- so a slider
+            # wired to a texture or a mask was the sampled number at
+            # every pixel. An exported material whose Transparency
+            # Fresnel was wired to a mask the sixteen did not see
+            # engaged with its layers on the driver, 1.11 from the CPU's
+            # frame on 22 pixels of the demo Ball; a wired Transparency
+            # Specular, 1.84 on 33; a wired Blend under Fresnel 2.0,
+            # 1.11 on 22 (on 1.92 too). Refused from the socket, by its
+            # name: the layers shade on the CPU and the opaque plan is
+            # kept. The Blend is read only where a Fresnel reads it, the
+            # Specular only where it can lift
+            _wired = _bi_wired_sockets(_graph)
+            for _ident, _name in BI_TRANSPARENCY_SOCKETS:
+                if _ident in _wired and (
+                        _ident == 'Transp Fresnel'
+                        or (_ident == 'Transp Blend' and _fresnel)
+                        or (_ident == 'Transp Specular' and _lifts)):
+                    return None, None, bi_layer_wired_refusal(_name)
+        elif _fresnel and stipple_mode:
             return None, None, BI_FRESNEL_STIPPLE_REFUSAL
-        if _fresnel:
+        elif _fresnel:
             # Sorted Blend, A-Buffer: the pass says alpha 1.0 at every
             # covered pixel on the strength of the Alpha slider being
             # inert (the gate above), and the Fresnel REPLACES the
@@ -649,29 +724,20 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
             # the pass wrote 1.0 on all 152 pixels. A see-through
             # material is not asked: no fragment of it is in the opaque
             # pass (a Blender Internal node is never on the punch-through
-            # road, scene.clip_socket), its layers carry the term, and a
-            # refusal here would leave it without a pass in the plan. An
-            # export flags a Transparency Fresnel see-through
-            # (export._alpha_reason); a scene built by hand may not
+            # road, scene.clip_socket), so that pass's alpha of it is in
+            # no picture, and a refusal would only name it for a pass it
+            # never draws. Its layers are asked above. An export flags a
+            # Transparency Fresnel see-through (export._alpha_reason); a
+            # scene built by hand may not
             from ..core.scene import material_see_through
             if mat is None or material_see_through(mat) is None:
                 return None, None, BI_FRESNEL_OPAQUE_REFUSAL
-        if _specular and stipple_mode:
-            # alpha = (1 - t) * alpha + t, t from the highlight: inert
-            # by the CPU's own arithmetic where the clamped Opacity is
-            # exactly 1.0 (the sum is 1.0 for every t in 0..1, in
-            # float32 too: under it by any margin, a saturated highlight
-            # still passes an Alpha Threshold the slider fails) and
-            # where no light is evaluated (light_surface returns before
-            # the accumulation for a shadeless model, so there is no
-            # highlight to lift by). Everywhere else the highlight
-            # decides which pixels the stipple keeps. (Outside Screen
-            # Door the inert gate above holds the Opacity within 0.0001
-            # of 1, and the term can only move it nearer.)
-            _solid = bool(np.all(np.clip(
-                np.asarray(surf.opacity, np.float32), 0.0, 1.0) >= 1.0))
-            if model not in SHADELESS_MODELS and not _solid:
-                return None, None, BI_SPECULAR_STIPPLE_REFUSAL
+        elif _lifts and stipple_mode:
+            # wherever the Specular term can lift, the highlight decides
+            # which pixels the stipple keeps. (Outside Screen Door the
+            # inert gate above holds the Opacity within 0.0001 of 1, and
+            # the term can only move it nearer.)
+            return None, None, BI_SPECULAR_STIPPLE_REFUSAL
     # (R213: Opacity is a per-pixel socket now -- a linked chain is
     # emitted and both devices threshold the same per-pixel alpha; an
     # opacity varying WITHOUT a granted chain still refuses through the

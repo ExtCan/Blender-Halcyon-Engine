@@ -31,11 +31,11 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   are `tests/test_r255_realtime.py` (82 tests),
   `tests/test_r255_principled.py` (17 tests),
   `tests/test_r255_alpha_threshold.py` (11 tests) and
-  `tests/test_r255_bi_alpha.py` (8 tests), registered in
+  `tests/test_r255_bi_alpha.py` (9 tests), registered in
   `tests/run_all.py`. The whole suite on this tree:
-  16,538 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,628 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,570 checks in all; fifteen of them are the GLSL reference
+  before (16,660 checks in all; fifteen of them are the GLSL reference
   compiler's, and are notes on a machine without one).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
@@ -43,9 +43,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   reviewed before it was called done, and what the review showed is fixed
   here), "What reading the fixes found" (the fixes were reviewed too), "The
   Alpha Threshold at every shading rate" (the one question those readings
-  left open, answered), "The Blender Internal node's alpha in the opaque
-  pass" (an item that measuring that answer turned up, closed), "What
-  changes when you update" and "Not right yet".
+  left open, answered), "The Blender Internal node's own alpha" (an item
+  that measuring that answer turned up, closed, and what a reading of the
+  fix found), "What changes when you update" and "Not right yet".
   The numbers were measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
@@ -667,16 +667,17 @@ seventeen mutants of the change fails one of them).
   the signature (for the two alpha modes that read it), with the
   see-through flag the gate above asks.
 
-#### The Blender Internal node's alpha in the opaque pass (Device: GPU)
+#### The Blender Internal node's own alpha (Device: GPU)
 
 Measuring the threshold turned up one more disagreement between the two
 devices, filed under "Not right yet": a Transparency Fresnel material under
 Screen Door was another picture on Device: GPU at the Pixel rate. It is
 closed, with what stood beside it, by refusals: such a material shades on
-the CPU, by name, and the two devices draw one frame.
-`tests/test_r255_bi_alpha.py` holds it (8 tests, 139 checks: 77 fail on the
-tree before, the other 62 pin what did not move, and each of 22 mutants of
-the change fails one of them).
+the CPU, by name, and the two devices draw one frame. The fix was read by a
+second pair of eyes before it was called done, and what that found is at
+the end of this section. `tests/test_r255_bi_alpha.py` holds all of it (9
+tests, 229 checks: 134 fail on the tree before, the other 95 pin what did
+not move, and each of 41 mutants of the change fails one of them).
 
 - **What was wrong.** The Blender Internal Material node has two alpha terms
   of its own, both Blender 2.79's: Transparency > Fresnel replaces the Alpha
@@ -725,10 +726,12 @@ the change fails one of them).
   material whose Alpha is under 1 (`Transparency Specular under Screen Door
   is a keep/drop cliff`). Under Sorted Blend and A-Buffer: a Transparency
   Fresnel on a material the split leaves in the opaque pass (`Transparency
-  Fresnel replaces its alpha in the opaque pass`). A socket wired to a
-  texture or a mask is refused from the node itself, whatever the frame
+  Fresnel replaces its alpha in the opaque pass`). A slider wired to a
+  texture or a mask is read from the node itself, whatever the frame
   probe's sixteen fragments read there (a mask on 11 of the Ball's pixels is
-  missed by all sixteen); a Value node is the constant it is.
+  missed by all sixteen); a Value node is the constant it is, and a node
+  that hands the Surface nothing -- one left unconnected, or on the side a
+  held Fac drops -- has no say.
 - **What still shades on the card.** A constant Alpha with Transparency
   Specular at 0: one number on both devices, which passes the threshold
   identically (50 of 152 pixels kept by both). The node at Alpha 1, where
@@ -737,14 +740,19 @@ the change fails one of them).
   fails, on 23 pixels. A Shadeless material, which has no highlight. The
   Transparency panel off. Everything under Transparency None. A see-through
   material's layers under Sorted Blend and A-Buffer, where both terms are
-  emitted and an alpha is composited. A hit pass: a mirror still sees such
-  a material.
-- **The Vertex and Face rates are not asked.** There, and under a console
-  shading model at any rate, the CPU takes its alpha from the albedo pass,
-  which applies neither term (the Edge Opacity item under "Not right yet").
-  Both devices stipple the Alpha slider, the pass is the CPU's frame, and it
-  stays on the card. The tests pin that agreement: the day that road is
-  given the terms they fail, and the gate must ask those rates as well.
+  emitted and an alpha is composited -- from sliders that are one number
+  each (a wired one: below). A hit pass: a mirror still sees such a
+  material.
+- **The Vertex and Face rates are not asked.** There, and at any rate under
+  a shading model whose combine runs on that road, the CPU takes its alpha
+  from the albedo pass, which applies neither term (the Edge Opacity item
+  under "Not right yet"). Both devices stipple the Alpha slider, the pass is
+  the CPU's frame, and it stays on the card. The tests pin that agreement:
+  the day that road is given the terms they fail, and the gate must ask
+  those rates as well. (Two console shading models are not on that road:
+  the GX and DS light units have no combine and shade per pixel at the
+  Pixel rate, where the CPU applies the terms and the pass is refused like
+  any other.)
 - **How it was checked.** A matrix was rendered on both devices before and
   after: four transparency modes, six rate and model rows, fourteen
   settings of the node, each built by hand and flagged as an export flags
@@ -757,6 +765,43 @@ the change fails one of them).
   Alpha Clip and a Clip+Blend material at Alpha 0.6, above a Clip Threshold
   of 0.5, where the law forces the alpha to 1 with or without the
   highlight's lift; the rule does not try to prove that it must).
+- **What a reading of the fix found: the layers, where a slider is wired.**
+  The fix said of a see-through material that its layers carry the two
+  terms. They do, from the bake: the Fresnel, its Blend and the Specular
+  slider as one number each for the material, read at sixteen fragments. A
+  slider wired to a texture or a mask is another number at another pixel,
+  and where the sixteen read one, the layers drew that one everywhere. An
+  exported material under Sorted Blend, the default mode, with its
+  Transparency Fresnel wired to a mask the sixteen did not see: 1.11 from
+  the CPU's frame on 22 pixels of the Ball; a wired Transparency Specular,
+  1.84 on 33; a wired Blend under Fresnel 2.0, 1.11 on 22. On 1.92.0 too.
+  The layers of such a material shade on the CPU now, by the slider's name
+  (`the Blender Internal node's Transparency Fresnel is wired to something
+  that is not one number for the surface`), and the opaque frame keeps its
+  card. A wire nothing reads is no reason: a wired Blend under a Fresnel of
+  0, a wired Specular at Alpha 1.
+- **... two refusals of frames that were right.** The first form of the fix
+  read a wired slider on every Blender Internal node of the tree: on one
+  left unconnected beside the material's real shader, and on the side a
+  Mix Shader at Fac 0 drops. Neither has weight at any pixel, and both
+  frames had been the CPU's. The tree is read at the nodes that can carry
+  weight under the Surface, through Reroutes and blends, and only there.
+- **... and what the tests did not hold.** Six mutants of the gate passed
+  every check: the Specular refusal skipping a material flagged
+  see-through (the case an export produces: alpha 1.0 apart on 25 pixels),
+  or one under the punch-through law, which reads the lifted alpha (an
+  Alpha of 0.3 under a Clip Threshold of 0.5 is absent but for the
+  highlight: 39 pixels on an Alpha Clip material, 30 on a Clip+Blend one);
+  the opaque-pass refusal skipping a material no pixel showed when the plan
+  was made; the tree read at one node only (a wired Fresnel on one side of
+  a Mix Shader: 3 pixels); a wire read only where the socket's own number
+  was above 0. Each has its rows now. Three sentences were wrong and are
+  corrected here: which console shading models the corner road covers
+  (above), what a refusal of a see-through material's opaque pass would
+  cost (nothing but a name in the plan: no fragment of it is in that pass),
+  and the way back to the card (below: Alpha 1 does not help a Fresnel).
+  What the reading found that is older than this and not about these two
+  terms is under "Not right yet".
 
 #### What changes when you update
 
@@ -808,8 +853,8 @@ the change fails one of them).
   look the GPU device drew under Decal (Nintendo DS), Decal by texel alpha
   or Blend by texel alpha (N64) gets the CPU device's picture. Link the
   image's Alpha to Opacity for the cut-out.
-- **A see-through Blender Internal material under Screen Door on Device:
-  GPU.** At the Pixel shading rate, a Blender Internal Material node (a
+- **A see-through Blender Internal material on Device: GPU.** Under Screen
+  Door at the Pixel shading rate, a Blender Internal Material node (a
   material from an imported 2.79 file) with its Transparency panel on shades
   on the CPU where its frame shaded on the card, if its Transparency Fresnel
   is not 0, or if its Alpha is under 1 with Transparency Specular above 0.
@@ -818,13 +863,18 @@ the change fails one of them).
   CPU device's picture -- the Fresnel alpha and the opaque highlights were
   never in the card's stipple, so the card kept or dropped other pixels --
   and the CPU's shading time, and the console names the material and the
-  reason. To keep such a material on the card, set Transparency Specular
-  and Transparency Fresnel to 0, or Alpha to 1. Nothing changes road at the
-  Vertex and Face rates, under a console shading model, under Transparency
-  None, or for an exported scene under Sorted Blend and A-Buffer (a scene
-  built by hand that leaves a Transparency Fresnel material in the opaque
-  pass there shades on the CPU, and its frame's alpha is the Fresnel where
-  the card wrote 1). Device: CPU draws what it drew.
+  reason. To keep such a material on the card: Transparency Fresnel at 0,
+  and either Transparency Specular at 0 or Alpha at 1 (Alpha 1 does not
+  help a Fresnel, which replaces it). Nothing changes road at the Vertex
+  and Face rates, under a shading model that combines on the corner road,
+  or under Transparency None. Under Sorted Blend and A-Buffer two things
+  do: a see-through material one of whose three Transparency sliders is
+  wired to a texture or a mask has its LAYERS shaded on the CPU, by name,
+  where they were drawn on the card with one sampled number (the opaque
+  frame stays on the card); and a scene built by hand that leaves a
+  Transparency Fresnel material in the opaque pass shades on the CPU, its
+  frame's alpha the Fresnel where the card wrote 1. Device: CPU draws what
+  it drew.
 - **A moving view on Device: GPU** is drawn by the hardware where the frame
   arms, and may differ from the frame at rest on silhouette pixels and by the
   five glare stages. Turn Real-Time Navigation off to navigate on drafts as
@@ -894,19 +944,27 @@ the change fails one of them).
   linked socket inside a blend, are still held to the probe's sample: where
   the sixteen fragments see one value, the frame engages with it, and the
   plan outlives the view it was made from. A standing risk since 1.92's
-  entry, not closed here.
+  entry, not closed here. Under Screen Door it reaches the Opacity itself:
+  a master shader behind a Reroute, or inside a blend, with its Opacity
+  wired to a mask is not seen as a per-pixel Opacity (which is refused
+  where the node is the Surface's own), and the pass stipples the sampled
+  number -- alpha 1.0 apart on the mask's 11 pixels of the demo Ball, for a
+  Halcyon Shader and a Blender Internal node alike. (The Blender Internal
+  node's three Transparency sliders are read from the tree since the
+  section above; its Alpha is not one of them.)
 - **Edge Opacity does nothing at the Vertex and Face shading rates under
   Screen Door, nor at any rate under a console shading model** (their
-  combine runs on the same corner road). That road's albedo pass runs the
-  Alpha Threshold and the alpha law and returns before every other step of
-  the pixel road's alpha chain: the Edge Opacity blend at the silhouette
-  (the alpha of 12 pixels of the demo Ball differs between the Pixel and
-  the Vertex rate at Edge Opacity 0.1), and the Blender Internal node's
-  Transparency Fresnel (66 pixels), Transparency Specular (6 at Alpha 0.3),
-  Shadows Only (136) and Cast Only (all 152). Under Sorted Blend and
-  A-Buffer such a material is see-through and its layers shade per pixel at
-  every rate, so it is Screen Door's opaque pass that differs. Older than
-  this round, found beside the threshold,
+  combine runs on the same corner road; the GX and DS light units have no
+  combine, and shade per pixel at the Pixel rate). That road's albedo pass
+  runs the Alpha Threshold and the alpha law and returns before every other
+  step of the pixel road's alpha chain: the Edge Opacity blend at the
+  silhouette (the alpha of 12 pixels of the demo Ball differs between the
+  Pixel and the Vertex rate at Edge Opacity 0.1), and the Blender Internal
+  node's Transparency Fresnel (66 pixels), Transparency Specular (6 at
+  Alpha 0.3), Shadows Only (136) and Cast Only (all 152). Under Sorted
+  Blend and A-Buffer such a material is see-through and its layers shade
+  per pixel at every rate, so it is Screen Door's opaque pass that differs.
+  Older than this round, found beside the threshold,
   and left: it is the same question about the CPU's pictures, and more
   than one statement moved (the Edge blend and the Fresnel read the bent
   normal, the catcher the lamps' shadow, the highlight is the light
@@ -915,6 +973,28 @@ the change fails one of them).
   Cast Only material by name at every rate, and at these rates neither
   device applies the Fresnel or the Specular term (at the Pixel rate, where
   the CPU does, the pass refuses those too: the section above).
+- **A transparent layer hard-compares an alpha the driver computes.** Under
+  Sorted Blend and A-Buffer the layers of a Blender Internal material apply
+  its Fresnel and Specular terms on the card and then, with an Alpha
+  Threshold above 0 or on a material whose alpha mode is Alpha Clip, test
+  the result -- as they test a linked Opacity. On the simulator the two
+  devices agree. On a driver a fragment within its latitude of the compare
+  is a layer on one device and none on the other: at 1920 x 1080 under an
+  Alpha Threshold of 0.5, 5,315 of the Ball's 273,055 layer fragments sit
+  within 0.006 of it under Fresnel 2.0 (79 within 0.0001), and 425 under
+  the Specular term at Alpha 0.3. That is the reason the section above
+  gives for refusing under Screen Door. It is left here because it is the
+  layer road's rule for every per-pixel alpha and not these two terms': a
+  decision about the default transparency mode. Found by the reading of
+  that section; the default threshold is 0, where a layer compares nothing.
+- **A blend of two Blender Internal nodes is drawn with the first node's
+  ramps.** Where the CPU blends two master shaders it takes what it cannot
+  blend -- the ramps, the light group, the terminator fixes -- from the
+  heavier side; the frame pass reads them from the first Blender Internal
+  node of the tree. A Mix Shader at 0.8 toward a second node that carries a
+  specular ramp on its Result: 3.1 from the CPU's frame on 83 pixels of the
+  demo Ball, with the frame engaged. Older than 1.93, found by the same
+  reading, and left: it is not about alpha.
 - **A Coded Shader's `discard` does not reach the frame.** The compiler
   returns the discard mask and the node hands it on, but the shading looks
   for it under a key the node evaluator never writes, so no alpha is cut:

@@ -52,8 +52,9 @@ other: a Principled BSDF inside its fences shades on the card where its
 frame shaded on the CPU, and a blend of shader nodes the pass's one colour
 chain cannot carry shades on the CPU where it engaged and drew a different
 picture (section 5); and so does a Blender Internal material whose own
-alpha terms the opaque pass does not carry -- under Screen Door at the
-Pixel rate, mostly (section 6d, added after 6c). Three checks of an older
+alpha terms the frame pass does not carry as the CPU has them -- under
+Screen Door at the Pixel rate, mostly, and in the layers of one whose
+Transparency sliders are wired (section 6d, added after 6c). Three checks of an older
 test pinned the probe's bake for two such blends; they are listed under
 "Pins changed".
 
@@ -1337,13 +1338,14 @@ the gate out, the gate asking see-through materials or the two modes it
 does not belong to, strict, each signature field out or the Clip Threshold
 in it for a Blend material -- each fail at least one of them.
 
-## 6d. The Blender Internal node's alpha in the opaque pass
+## 6d. The Blender Internal node's own alpha
 
 Measuring 6c's leftovers (the corner road's missing alpha steps) turned up
 a disagreement between the two DEVICES at the Pixel rate, and "Not proven,
 and what is left" carried it as "Transparency Fresnel under Screen Door,
 Device: GPU, Pixel rate". It is closed here, with two things that stood
-beside it.
+beside it -- and a third, on the layer road, that a reading of the fix
+found ("What a reading of 6d found", at the end of this section).
 
 **What the CPU does.** `shade_batch`'s pixel road builds its alpha in this
 order: clamp the Opacity; where `surf.bi_transp_fresnel != 0`, REPLACE it
@@ -1379,8 +1381,8 @@ Blender 2.79's `spectra` was, so the term is live on every see-through
 Blender Internal material (this file had recorded "no pixel" for it at 0.8
 on that scene; there is none at Alpha 1, where it has nothing to lift).
 Its inertness at Alpha 1 is exact and nowhere else: `(1 - t) * 1 + t` is
-1.0 in float32 for every `t` in 0..1 (checked over 80 million values and
-every power of two's neighbours), and at any Alpha under 1 a saturated
+1.0 in float32 for every `t` in 0..1 (run for all 1,065,353,217 of them,
+with the CPU's own statement), and at any Alpha under 1 a saturated
 highlight reaches 1.0, which an Alpha Threshold of 1.0 tells apart. And
 outside Screen Door the pass's `1.0` stood on the inert gate -- the Alpha
 slider within 1e-4 of 1 -- which says nothing once the Fresnel has
@@ -1415,10 +1417,11 @@ against its Clip Threshold, and -- through the inert gate -- for an Edge
 Opacity, whose blend is the same `pow` of the facing. A view-dependent
 Fresnel is per pixel by construction. Refused.
 
-**The gate** (`gpu/shade._probe_material`, after 6c's; the three texts are
-the `BI_*_REFUSAL` constants). It asks the OPAQUE pass alone (a layer pass
-emits the terms, a hit pass's alpha is coverage), at the PIXEL rate alone
-(below), and never under Transparency None:
+**The gate** (`gpu/shade._probe_material`, after 6c's; the texts are the
+`BI_*_REFUSAL` constants and `bi_layer_wired_refusal`). It is never asked
+of a hit pass (its alpha is coverage), asks at the PIXEL rate alone
+(below), and never under Transparency None. Of the OPAQUE pass, which
+carries neither term, it asks whether one is there:
 
 - under Screen Door, a Transparency Fresnel: `a Transparency Fresnel under
   Screen Door is a keep/drop cliff`;
@@ -1427,37 +1430,50 @@ emits the terms, a hit pass's alpha is coverage), at the PIXEL rate alone
   `Transparency Fresnel replaces its alpha in the opaque pass`. A
   see-through material is not asked: no fragment of it is in the opaque
   pass (a Blender Internal node is never on the punch-through road,
-  `scene.clip_socket`), and a refusal would leave it without a pass in the
-  plan, which the real-time road reads as a material it cannot draw;
+  `scene.clip_socket`), so that pass's alpha of it is in no picture, and a
+  refusal would only name the material for a pass it never draws;
 - under Screen Door, a Transparency Specular on a material that is lit (a
   shadeless model returns from `light_surface` before the accumulation, so
   there is no highlight) and whose clamped Opacity is under 1.0 at any
   probed fragment: `Transparency Specular under Screen Door is a keep/drop
   cliff`, which also says how to keep the material on the driver.
 
+Of a LAYER pass, which emits both terms from the bake, it asks only
+whether the bake can be right (added by the reading, below): a slider
+wired to anything that is not one number refuses the layers by the
+slider's name -- the Fresnel always, its Blend where a Fresnel reads it,
+the Specular where it can lift (lit, Alpha under 1).
+
 "A Transparency Fresnel" and "a Transparency Specular" are read twice
 (`_bi_alpha_terms`), either reading enough. From the probed surface, with
 the CPU's own tests (`!= 0`, `> 0`): under a blend of shader nodes that is
 the WEIGHED term, so a node that carries no weight is not there (a Mix
 Shader at Fac 0 over it still shades on the driver) and one that carries
-some is. And from the tree, for what sixteen fragments cannot say: a
-socket of a Blender Internal node, its Transparency panel on, wired to
-anything that is not one number for the whole surface
-(`material._held_constant`: unlinked, or a Value node). A mask on 11 of
-the Ball's pixels, missed by all sixteen, feeding the Fresnel: the frame
-engaged with the 11 pixels wrong, and is refused from the socket. (A
-CONSTANT term under a weight the probe cannot see was already 5c's: `a Mix
-Shader weighs its sides per pixel over shader nodes that differ in
-bi_transp_fresnel`.)
+some is. And from the tree, for what sixteen fragments cannot say
+(`_bi_wired_sockets`): a slider of a Blender Internal node, its
+Transparency panel on, wired to anything that is not one number for the
+whole surface (`material._held_constant`: unlinked, or a Value node). The
+nodes asked are the ones that can carry weight under the Surface
+(`material.weighted_leaves`: through Reroutes and blends, by the sides
+`_shader_sides` says each blend hands on -- so not a node left
+unconnected, nor the side a held Fac drops). A mask on 11 of the Ball's
+pixels, missed by all sixteen, feeding the Fresnel: the frame engaged with
+the 11 pixels wrong, and is refused from the socket. (A CONSTANT term
+under a weight the probe cannot see was already 5c's: `a Mix Shader weighs
+its sides per pixel over shader nodes that differ in bi_transp_fresnel`.)
 
-**The corner rates are not asked.** At the Vertex and Face rates, and
-under a console shading model at any rate, the CPU's alpha is the albedo
-pass's, which returns before either term ("The rest of the pixel road's
-alpha chain at the corner rates", below). Both devices stipple the Alpha
-slider there, a corner pass's chain IS the CPU's, and refusing it would
-take frames off the driver that are right. `test_b2` pins that the two
-alpha planes are equal at those rates, so the day the corner road is given
-the terms the pin fails and the gate must be widened with it.
+**The corner road is not asked.** At the Vertex and Face rates, and at any
+rate under a shading model whose combine needs the light and the albedo
+apart, the CPU's alpha is the albedo pass's, which returns before either
+term ("The rest of the pixel road's alpha chain at the corner rates",
+below). Both devices stipple the Alpha slider there, a corner pass's chain
+IS the CPU's, and refusing it would take frames off the driver that are
+right. `test_b2` pins that the two alpha planes are equal on that road, so
+the day it is given the terms the pin fails and the gate must be widened
+with it. (Not every console shading model is on it: GX_LIGHT and DS_FIXED
+are light units without a combine, shade per pixel at the Pixel rate, and
+are asked like any pixel-rate material -- the CPU keeps 86 of the Ball's
+152 pixels there, as it does for the node's own model.)
 
 **The plan.** Everything the gate reads was already in a signature -- the
 node's sockets and properties (`hash(repr(graph))`), the transparency
@@ -1468,18 +1484,25 @@ material, it leaves that material without a pass, by name, and the frame
 keeps its driver; the first frame that shows it plans again (R248's rule)
 and is refused.
 
-**How it was checked.** `tests/test_r255_bi_alpha.py`: 8 tests, 139
+**How it was checked.** `tests/test_r255_bi_alpha.py`: 9 tests, 229
 checks, sections A (Screen Door at the Pixel rate), B (what did not move),
-C (outside Screen Door) and D (the plan). On the tree of 6c, 77 of them
-fail (66 frames and probes, and 11 that ask the reading for answers it did
-not give) and 62 pass, each of those marked "unchanged". 22 mutants of the
-gate -- each refusal out, the wrong words for it, every rate asked, layer
-and hit passes asked, Transparency None asked, a see-through material
-asked, the Specular term asked outside Screen Door or of a shadeless model
-or at Alpha 1, "1" with a tolerance, the surface's two tests loosened or
-tightened, each link reading out, the panel or the node type not asked, a
-Value node not a constant, the two Screen Door refusals swapped -- each
-fail at least one check. And a matrix on both devices before and after:
+C (outside Screen Door: the opaque pass, the layers) and D (the plan). On
+the tree of 6c, 134 of them fail (111 frames and probes, and 23 that ask
+the two readings for answers they did not give) and 95 pass, each of those
+marked "unchanged". 41 mutants of the change -- each refusal out, the wrong
+words for it, every rate asked or the scene's rate in place of the
+material's, hit passes asked, Transparency None asked, a see-through
+material asked or a flagged one skipped, a material probed off screen
+skipped, the Specular term asked outside Screen Door or of a shadeless
+model or at Alpha 1 or not under an alpha mode or a stipple pattern, "1"
+with a tolerance, the surface's two tests loosened or tightened, each wire
+reading out or read by the socket's own number, the panel or the node type
+not asked, a Value node not a constant, one node read where several carry
+weight, every node read where one carries none, the walk stopping at a
+Reroute or at a blend nobody listed, the two Screen Door refusals swapped,
+the layer refusal out, for one slider only, for a wire nothing reads,
+under the wrong name, or asked of the opaque pass -- each fail at least one
+check. And a matrix on both devices before and after:
 four transparency modes, six rate and model rows (Pixel, Vertex, Face, a
 Gouraud override, PS1 Modulate, the DS decal), fourteen settings of the
 node, each built by hand and flagged as an export flags it, and on the
@@ -1506,6 +1529,64 @@ forces to 1 there, so the pictures were equal. The rule does not try to
 prove that -- it would be an argument about the law's two branches and the
 lift's rounding, for one alpha mode -- and such a material is told how to
 stay on the driver.
+
+**What a reading of 6d found.** The fix was committed and then read by a
+second pair of eyes with one brief: break it. About 4,100 two-device pairs
+later, by its own count (fifteen settings of the node across four modes
+and twenty-six rate and model rows, thirty-three blends, some 830 layer
+cases, twenty-three sequences with the plan cache kept), it had found no
+engaged frame of the OPAQUE gate's scope more than 1e-4 from the CPU's.
+What it did find, each re-run here before it was acted on:
+
+- *The layer road, where a slider is wired.* 6d had said of a see-through
+  material that "its layers carry the term". They carry it from the bake:
+  `s.bi_transp_fresnel`, `s.bi_transp_blend` and `s.bi_spectra` are one
+  number each, read at sixteen fragments, and the first form of the gate
+  asked no layer pass anything. A slider wired to a mask the sixteen read
+  as one number was that number at every pixel:
+
+  | exported, Sorted Blend or A-Buffer, Pixel rate | the export's flag | apart, layers on the driver |
+  |---|---|---|
+  | Transparency Fresnel wired to a mask (y < -0.7), times 4 | its Transparency Fresnel is linked | 1.11 on 22 pixels |
+  | Transparency Blend wired to it, Fresnel 2.0 | its Transparency Fresnel 2.000 makes alpha view-dependent | 1.11 on 22 |
+  | Transparency Specular wired to a mask (y < -0.6), Alpha 0.3, a strong highlight | Alpha 0.300 | 1.84 on 33 |
+
+  The same on 1.92.0. Closed: a layer pass refuses a wired slider by its
+  name, the layers shade on the CPU, the opaque plan is kept, and the frame
+  is 6e-07 from the CPU's. A wire nothing reads does not refuse (the Blend
+  under a Fresnel of 0, the Specular at Alpha 1).
+- *Two refusals of frames that were right.* The tree reading walked every
+  Blender Internal node of the node table: one left unconnected beside the
+  material's real shader, and the side a Mix Shader at Fac 0 drops, each
+  with a wired Fresnel, were refused though the CPU applies nothing there
+  (frames 6e-06 and 4e-06 from the CPU's before the fix). The reading goes
+  through `material.weighted_leaves` now.
+- *Six mutants every check survived*, each drawing another picture: the
+  Specular refusal skipping a material flagged see-through (the exported
+  case, 25 pixels) or one with an alpha mode (the punch-through law reads
+  the LIFTED alpha: 39 pixels on an Alpha Clip material at Alpha 0.3 under
+  a Clip Threshold of 0.5, 30 on a Clip+Blend one); the opaque-pass refusal
+  skipping a material probed off screen (Sorted Blend, hidden then shown
+  under a kept plan: 0.75 on 152 pixels); the tree read at the first
+  Blender Internal node, or at the Surface's own node, only (Mix Shader at
+  0.5 of a plain node and one with a wired Fresnel: 3 pixels); a wired
+  Specular read only where the socket's own number is above 0. Rows for
+  each are in the module, and two refusals that had no witness on the CPU
+  have one or say why they have none.
+- *Three sentences the code contradicts*, corrected in place: that the
+  corner road covers every console shading model (not the two light
+  units); that refusing a see-through material's opaque pass would cost the
+  real-time road something (`gpu/realtime.py` never arms a frame with
+  see-through surfaces, and skips a material no raster draws a triangle
+  of: the exemption only keeps a material from being named for a pass it
+  never draws); and that "Alpha 1" is a way back to the driver for a
+  Fresnel (it is for the Specular term alone).
+- *Older things, not these two terms, left* (each under "Not proven, and
+  what is left"): the Opacity of a master shader that is not the Surface's
+  own node is not seen as per pixel under Screen Door; a blend of two
+  Blender Internal nodes is drawn with the first node's ramps; and the
+  layer road hard-compares a driver-computed alpha under an Alpha Threshold
+  or an Alpha Clip law, for these two terms as for a linked Opacity.
 
 ## Neutrality
 
@@ -1577,7 +1658,7 @@ checks where glslangValidator is installed (220 and a note where it is
 not), sections A to C (the CPU device, the GPU device, outside Screen Door
 and the plan). `test_p4` keeps its four Alpha Threshold rows -- they hold
 that the two devices agree -- and its comment now says on what.
-`tests/test_r255_bi_alpha.py` (section 6d): 8 tests, 139 checks, sections A
+`tests/test_r255_bi_alpha.py` (section 6d): 9 tests, 229 checks, sections A
 to D; no older check moved for it. All four
 registered in `tests/run_all.py`. Where glslangValidator is on
 the machine `test_l6`, `test_l7`, `test_p4` and `test_b2` compile what
@@ -1703,20 +1784,73 @@ entry.
   mechanism; the Specular term would need the light loop's highlight the
   same way, which is most of the shading). Not attempted.
 - **6d's gate reads the Opacity from the probe**, like the gates it stands
-  behind: "Alpha is 1" is the sixteen fragments' answer. Under Screen Door
-  a linked Opacity is refused outright, so nothing gets past on that; it
-  is the standing item about a leaf's own linked socket and no new hole.
+  behind: "Alpha is 1" is the sixteen fragments' answer. A wired Alpha on
+  the Surface's own node is refused outright under Screen Door ("a
+  per-pixel Opacity"), so nothing gets past on that there. It does where
+  the node is NOT the Surface's own (the reading's aside, older than 6d,
+  for every master shader): behind a Reroute `master_node` finds no
+  master, no socket is granted per pixel, and a Halcyon Shader or a Blender
+  Internal node whose Opacity is wired to a mask the sixteen do not see is
+  stippled at the sampled 1.0 -- alpha 1.0 apart on the mask's 11 pixels
+  (6 with the Specular term on); under a Mix Shader at 0.5 of two master
+  shaders, on 4. The standing item about a leaf's own linked socket, with
+  a cliff under it. The three Transparency sliders are read from the tree;
+  the Alpha is not one of them.
 - **Over-refusals 6d leaves.** The Specular rule asks whether a highlight
   CAN lift the alpha (the slider above 0, a lit model, an Alpha under 1),
   not whether one does. So it refuses a material whose highlight is nothing
-  in fact -- Specular Intensity 0, a scene with no lamp -- and an Alpha
-  Clip or Clip+Blend material whose Alpha is above its Clip Threshold, whose
-  frame was the same on both devices with the term on (the law forces the
-  alpha to 1 either way; two of the matrix's 1,008 cases). Each is the
-  CPU's frame, by name, and Transparency Specular 0 puts it back on the
-  driver. Proving the lift away would mean following the light loop's
-  specular sum through the level, the sheen, a RESULT ramp and the
-  exposure for the first, and the law's two branches for the second.
+  in fact -- Specular Intensity 0, a scene with no lamp, a forced CARTOON
+  model (its lamp loop paints the highlight and never adds to the specular
+  sum; an ANIME one does add) -- one whose Alpha is above the stipple
+  map's largest threshold (0.9375 for Bayer 4 x 4: every pixel is kept
+  with or without the lift), and an Alpha Clip or Clip+Blend material
+  whose Alpha is above its Clip Threshold, whose frame was the same on both
+  devices with the term on (the law forces the alpha to 1 either way; two
+  of the matrix's 1,008 cases). The Fresnel rule asks whether the term is
+  there, not what it comes to: at Alpha 1 it refuses a Fresnel that is 1.0
+  from every view (a Blend at or under 1 with a positive Fresnel, a
+  negative Fresnel under a Blend above 1) and one so small that every
+  pixel of the map is kept. Each is the CPU's frame, by name, and the
+  slider at 0 puts the material back on the driver. Proving a lift away
+  would mean following the light loop's specular sum through the level,
+  the sheen, a RESULT ramp and the exposure; proving a Fresnel away, its
+  curve against a map's thresholds from every view.
+- **A layer pass hard-compares a driver-computed alpha.** The reading's
+  objection to 6d's own argument, and it stands. Under Sorted Blend and
+  A-Buffer the layer chain is clamp, Fresnel, Specular, the Alpha
+  Threshold's cutoff, the Edge Opacity blend, the punch-through law: with
+  a threshold above 0, or on a material whose alpha mode is Alpha Clip (a
+  Blender Internal node is never on the punch-through road, so its law
+  runs in the layer), the compare reads the alpha the driver computed. The
+  simulator agrees with the CPU. By 6d's own measure, at 1920 x 1080 under
+  an Alpha Threshold of 0.5 on Sorted Blend, of the Ball's 273,055 layer
+  fragments:
+
+  | | within 6e-3 of the threshold | within 1e-4 |
+  |---|---|---|
+  | Transparency Fresnel 2.0 | 5,315 | 79 |
+  | Alpha 0.3, Transparency Specular as the node is added | 425 | 8 |
+  | ... under a strong highlight | 668 | 7 |
+
+  Not changed: it is not these two terms' rule but the layer road's, for
+  every per-pixel alpha since R213 (a linked Opacity under an Alpha
+  Threshold; an Edge Opacity under Alpha Clip, whose law reads the blended
+  alpha), and the one case the planner does refuse there is Clip+Blend's
+  per-pixel alpha, by `has_alpha` or a linked Opacity. Refusing layers
+  under a hard compare for every per-pixel alpha is a decision about the
+  default transparency mode. The default threshold is 0, where a layer of
+  a Blend material compares nothing.
+- **A blend of two Blender Internal nodes is drawn with the first node's
+  ramps.** `closure_to_surface` takes `bi_extras` (the ramps, the light
+  group, sbias, raybias, the object-colour flag) from the HEAVIEST master
+  lobe (`UNBLENDED_MASTER`); `gpu/material._bi_graph_props` returns the
+  props of the first Blender Internal node in the node table. Mix Shader
+  at 0.8 of a plain node (first) and one with a RESULT specular ramp: the
+  frame engages 3.1 from the CPU's on 83 pixels under Transparency None; at
+  0.2, where the first is the heavier, 5e-06. Older than this round, found
+  by the reading of 6d, not about alpha, and left. (5c's vote signature
+  re-plans when the heavier side changes with the view; it does not make
+  the pass read the heavier side's props.)
 - **The Alpha Threshold gate of 6c reads the probe.** Like the inert gate
   it stands behind, it asks the sixteen probed fragments: a linked Opacity
   that an export did not flag, reading at or above the threshold there
@@ -1811,7 +1945,9 @@ stage list), `core/settings.py`, `core/signal_era.py`, `presets/library.py`,
 `tests/fakedevice.py`, `tests/test_render.py`, `tests/test_r253_review.py`
 (the three pins above), `tests/run_all.py`, this file. For 6c,
 `gpu/shade.py` also holds the probe's Alpha Threshold gate and the two
-fields `_mat_sig` gained. For 6d, `gpu/shade.py` (`_bi_alpha_terms`, the
-three `BI_*_REFUSAL` texts, the gate in `_probe_material`),
-`gpu/material.py` (what `_stipple_alpha_lines` says it does not carry; no
-line of any pass text moved) and `tests/test_r255_bi_alpha.py` (new).
+fields `_mat_sig` gained. For 6d, `gpu/shade.py` (`_bi_alpha_terms`,
+`_bi_wired_sockets`, the three `BI_*_REFUSAL` texts and
+`bi_layer_wired_refusal`, the gate in `_probe_material`),
+`gpu/material.py` (`weighted_leaves`; what `_stipple_alpha_lines` says it
+does not carry; no line of any pass text moved) and
+`tests/test_r255_bi_alpha.py` (new).

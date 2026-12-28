@@ -4814,6 +4814,51 @@ def _shader_sides(node, idname, values, nodes=None):
     return links, idname in ADDING_COMPOSITORS, lone_ok, varies
 
 
+def weighted_leaves(graph):
+    """The shader nodes that hand `graph`'s Surface a closure that can
+    carry weight, read from the tree alone: what is left when the
+    Reroutes and the compositors (SHADER_COMPOSITORS) between a node and
+    the Surface are walked through, each by the sides _shader_sides says
+    it hands on. R255.
+
+    So a node wired to nothing is not among them, nor is the side a held
+    amount drops (a Mix Shader's Fac, a Max Blend's Mix Amount or a Max
+    Composite layer's Amount at an end, unlinked or fed by a Value
+    node): that side has no weight at any pixel on the CPU, whatever its
+    own sockets are wired to. A node nobody listed that takes shader
+    sockets in is walked through every one of them. (A node group is not
+    entered: it has no emitter, and the material is refused for that
+    before anything reads its leaves. The day a group is emitted, this
+    walk must enter it.)"""
+    nodes = (graph or {}).get('nodes', {}) or {}
+    stack = [find_surface_link(graph)]
+    seen = set()
+    leaves = []
+    while stack:
+        link = stack.pop()
+        if not link or link[0] in seen:
+            continue
+        seen.add(link[0])
+        node = nodes.get(link[0])
+        if node is None:
+            continue
+        idname = str(node.get('bl_idname', ''))
+        if idname == 'NodeReroute':
+            stack += [sk.get('link') for sk in node.get('inputs', ())[:1]]
+        elif idname in SHADER_COMPOSITORS:
+            stack += [ln for ln in _shader_sides(node, idname, {}, nodes)[0]
+                      if ln]
+        else:
+            sides = [sk.get('link') for sk in node.get('inputs', ())
+                     if str(sk.get('type', '')) == 'SHADER'
+                     and sk.get('link')]
+            if sides:
+                stack += sides
+            else:
+                leaves.append(node)
+    return leaves
+
+
 #: R255 (review): the closure parameters render.closure_to_surface never
 #: blends by weight -- a master's are named by the HEAVIEST lobe of the
 #: material's own vote, a plain lobe's by the last lobe of its kind,
