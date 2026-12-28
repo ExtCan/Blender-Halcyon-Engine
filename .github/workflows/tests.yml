@@ -12,6 +12,10 @@ jobs:
     # what makes this possible: the whole suite runs on a plain Python with
     # NumPy, no Blender download and no display.
     runs-on: ${{ matrix.os }}
+    # The suite takes 25 to 55 minutes on these runners. Without a limit a
+    # run that hangs holds its runner for the six hours GitHub allows, which
+    # `suite (windows-latest, 3.11)` did for months.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +31,12 @@ jobs:
       - name: Install NumPy
         run: python -m pip install --upgrade pip numpy
       - name: Run the suite
-        run: python -m halcyon.tests.run_all
+        # -u: nothing waits in a buffer, so the last line in the log is the
+        # last thing that ran. Block-buffered, a run that stopped was up to
+        # two 8 KB blocks past the last line shown, in another test.
+        # -X faulthandler: a hard crash prints every thread's Python stack.
+        # A run that goes silent prints them too: tests/__init__.py,
+        # stall_watchdog.
+        run: python -X faulthandler -u -m halcyon.tests.run_all
       - name: Check every module compiles
         run: python -m compileall -q halcyon

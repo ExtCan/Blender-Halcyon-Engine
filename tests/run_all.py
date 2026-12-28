@@ -5,6 +5,11 @@
 
 The image pass needs Pillow, which Blender does not ship; it is only used to
 write the demo files, never by the engine itself.
+
+CI runs it as `python -X faulthandler -u -m halcyon.tests.run_all`: unbuffered,
+so the last line in a log is the last thing that ran, and with the fault
+handler on, so a hard crash prints its stack. A run that goes silent prints
+every thread's stack by itself (tests/__init__.py, stall_watchdog).
 """
 
 import sys
@@ -403,16 +408,23 @@ def write_images(outdir='.'):
 
 
 def main(argv=None):
+    from . import stall_watchdog
     argv = sys.argv[1:] if argv is None else argv
     started = time.time()
-    rc = run_tests()
-    if '--images' in argv:
-        idx = argv.index('--images')
-        outdir = argv[idx + 1] if len(argv) > idx + 1 else '.'
-        write_images(outdir)
-    print()
-    print(f'total {time.time() - started:.1f}s')
-    print('FAILURES ABOVE' if rc else 'everything passed')
+    # ten minutes without a line of output and every thread's stack is
+    # printed, then again every ten: a hung run names where it stands
+    disarm = stall_watchdog(minutes=10.0)
+    try:
+        rc = run_tests()
+        if '--images' in argv:
+            idx = argv.index('--images')
+            outdir = argv[idx + 1] if len(argv) > idx + 1 else '.'
+            write_images(outdir)
+        print()
+        print(f'total {time.time() - started:.1f}s')
+        print('FAILURES ABOVE' if rc else 'everything passed')
+    finally:
+        disarm()
     return rc
 
 
