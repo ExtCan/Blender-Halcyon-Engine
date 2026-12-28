@@ -43,7 +43,8 @@ numbers: **S1**, the suite's demo scene (782 triangles, 3 materials), and
 triangles, 4 lamps on shadow maps, fog. Times are min / median in
 milliseconds unless a line says otherwise.
 
-On Device: CPU no picture changes, at F12 or in the viewport. On Device: GPU
+On Device: CPU no picture changes, at F12 or in the viewport -- but for one
+dial at its end, which section 6d names. On Device: GPU
 the pictures at F12 and at rest change for two kinds of material and no
 other (section 5): a Principled BSDF inside its fences shades on the card
 where its frame shaded on the CPU, and a blend of shader nodes the pass's one
@@ -51,7 +52,10 @@ colour chain cannot carry shades on the CPU where it engaged and drew a
 different picture. Three checks of an older test pinned the probe's bake for
 two such blends; they are listed under "Pins changed". Section 6c, written
 after the two readings, adds a third kind: a material in which a linked
-socket feeds a field the pass bakes shades on the CPU.
+socket feeds a field the pass bakes shades on the CPU. Section 6d, written
+after that, closes two of the four things 6c's generator had found: a
+Brilliance of exactly 0 or below no longer lights a face turned away from a
+lamp, on either device, and the GPU device's Cook-Torrance is the CPU's lobe.
 
 ## 1. What was measured before anything was changed
 
@@ -1442,7 +1446,7 @@ once the answers are remembered (7.9 ms against 5.3 the first time).
   from a link: ten hold a master shader at zero weight beside a Blender
   BSDF node, one mixes a Max Raytrace material with a Halcyon Shader under
   an Add Shader with a BI Material (0.087 on 30 pixels), one is a single
-  pixel at Roughness 0 under Override Cook-Torrance (all below). The run
+  pixel at Roughness 0 under Override Cook-Torrance (below, and 6d). The run
   with nothing linked is the same outcome for every frame on both trees.
   The cost is in the table as well: 193 frames that were within 1e-4 are
   refused, in 104 trees; every one of those trees holds a link that can
@@ -1451,36 +1455,30 @@ once the answers are remembered (7.9 ms against 5.3 the first time).
   image, arithmetic that comes to one number: the generator draws those
   on purpose, to stand on the line).
 
-**Found by that generator, older than this section, and not changed.**
-Four things. None is about a linked socket; each is the same on 7c8c313.
+**Found by that generator, older than this section, and not changed
+here.** Four things. None is about a linked socket; each is the same on
+7c8c313. Two of them, a Brilliance of exactly 0 and a Roughness of exactly
+0 under Override Cook-Torrance, were looked into afterwards and are closed
+in section 6d, with their measurements. The two that stand:
 
 - **A master shader at zero weight changes the CPU's picture of the node
   beside it.** `closure_to_surface` blends a master shader's fields by its
   share of the master weight (`hmix`), and at a total of zero every one of
   them comes out 0, whatever its neutral value: Brilliance 0 where it is 1,
-  and with it a diffuse term that no longer follows the lamp. Mix Shader at
-  Fac 1 of (Halcyon Shader, Diffuse BSDF) keeps the Diffuse BSDF, and on
-  Device: CPU it is not the picture of that Diffuse BSDF alone: 1.454
-  apart on 136 of the Ball's pixels, 1.130 on 527 of the Box's, 0.739 on
-  1,184 of the floor's (a Principled BSDF in its place 1.674, 1.180 and
-  0.844; a Glossy BSDF 1.810 on 41 of the Ball's). Under the mask at -0.9
-  as the Fac, 71 of the Ball's 152 pixels are the Halcyon Shader's
-  picture, 16 the Diffuse BSDF's and 65 neither's (up to 0.988 from the
-  nearer). Both devices draw it, since the probe bakes what the CPU hands
-  it; 5c's "an amount held at an end is the side it keeps" is true of the
-  pass and not of this. It is a question about the CPU's pictures.
-- **A Brilliance of exactly 0** makes the diffuse term 1 whatever the
-  cosine, and there the two devices part where a face is turned away from
-  a lamp. One Halcyon Shader, every socket at its default but Brilliance
-  0, on the demo Box from the side view at 64 x 48, where all 47 pixels of
-  the Box are on a face turned away from both lamps (N.L about -0.7): the
-  simulator's frame is 2.234 from the CPU's on 19 of them at the Pixel rate
-  (on all 47 with shadows off) and 2.196 on 47 at the Vertex rate; none at
-  the Face rate, from the front view, on the Ball, or at Brilliance 0.001.
-  The item above reaches
-  it with no Brilliance socket in sight, which is how the generator met
-  it: ten of the twelve frames it still counts as engaged apart. Not
-  looked into further.
+  and with it a diffuse term that is one value wherever the lamp reaches.
+  Mix Shader at Fac 1 of (Halcyon Shader, Diffuse BSDF) keeps the Diffuse
+  BSDF, and on Device: CPU it is not the picture of that Diffuse BSDF
+  alone: 1.422 apart on 135 of the Ball's pixels, 1.130 on 527 of the
+  Box's, 0.739 on 1,184 of the floor's (a Principled BSDF in its place
+  1.635, 1.180 and 0.844; a Glossy BSDF 1.810 on 41 of the Ball's). The
+  Ball's two figures were 1.454 and 1.674 on 136 before section 6d, which
+  leaves the far side of a lamp unlit at that Brilliance of 0; the rest
+  are as they were. Under the mask at -0.9 as the Fac, 71 of the Ball's
+  152 pixels are the Halcyon Shader's picture, 16 the Diffuse BSDF's and
+  65 neither's (up to 0.988 from the nearer). Both devices draw it, since
+  the probe bakes what the CPU hands it; 5c's "an amount held at an end is
+  the side it keeps" is true of the pass and not of this. It is a question
+  about the CPU's pictures.
 - **A Halcyon Shader mixed with a Max material.** Mix Shader (Halcyon
   Shader, Max Raytrace material), nothing linked, the Halcyon Shader first
   and at least as heavy (Fac 0.5 or less): from the side view the driver's
@@ -1488,10 +1486,354 @@ Four things. None is about a linked socket; each is the same on 7c8c313.
   a Max Standard material), 0.005 to 0.008 on 14 to 17 pixels under Blinn,
   0.002 to 0.004 on 17 or 18 under Phong. From the front view, with the
   Max material first, or at Fac 0.51 and above, 0.00000. Not looked into.
-- **A Roughness of exactly 0 under Override Cook-Torrance.** One Halcyon
-  Shader, an image on its Diffuse Color, Roughness 0: one pixel of the
-  Ball in the front view is 0.130 from the CPU's frame (0.260 at Specular
-  Level 1); at 0.15, 0.25, 0.45 and 0.5, 0.00000. Not looked into.
+
+## 6d. Two of the four: a dial at exactly 0
+
+Section 6c ends on four things its generator found and nobody had looked
+into. This section looks into two of them, a Brilliance of exactly 0 and a
+Roughness of exactly 0 under Cook-Torrance, and closes both. Neither was
+what its line said. One author again, and no second reader. "The tree as
+it stood" is bb58663.
+
+### A Brilliance of exactly 0
+
+**What was measured.** One Halcyon Shader (Phong), every socket at its
+default but Brilliance 0, on the demo Box from (-9, 0.2, 2) at 64 x 48: 47
+pixels, all on the face turned away from both lamps (N.L -0.70 for the
+Sun, -0.64 for the point lamp). Every row ENGAGED:
+
+| | from the CPU device's frame |
+|---|---|
+| the Pixel rate | 2.234 on 19 pixels |
+| ... shadows off | 2.234 on 47 |
+| ... ray-traced shadows | 0.000 |
+| the Vertex rate | 2.196 on 47 |
+| ... shadows off | 2.238 on 47 |
+| ... ray-traced shadows | 2.196 on 47 |
+| the Face rate | 0.000 |
+| ... shadows off | 1.951 on 47 |
+| Override Gouraud | 2.196 on 47 |
+| the PlayStation combine | 0.914 on 47 |
+| Brilliance 0.001, any of these | 0.000 |
+| Mix Shader at Fac 1 of (Halcyon Shader, Diffuse BSDF): no socket set | 1.750 on 19 |
+| ... at the Vertex rate | 1.717 on 47 |
+| Brilliance -1 | 63.912 on 47 |
+
+The 19 pixels are the face's right-hand column (14 of them, 1.93 to 2.23)
+and its bottom row (5, 0.76 to 1.15): where the two shadow maps leak on a
+face they were never asked about. The earlier line said "none at the Face
+rate"; that was the maps (the face's centre is in their shadow), and with
+shadows off the Face rate was apart as well. At Brilliance -1 the frames
+also held values that are not numbers: up to 47 of the Box's pixels on the
+GPU device alone, 226 and more of the Ball's on both devices from the side
+view.
+
+**Where the two devices part.** Not in the power. `apply_brilliance` on the
+CPU and the pass's statement both took `power(max(d, 0), b)` of the
+model's diffuse scalar, the same NumPy power in the simulator, and 0 to the
+power of 0 is 1 on both: a sample the lamp does not reach came out at full
+diffuse. They part one step earlier, on the CPU, in `light_surface`'s lamp
+loop:
+
+    ndl = M.dot(N, L)
+    if not np.any(ndl > 0.0) and not np.any(surf.translucency > 0) \
+            and model not in ('ANIME', 'CARTOON') ... :
+        continue
+
+A lamp that no sample of the BATCH faces is skipped before the model is
+evaluated. The shortcut is older than the dial, and exact wherever both
+lobes are zero on the far side of a lamp: for every Brilliance above 0,
+`power(0, b)` is 0. At exactly 0 it is not, so the CPU's picture of a face
+turned away from a lamp hung on what else was in its batch. With the loop
+made to report (the Box, the side view):
+
+| | the CPU device's batch | the GPU device's |
+|---|---|---|
+| the Pixel rate | 47 samples, none facing either lamp: both skipped | no batch: every pixel takes the power |
+| the Vertex rate | the 4 corners of the triangles in view, none facing: skipped | `vertex_light_corners`: all 24 corners of the material, 12 facing: not skipped |
+| the Face rate | 2 faces, none facing: skipped | all 12, 6 facing: not skipped |
+
+At the corner rates both devices light with the CPU's own `light_surface`,
+and were still apart, because the GPU device hands it every triangle of
+the material and the CPU device the ones in view. With the skip taken out
+of the loop for the measurement, the CPU device's frame is the GPU
+device's at every rate (2.7e-06). And the CPU against itself, on the tree
+as it stood -- the Box alone, and the same Box with the Ball's triangles
+given its material, so that its batch at the Pixel rate holds samples the
+lamps do reach:
+
+| Device: CPU, the Box's 47 pixels | alone against sharing its material |
+|---|---|
+| Brilliance 0 | 2.234 on 19 |
+| ... shadows off | 2.234 on 47 |
+| ... the Vertex rate | 2.196 on 47 |
+| ... ray-traced shadows | the same bits |
+| Brilliance -1 | 63.912 on 47 |
+| Brilliance 0.5 | the same bits |
+
+**Which of the two pictures.** Taking the skip out for a Brilliance of 0
+would have made the lit far side the one picture of both devices. It is the
+other one that is kept: a sample the lamp does not reach stays unlit at
+any Brilliance.
+
+- It is where every Brilliance above 0 put it. The dial stepped at its
+  end: on the Ball from the side, the CPU's frame at Brilliance 0 was 1.671
+  from its frame at 0.001 on 133 of 296 pixels (1.737 on 283 with shadows
+  off). It is within 0.007 now.
+- It is POV-Ray's, whose dial this is. `Trace::ComputeOneDiffuseLight`
+  (3.7, `source/backend/render/trace.cpp`) tests the cosine before
+  `ComputeDiffuseColour`, which takes the power, is called:
+  `if(cos_shadow_angle < EPSILON) { if (finish->DiffuseBack != 0.0)
+  backside = true; else return; }`, under `!(Test_Flag(object,
+  DOUBLE_ILLUMINATE_FLAG)) && !lightsource.Use_Full_Area_Lighting`. Halcyon
+  has no double_illuminate and no back-side diffuse.
+- It is what the lamp skip assumed, so the skip is exact for this dial
+  again and no CPU frame of a face seen alone moves.
+- It is the one reading under which the pass never asks GLSL's `pow` for 0
+  to the power of 0. The language leaves that undefined (and 0 to a
+  negative power): the simulator's answer was NumPy's, 1, and a driver's
+  may be anything.
+- The lit far side was not a picture anyone would keep. What stood between
+  the lamp and the face was the shadow lookup of a point on a back face,
+  which the maps do not hold: 19 leaked pixels along two edges of the Box,
+  133 of the Ball's far side.
+
+**What changed.** `core/shading.apply_brilliance` takes the power of the
+samples whose diffuse is above 0 and leaves the rest at 0; the pass's
+statement (`gpu/material._console_finish_lines`) is the same branch,
+`ds.x = (s.brilliance == 1.0) ? ds.x : ((ds.x > 0.0) ? pow(ds.x,
+s.brilliance) : 0.0);`. Where the diffuse is above 0 both are the bits
+they were. One hundred pairs of frames, before and after: five values of
+Brilliance (0, -1, 0.001, 0.5, 2), the Ball and the Box, the front and the
+side view, the Pixel rate, shadows off, the Vertex rate, the Face rate and
+ray-traced shadows.
+
+| Device: CPU, this tree against the tree as it stood | |
+|---|---|
+| Brilliance 0.001, 0.5 and 2 | 60 of 60 frames the same bits |
+| Brilliance 0, the Box | 10 of 10 the same bits |
+| Brilliance 0, the Ball from the front | 5 pixels darker, by 1.68 at most (5 with shadows off, 3 ray-traced, 11 at the Vertex rate, 4 at the Face rate) |
+| Brilliance 0, the Ball from the side | 133 pixels darker, by 1.67 at most (283 with shadows off, by 1.74; 9 ray-traced; 162 at the Vertex rate; 132 at the Face rate) |
+| Brilliance -1, the Box | 10 of 10 the same bits |
+| Brilliance -1, the Ball | 5 to 290 pixels that were 64 or not a number, and are unlit |
+
+On this tree all hundred engage, within 0.000013 of the CPU's frame
+(0.00008 at Brilliance -1), and no value is not a number.
+
+### A Roughness of exactly 0 under Cook-Torrance
+
+**The two functions.** The CPU's, `core/shading.spec_cook_torrance`:
+
+    m = np.maximum(roughness, 0.02)
+    ...
+    out = d * g * f / (np.pi * np.maximum(ndv, EPS) * np.maximum(ndl, EPS))
+    return np.where(ndl > 0, np.clip(out * np.maximum(ndl, 0), 0.0, 64.0), 0.0)
+
+and the pass's, `hal_spec_cook_torrance` in `gpu/glsl_shading`, as it
+stood:
+
+    float m = max(roughness, 1e-3);
+    ...
+    float F = hal_fresnel_dielectric(vdh, max(ior, 1.0001));
+    return D * G * F / max(3.14159265 * ndv, 1e-6);
+
+A paraphrase, and three things in it were not the CPU's: the floor under
+Roughness (0.001 against 0.02), the clip at 64 (none), and the Fresnel
+term (Cook and Torrance's g form, floored at an IOR of 1.0001, against the
+s and p amplitudes of `fresnel_dielectric`, which are 0 at an IOR of 1).
+Handed to the GLSL front-end beside the CPU's function, 20,000 directions
+with the half vector near the normal: at Roughness 0, 1.9e7 where the CPU
+says 64; at Roughness 0.35, 1,636 against 64 at a grazing angle, for the
+clip alone; at an IOR of 1 and Roughness 0.2, 4,535 against 1.8.
+`test_glsl_shading_models_match_cpu` (`tests/test_render.py`) holds every
+model at one Roughness (0.35), one IOR and 64 directions, within 0.002:
+none of the three is in its reach.
+
+**The frames.** One Halcyon Shader under Override Cook-Torrance. On the
+Ball a 64 x 48 frame shows one pixel of this highlight, which is the
+report. On the floor, from the mirror ray of the point lamp (a camera 8
+units up that ray, looking at the point), it shows the highlight:
+
+| from the CPU device's frame | the tree as it stood | the floor moved alone | this tree |
+|---|---|---|---|
+| the Ball, Roughness 0, an image on Diffuse Color | 0.130 on 1 pixel | 0.000 | 0.000 |
+| ... at Specular Level 1 | 0.260 on 1 | 0.000 | 0.000 |
+| ... Roughness 0.01 | 0.130 on 1 | 0.000 | 0.000 |
+| ... Roughness 0.019 | 0.038 on 1 | 0.000 | 0.000 |
+| ... Roughness 0.02 and above | 0.000 | 0.000 | 0.000 |
+| the floor, Roughness 0, the lamp 65 degrees off the normal | 36.066 on 180 | 0.00002 | 0.00002 |
+| ... 71 degrees | 33.058 on 90 | 0.00002 | 0.00002 |
+| ... 75 degrees | 3.881 on 23 | 0.144 on 2 | 0.000004 |
+| ... 76 degrees | 3.470 on 16 | 0.326 on 5 | 0.00055 on 1 |
+| Override Metal, Glossiness 50, 75 degrees | 0.052 on 2 | 0.052 on 2 | 0.000002 |
+| ... 76 degrees | 0.117 on 5 | 0.117 on 5 | 0.0002 on 1 |
+| every material of the scene at Roughness 0.02, the side view | 3.135 on 5 | 3.135 on 5 | 0.0017 on 3 |
+
+"The floor moved alone" is the tree as it stood with 0.02 in the place of
+0.001 and nothing else: the clip is the rest. Nor is the report a master
+shader's alone. Blender's own nodes at Roughness 0 under Override
+Cook-Torrance, the tree as it stood (on this tree: the Ball 0.000, the
+floor within 0.00004):
+
+| | the Ball | the floor at 65 degrees |
+|---|---|---|
+| Glossy BSDF | 0.234 on 1 pixel | 64.000 on 184 |
+| Metallic BSDF | 0.234 on 1 | 64.000 on 184 |
+| Specular BSDF | 0.260 on 1 | 63.785 on 190 |
+| Principled BSDF | 0.130 on 1 | 36.066 on 180 |
+
+**What changed.** `hal_spec_cook_torrance` is `spec_cook_torrance`
+statement for statement: the floor, each guard, the clip, the order of
+every product; and `hal_fresnel_sp`, new, is `fresnel_dielectric`
+statement for statement. `hal_fresnel_dielectric` stays what it was, for
+the Fresnel and Layer Weight emitters: their CPU nodes call the same
+`fresnel_dielectric` and floor the IOR at 1.0001 as the emitters do, and
+a term of order 1 with no lobe over it is the CPU's to the seventh digit
+in either form.
+
+In the front-end the two new functions are the CPU's bit for bit: 4,096
+directions (an eighth of them with the lamp on any side at all) at
+Roughness 0, 0.001, 0.01, 0.02, 0.05, 0.35 and 1 and at an IOR of 1,
+1.0001, 1.45 and 2.5, 31,166 of the samples lit and 3,709 at the clip;
+and the Fresnel term at an IOR of 0.8, where the CPU's turns to total
+reflection. The Khronos reference compiler takes the three passes of a
+Cook-Torrance frame and the pass that holds the Brilliance statement
+under OpenGL 4.30 rules, and the two functions and the statement by
+themselves under Vulkan 4.50 rules as well.
+
+On Device: GPU the other Cook-Torrance and Metal highlights move in their
+last bits, since the products are taken in the CPU's order: 0.0000005 at
+most on up to 234 pixels at Roughness 0.35 and 0.1 and at Glossiness 20
+and 5, every material of the scene, both views. Phong and Blinn frames are
+the same bits. On Device: CPU all fourteen of those frames are the same
+bits.
+
+**What is left: the pass's own last bits.** The function is the CPU's bit
+for bit; what goes into it is not. The 0.00055 of the 76-degree row is one
+of them: the pass normalises the view vector once, the CPU twice
+(`ctx.I = normalize(P - eye)` and then `V = -normalize(ctx.I)`), and with
+`V = -normalize(normalize(P - hal_eye))` in the pass that row reads
+0.000002. Another view (the mirror ray at (-5, 0, 0), 0.0025 on 2 pixels)
+does not move with it: there is more than one such bit. Elsewhere they are
+the seventh digit. This lobe takes `nh2 - 1` from a number that close to 1
+and divides it by the square of the Roughness, so that at the floor of
+0.02 one last bit of N.H is 0.015 % of the highlight. Forty mirror views
+of the point lamp on the floor, drawn at random:
+
+| Roughness | frames past 1e-4, the tree as it stood | this tree |
+|---|---|---|
+| 0 | 34 of 40, by 36.817 at most (median 4.47), on up to 241 pixels | 15 of 40, by 0.0127 at most (median 0.00003) on a highlight of 38, on up to 6 |
+| 0.05 | 15 of 40, by 0.00045 at most, on up to 9 | the same |
+| 0.15 | none (0.00001) | none |
+
+On the Ball and the Box, from both views, Roughness 0 is within 0.000001
+and Roughness 0.05 within 0.000012. A Glossy BSDF at Roughness 0 under its
+own model, a Glossiness of 8,192, is 0.001 on 7 pixels of the floor at 65
+degrees on both trees: the same thing under another narrow lobe. The
+pass's view vector was not changed. It would move the last bits of every
+frame the GPU device draws, to close a gap no driver can hold: a driver's
+normalize, its exp and its division are its own.
+
+### How it is held, and what the generator says
+
+Two tests of `tests/test_r255_principled.py`, 51 checks; on the tree as it
+stood 35 of them fail (21 of `test_s1`'s 33, 14 of `test_s2`'s 18).
+`test_s1`: the frames of the first table at each rate and shadow mode, the
+face reached with no socket set, a Brilliance below 0 and no value that is
+not a number, the Box alone against the Box sharing its material on the
+CPU device (the same bits), Brilliance 0 against 0.001, `apply_brilliance`
+at 0, below 0 and above, the pass's statement run by the front-end against
+it at six values, the statement's text, and the reference compiler on the
+pass that holds it and on the statement by itself. `test_s2`: the frames
+of the second table at Roughness 0, 0.01 and 0.019, Roughness 0 and 0.02
+as one frame on each device, the floor at 65 and at 75 degrees, Override
+Metal at 75, the two functions through the front-end bit for bit, the
+text of the passes, and the reference compiler on them and on the two
+functions by themselves. Three checks of
+`tests/test_r251_lighting_models.py` quoted the old Brilliance statement
+(see "Pins changed").
+
+The generator's four runs, on the tree as it stood and on this one
+(before / after):
+
+| run | engaged apart | engaged within 1e-4 | refused, the CPU's frame bit for bit |
+|---|---|---|---|
+| seed 11, default settings, links 0.25 | 3 / 1 | 693 / 695 | 704 / 704 |
+| seed 12, settings drawn, links 0.25 | 3 / 0 | 653 / 656 | 744 / 744 |
+| seed 31, settings drawn, links 0.25 | 2 / 0 | 646 / 648 | 752 / 752 |
+| seed 13, settings drawn, nothing linked | 4 / 2 | 792 / 794 | 604 / 604 |
+| all | 12 / 3 | 2,784 / 2,793 | 2,804 / 2,804 |
+
+The "before" column is 6c's "after" column, reproduced. The nine frames
+that went all engage within 1e-4: the Cook-Torrance one (seed 31, tree
+154: 0.260 on 1 pixel) and eight of the ten with a master shader at zero
+weight. The three that stay: seed 13's tree 328, the Max Raytrace material
+(0.087 on 30 pixels, 6c), and two more of the ten, seed 11's tree 320 and
+seed 13's tree 436 (1.750 and 1.125 on 19 pixels of the Box from the
+side). In both the master at zero weight is a Toon one. At zero weight its
+Toon Size and Toon Smooth come out 0 like every other field, the material
+is shaded as Toon, and a Toon Size of 0 lights the far side of a lamp by
+the model's own formula: the first row of the next table. With the skip
+taken out for the measurement those two frames read 0.000.
+
+### Found while looking, older than this section, and not changed
+
+- **The lamp skip is not exact for every lobe.** What it assumes -- both
+  lobes zero wherever N.L is not above 0 -- holds for nearly every model
+  and, since this section, at any Brilliance. A few lobes are something
+  there by their own formula. `diffuse_toon` clips the angle at 90
+  degrees, so the whole far side takes the value of the terminator, which
+  is above 0 while Toon Size is under Toon Smooth. BI's Cook-Torrance and
+  Phong highlights have no N.L gate ("a quirk BI shipped for its whole
+  life"), nor has the GameCube unit's, and the DS unit's reads a table
+  whose first entry is not 0 at a low Glossiness. For these the CPU's
+  picture of a face turned away from a lamp hangs on its batch, exactly as
+  it did for a Brilliance of 0, and the GPU device's frame leaves it. One
+  Halcyon Shader of each model on the Box from the side:
+
+  | from the CPU device's frame | the Pixel rate | shadows off | the Vertex rate | ray-traced | the skip taken out |
+  |---|---|---|---|---|---|
+  | Toon, Toon Size 0 | 2.234 on 19 | 2.234 on 47 | 2.196 on 47 | 0.000 | 0.000 |
+  | Toon, Size 0.02 under Smooth 0.05 | 1.340 on 19 | 1.340 on 47 | 1.318 on 47 | 0.000 | 0.000 |
+  | BI Cook-Torrance, Glossiness 2 | 0.189 on 19 | 0.190 on 47 | 0.149 on 47 | 0.000 | 0.000 |
+  | ... Glossiness 8 | 0.001 on 19 | 0.001 on 47 | 0.001 on 46 | 0.000 | 0.000 |
+  | BI Phong, Glossiness 2 | 0.206 on 19 | 0.207 on 47 | 0.162 on 47 | 0.000 | 0.000 |
+  | the GameCube light unit, Glossiness 2 | 0.114 on 19 | 0.114 on 47 | 0.087 on 47 | 0.000 | 0.000 |
+  | ... Glossiness 40 | 0.008 on 19 | 0.008 on 47 | 0.006 on 47 | 0.000 | 0.000 |
+  | the DS light unit, Glossiness 2 | 0.484 on 19 | 0.484 on 47 | 0.349 on 47 | 0.000 | 0.000 |
+  | ... Glossiness 8 | 0.032 on 14 | 0.032 on 47 | 0.032 on 47 | 0.000 | 0.000 |
+
+  At a Toon Size of 0.5 and, for the BI and DS rows, at Glossiness 40,
+  nothing. The BI Material node reads as the two BI rows do at a Hardness
+  of 2 (0.189 and 0.206 on 19) and of 8, and nothing at its default 50.
+  The last column is the proof of the one cause, and also the
+  reason it was left: an exact skip changes the CPU device's own picture of
+  such a face, from unlit to what it draws whenever one sample of the
+  batch does face the lamp -- under shadow maps, the 19 leaked pixels of
+  the first column. For BI's highlights there is a second reading besides:
+  2.79's `testshadowbuf` answers "when facing away, assume fully in
+  shadow", which Halcyon's map lookup does not, so under a shadow-mapped
+  lamp the skipped picture is the nearer to BI and under a lamp with no
+  shadow the other one is. Refusing these materials by name would send
+  every BI material, whose default highlight is Cook-Torrance, to the CPU.
+  Which of these it should be is a question about the CPU's pictures.
+- **Soften above 0 is two functions.** `core/shading._soften` fades the
+  highlight by `1 - a + a * clip(3 N.L, 0, 1)`; `hal_soften` by
+  `smoothstep` of `N.L / a`. `test_glsl_shading_models_match_cpu` runs
+  every model at Soften 0. One Halcyon Shader on the Ball, both trees:
+
+  | from the CPU device's frame | Soften 0.5, front / side | Soften 1, front / side |
+  |---|---|---|
+  | Phong | 0.000 / 0.189 on 38 | 0.002 on 15 / 0.507 on 36 |
+  | Blinn | 0.000 / 0.120 on 25 | 0.0003 on 16 / 0.249 on 26 |
+  | Cook-Torrance | 0.000 / 0.122 on 28 | 0.0004 on 26 / 0.289 on 29 |
+  | Anisotropic | 0.000 / 2.234 on 34 | 0.065 on 81 / 4.655 on 35 |
+
+  The 3ds Max shaders carry a Soften of their own (`evaluate_max`), and
+  Max Phong at Soften 0.5 agrees from both views. Found by the same
+  differential that found the clip, and not fixed with it: it is another
+  function, used by every other model, and neither of the two this
+  section was asked for.
 
 ## Neutrality
 
@@ -1528,6 +1870,17 @@ Four things. None is about a linked socket; each is the same on 7c8c313.
   this tree. It is NOT true that everything 7c8c313 drew right still shades
   on the card: 193 of the 4,200 frames of the linked runs were within 1e-4
   and are refused, each for a link that can vary by its kind.
+- Section 6d changes Device: CPU frames at a Brilliance of exactly 0 or
+  below, on samples a lamp does not reach, in a batch where it reached
+  another, and nowhere else: of 100 CPU frames at five values of
+  Brilliance, the 60 at 0.001, 0.5 and 2 and the Box's 20 at 0 and -1 are
+  the same bits on bb58663 and on this tree. On Device: GPU it changes the
+  same samples at such a Brilliance in every batch, and the Cook-Torrance
+  and Metal lobes: another highlight under Roughness 0.02 and past the
+  clip, the last bits elsewhere (0.0000005 at most). Phong and Blinn
+  frames on Device: GPU are the same bits. It changes no road: the
+  generator's 2,804 refused frames are refused on both trees, and every
+  frame that engaged within 1e-4 still does.
 
 ## Pins changed
 
@@ -1558,16 +1911,26 @@ upside down).
 record, the geometry door, the replay, refusals, the trial, the audit, the
 viewport, lifetime, the loop, per-object bounds, the switch, the shaders, a
 moving camera, verdicts, the CPU road) and S (what the two readings found).
-`tests/test_r255_principled.py`: 22 tests, 605 checks, sections P to R (the
+`tests/test_r255_principled.py`: 24 tests, 656 checks, sections P to S (the
 Principled BSDF and its fences, the blends that refuse and the ones that
 still engage and, in q12 to q16, a shader node's own linked socket, a
-Principled scene and a two-sided one on the real-time road). Section 6c
+Principled scene and a two-sided one on the real-time road, and in s1 and
+s2 the two dials of section 6d). Section 6c
 changed no pin: what the sixteen fragments do see is refused in the words
 it was. Both registered in `tests/run_all.py`. Where glslangValidator is on
-the machine `test_l6`, `test_l7` and `test_p4` compile what they generate
-with it, and the stand-in's shader door asks it; where it is not, they say
-so in a note and hold the five fixed texts by digest. The full suite on
-this tree: the count and the result are in the CHANGELOG entry.
+the machine `test_l6`, `test_l7`, `test_p4`, `test_s1` and `test_s2`
+compile what they generate with it, and the stand-in's shader door asks
+it; where it is not, they say so in a note and hold the five fixed texts
+by digest. The full suite on this tree: the count and the result are in
+the CHANGELOG entry.
+
+Section 6d changed three checks of `tests/test_r251_lighting_models.py`
+(`test_pov_brilliance`), which quoted the pass's Brilliance statement: two
+look for `pow(ds.x, s.brilliance)` in a pass's text where they looked for
+`pow(max(ds.x, 0.0), s.brilliance)` (one that it is there, one that a 3ds
+Max shader's pass has none), and the third runs the statement in its new
+shape through the front-end. All three hold at Brilliance 2 what they
+held, and the frames they compare are the same bits.
 
 ## Not proven, and what is left
 
@@ -1662,10 +2025,24 @@ this tree: the count and the result are in the CHANGELOG entry.
 - **Section 6c had one author and no second reader.** What stands in for
   one: 42 mutants, the differential over 1,357 sockets, and 5,600 frames of
   random trees on both trees.
-- **Four things the generator found and nobody fixed** (6c): a master
-  shader at zero weight on the CPU, a Brilliance of exactly 0, a Halcyon
-  Shader mixed with a Max material, a Roughness of exactly 0 under
-  Cook-Torrance.
+- **Two things the generator found and nobody fixed** (6c): a master
+  shader at zero weight on the CPU, and a Halcyon Shader mixed with a Max
+  material. The other two of its four are closed in 6d.
+- **Three things section 6d found and left** (its last part, and "What is
+  left" under its Cook-Torrance): the CPU's lamp skip is not exact for the
+  lobes that are something on the far side of a lamp (Toon while Toon Size
+  is under Toon Smooth, BI's Cook-Torrance and Phong highlights, the
+  GameCube and DS light units'), and there the GPU device's frame leaves
+  the CPU's as it did at a Brilliance of 0; Soften above 0 is one function
+  on the CPU and another in the pass; and a highlight as narrow as
+  Cook-Torrance's under Roughness 0.1 carries the pass's own last bits.
+- **Section 6d had one author and no second reader**, and no mutants. What
+  stands in for them: the two functions held bit for bit against the
+  CPU's over 4,096 directions, the tree as it stood failing 35 of the 51
+  checks, and the generator's 5,600 frames on both trees.
+- **A Brilliance of 0 on a driver.** The statement no longer asks `pow`
+  for anything GLSL leaves undefined, and that is all that can be said
+  without a card: no driver has drawn it.
 - **Alpha Threshold at the corner rates.** The CPU's albedo pass applies
   `_alpha_law` without the threshold cutoff that its pixel road applies
   before the law, so at the Vertex and Face rates the threshold does
@@ -1756,4 +2133,10 @@ stage list), `core/settings.py`, `core/signal_era.py`, `presets/library.py`,
 `_unhidden_context`, `_unhidden_surface`, `_first_moved`, `_corner_reads`,
 `_baked_names`, `_socket_block`, `_socket_verdict`, and the probe's call of
 them), `tests/test_r255_principled.py` (q12 to q16),
-`tests/fuzz_r255_trees.py` (new).
+`tests/fuzz_r255_trees.py` (new). Section 6d: `core/shading.py`
+(`apply_brilliance`), `gpu/material.py` (the Brilliance statement of
+`_console_finish_lines`), `gpu/glsl_shading.py` (`hal_spec_cook_torrance`,
+`hal_fresnel_sp`), `nodes/shader_nodes.py` (the Brilliance tooltip),
+`tests/test_r255_principled.py` (s1, s2 and their helpers),
+`tests/test_r251_lighting_models.py` (the three quotes),
+`tests/fuzz_r255_trees.py` (what a clean run is).

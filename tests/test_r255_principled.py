@@ -58,12 +58,14 @@ pass carries it per pixel, and at the Vertex and Face rates, where the
 pass is handed its alpha and no more. tests/fuzz_r255_trees.py draws the
 trees nobody thought of.
 
-That generator met things older than the round, and one of them is held
-by test s1, which fails on the tree it ran on:
+That generator met two things older than the round, and they are held by
+tests s1 and s2, each failing on the tree it ran on:
 
     (S) a dial at exactly 0      a Brilliance of 0 lit the faces turned
                                  away from a lamp, on the CPU by what else
-                                 was in the batch
+                                 was in the batch; a Roughness of 0 under
+                                 Cook-Torrance had no highlight on the
+                                 driver, whose lobe was a paraphrase
 
     python -m halcyon.tests.test_r255_principled
 """
@@ -91,7 +93,8 @@ FAILS = []
 W, H = 64, 48
 #: the driver's pass (the simulator's float32) against the CPU's frame:
 #: the widest any case below measures is 3.4e-05, in a glossy highlight;
-#: the pictures this file is about were 0.2 to 2.2 apart
+#: the pictures this file is about were 0.2 to 2.2 apart (section S's,
+#: 0.13 to 36)
 TOL = 1e-4
 
 
@@ -3366,6 +3369,185 @@ def test_s1_a_brilliance_of_zero_leaves_the_far_side_of_a_lamp_unlit():
         'void main() {\n    HalS s;\n    s.brilliance = v.y;\n'
         '    vec4 ds = vec4(v.x, 0.0, 0.0, 0.0);\n' + lines[0]
         + '\n    Color = vec4(ds.x, 0.0, 0.0, 1.0);\n}\n')
+
+
+def _mirror_of_the_fill_lamp(point, back=8.0):
+    """A camera on the mirror ray of the demo scene's point lamp at `point`
+    of the floor, looking at it: the lamp's highlight in the middle of the
+    frame, at the angle the lamp stands from the floor's normal there."""
+    def prep(sc, _st):
+        lamp = next(x for x in sc.lights if x.type == 'POINT')
+        p = np.asarray(point, np.float64)
+        to = np.asarray(lamp.position, np.float64) - p
+        to /= np.linalg.norm(to)
+        eye = p + back * np.array([-to[0], -to[1], to[2]])
+        sc.camera = Camera(matrix_world=look_at_matrix(tuple(eye), tuple(p)),
+                           lens=42.0, sensor=36.0, clip_start=0.1,
+                           clip_end=200.0)
+    return prep
+
+
+def test_s2_a_roughness_of_zero_under_cook_torrance_is_the_cpus_lobe():
+    """The frame pass's Cook-Torrance (gpu/glsl_shading) was a paraphrase
+    of the CPU's (core/shading.spec_cook_torrance), and three things in it
+    were not the CPU's. It floored Roughness at 0.001 where the CPU floors
+    it at 0.02: below 0.02 the driver drew another lobe, and at 0 one
+    twenty times narrower and four hundred times taller that no pixel
+    centre meets -- no highlight at all. It had no clip at 64, where the
+    CPU stops the lobe: a highlight seen at a grazing angle ran to
+    thousands. And it took its Fresnel term in another form, floored at an
+    IOR of 1.0001 where the CPU's is 0 at 1.
+
+    One Halcyon Shader with an image on its Diffuse Color and Roughness 0
+    under Override Cook-Torrance: one pixel of the Ball 0.130 from the
+    CPU's frame (0.260 at Specular Level 1), which is the whole of what a
+    64 x 48 frame shows of that highlight. On the floor, from the mirror
+    ray of the point lamp, it is larger: 36.07 from the CPU's frame on 180
+    pixels with the lamp 65 degrees off the normal, 3.88 on 23 at 75
+    degrees -- and there the floor alone would have left 0.144 on 2, for
+    the clip. Override Metal, which is the same lobe at 1 / Glossiness and
+    was floored right, was 0.052 on 2 pixels from that view.
+
+    The pass's function is the CPU's now, statement for statement, and in
+    the front-end bit for bit."""
+    from ..core import shading as SH
+    from ..gpu import glsl_shading as GSL
+    red = (0.8, 0.3, 0.2, 1.0)
+    cook = {'force_model': 'COOK_TORRANCE'}
+
+    def shader(nid='pa', **sockets):
+        return _with(_master(nid, red), **sockets)
+
+    # ---- the frame the generator drew
+    textured = _tree(_link(shader(Roughness=0.0), Diffuse_Color=['tex', 0]),
+                     _IMAGE)
+    _agrees('Roughness 0 under Override Cook-Torrance, an image on the '
+            'Diffuse Color', textured, **cook)
+    _agrees('... at Specular Level 1',
+            _tree(_link(shader(Roughness=0.0, Specular_Level=1.0),
+                        Diffuse_Color=['tex', 0]), _IMAGE), **cook)
+    _agrees('... with ray-traced shadows', textured, shadow_default='RAY',
+            **cook)
+    _agrees('Roughness 0 on a Halcyon Shader whose own model is '
+            'Cook-Torrance',
+            _tree(shader(Roughness=0.0, props={'model': 'COOK_TORRANCE'})))
+    for rough in (0.01, 0.019):
+        _agrees(f'Roughness {rough}, under the floor', _tree(
+            shader(Roughness=rough)), **cook)
+    # ---- the floor is the CPU's: 0 and 0.02 are one lobe on both devices
+    c0, g0, _v = _pair(_tree(shader(Roughness=0.0)), **cook)
+    c2, g2, _v = _pair(_tree(shader(Roughness=0.02)), **cook)
+    check('Roughness 0 and Roughness 0.02 are one frame on Device: CPU',
+          np.array_equal(c0, c2))
+    check('... and one frame on the driver',
+          np.array_equal(g0, g2), f'{float(np.abs(g0 - g2).max()):.3f} apart')
+    # ---- the highlight where a frame shows more of it: the floor, from
+    # the mirror ray of the point lamp
+    floor = {0: _tree(shader(Roughness=0.0))}
+    at65 = _mirror_of_the_fill_lamp((-1.0, 1.5, 0.0))
+    at75 = _mirror_of_the_fill_lamp((-4.5, 4.5, 0.0))
+    _agrees('Roughness 0 on the floor, the lamp\'s highlight 65 degrees off '
+            'the normal', floor, prep=at65, **cook)
+    _agrees('... 75 degrees off it, where the lobe passes 64 and the CPU '
+            'clips it', floor, prep=at75, **cook)
+    cpu, _g, _v = _pair(floor, prep=at65, **cook)
+    plain, _v = _render({0: _tree(shader(Roughness=1.0))}, 'CPU', prep=at65,
+                        **cook)
+    check('... and that highlight is no detail: 30 past the same frame at '
+          'Roughness 1, on Device: CPU',
+          float((cpu - plain)[:, :, :3].max()) > 30.0,
+          f'{float((cpu - plain)[:, :, :3].max()):.2f}')
+    _agrees('Override Metal at Glossiness 50 from that view (the same lobe '
+            'at 1 / Glossiness, clipped the same)',
+            {0: _tree(shader(Glossiness=50.0))}, prep=at75,
+            force_model='METAL')
+    # ---- the function itself, in the front-end
+    rng = np.random.default_rng(255)
+    n = 4096
+
+    def unit(v):
+        v = np.asarray(v, np.float32)
+        return v / np.sqrt((v * v).sum(axis=1, keepdims=True))
+
+    nrm = unit(rng.normal(size=(n, 3)))
+    # half vectors a hair, a degree, a wide angle off the normal: the
+    # lobe's top, its flank, its foot
+    half = unit(nrm + rng.normal(size=(n, 3)).astype(np.float32)
+                * rng.choice([0.002, 0.01, 0.05, 0.3, 2.0],
+                             size=(n, 1)).astype(np.float32))
+    view = unit(rng.normal(size=(n, 3)))
+    lamp = unit(2.0 * (view * half).sum(axis=1, keepdims=True) * half - view)
+    lamp[:n // 8] = unit(rng.normal(size=(n // 8, 3)))   # any side at all
+    dots = {'ndl': (nrm * lamp).sum(axis=1), 'ndv': (nrm * view).sum(axis=1),
+            'ndh': (nrm * half).sum(axis=1), 'vdh': (view * half).sum(axis=1)}
+    dots = {k: v.astype(np.float32) for k, v in dots.items()}
+    head = ('uniform float ndl; uniform float ndv; uniform float ndh;\n'
+            'uniform float vdh; uniform float rough; uniform float ior;\n'
+            'out vec4 Color;\nvoid main() {\n    Color = vec4(')
+    lobe_src = GSL.GLSL + head + ('hal_spec_cook_torrance(ndl, ndv, ndh, '
+                                  'vdh, rough, ior), 0.0, 0.0, 1.0);\n}\n')
+    fres_src = GSL.GLSL + head + ('hal_fresnel_sp(max(vdh, 0.0), ior), 0.0, '
+                                  '0.0, 1.0);\n}\n')
+    wrong, clipped, lit = [], 0, 0
+    for rough in (0.0, 0.001, 0.01, 0.02, 0.05, 0.35, 1.0):
+        for ior in (1.0, 1.0001, 1.45, 2.5):
+            uni = dict(dots, rough=np.full(n, rough, np.float32),
+                       ior=np.full(n, ior, np.float32))
+            with np.errstate(all='ignore'):
+                lobe, err = _glsl(lobe_src, uni, n)
+                fres, err2 = _glsl(fres_src, uni, n)
+                spec = np.asarray(SH.spec_cook_torrance(
+                    dots['ndl'], dots['ndv'], dots['ndh'], dots['vdh'],
+                    uni['rough'], uni['ior']), np.float32)
+                term = np.asarray(SH.fresnel_dielectric(
+                    np.maximum(dots['vdh'], np.float32(0.0)), uni['ior']),
+                    np.float32)
+            clipped += int((spec == 64.0).sum())
+            lit += int((spec > 0.0).sum())
+            if lobe is None or not np.array_equal(lobe[:, 0], spec):
+                wrong.append(f'Roughness {rough}, IOR {ior}: the lobe ' + (
+                    str(err) if lobe is None else
+                    f'{float(np.abs(lobe[:, 0] - spec).max()):.4g} apart on '
+                    f'{int((lobe[:, 0] != spec).sum())} of {n}'))
+            if fres is None or not np.array_equal(fres[:, 0], term):
+                far = None if fres is None else \
+                    float(np.abs(fres[:, 0] - term).max())
+                wrong.append(f'Roughness {rough}, IOR {ior}: the Fresnel '
+                             'term ' + (str(err2) if fres is None
+                                        else f'{far:.2g} apart'))
+    check('the pass\'s Cook-Torrance and its Fresnel term are the CPU\'s bit '
+          'for bit: 4,096 directions at seven values of Roughness from 0 to '
+          '1 and four of IOR from 1 to 2.5', not wrong, '; '.join(wrong[:3]))
+    check('... over samples that are lit, and samples at the clip',
+          lit > 20000 and clipped > 2000, f'{lit} lit, {clipped} at 64')
+    # (below an IOR of 1 the CPU's term turns to total reflection; a master
+    # shader's IOR is floored at 1, and the term is the CPU's there too)
+    cos = np.linspace(0.0, 1.0, n).astype(np.float32)
+    low = np.full(n, 0.8, np.float32)
+    with np.errstate(all='ignore'):
+        fres, err = _glsl(fres_src, {'ndl': cos, 'ndv': cos, 'ndh': cos,
+                                     'vdh': cos, 'rough': low, 'ior': low}, n)
+        term = np.asarray(SH.fresnel_dielectric(cos, low), np.float32)
+    check('... and below an IOR of 1, where the term turns to total '
+          'reflection', fres is not None and np.array_equal(fres[:, 0], term)
+          and bool((term == 1.0).any()) and bool((term < 1.0).any()),
+          str(err))
+    held = [t for t in _pass_texts(_tree(shader(Roughness=0.0)), **cook)
+            if 'hal_spec_cook_torrance(ndl, ndv, ndh, vdh, s.roughness' in t]
+    check('the passes of a Cook-Torrance frame floor Roughness where the '
+          'CPU does and clip where it does',
+          len(held) == 3 and all('float m = max(roughness, 0.02);' in t
+                                 and 'clamp(o * max(ndl, 0.0), 0.0, 64.0)' in t
+                                 for t in held), f'{len(held)} passes')
+    _reference_takes('each of them', held)
+    _reference_takes_both(
+        'the lobe and its Fresnel term',
+        GSL.GLSL + 'layout(location = 0) in vec4 d;\n'
+        'layout(location = 1) in vec2 m;\n'
+        'layout(location = 0) out vec4 Color;\nvoid main() {\n'
+        '    Color = vec4(hal_spec_cook_torrance(d.x, d.y, d.z, d.w, m.x, '
+        'm.y),\n                 hal_fresnel_sp(max(d.w, 0.0), m.y), 0.0, '
+        '1.0);\n}\n')
 
 
 # ---------------------------------------------------------------------- main

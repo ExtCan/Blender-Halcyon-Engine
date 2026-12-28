@@ -281,19 +281,48 @@ float hal_spec_blinn(float ndl, float ndv, float ndh, float vdh, float gloss,
     return D * G * F / (4.0 * max(ndv, 1e-6));
 }
 
+float hal_fresnel_sp(float cos_t, float ior)
+{
+    // core/shading.fresnel_dielectric, statement for statement: the s and
+    // p amplitudes, its guards, its total-reflection branch.
+    // hal_fresnel_dielectric above is the same curve in Cook and
+    // Torrance's g form. It serves the Fresnel and Layer Weight emitters,
+    // which floor the IOR at 1.0001 as their CPU nodes do, and is the
+    // CPU's term to its last bits only. Under a lobe as tall as
+    // Cook-Torrance's those bits show, and at an IOR of 1 the floor does:
+    // the CPU's term is 0 there, and its lobe hands it the IOR unfloored
+    float ci = clamp(cos_t, 0.0, 1.0);
+    float eta = (ci > 0.0) ? ior : 1.0 / max(ior, 1e-6);
+    float st2 = (1.0 - ci * ci) / max(eta * eta, 1e-6);
+    if (st2 > 1.0) { return 1.0; }
+    float ct = sqrt(max(1.0 - st2, 0.0));
+    float rs = (eta * ci - ct) / max(eta * ci + ct, 1e-6);
+    float rp = (ci - eta * ct) / max(ci + eta * ct, 1e-6);
+    float f = 0.5 * (rs * rs + rp * rp);
+    return clamp(f, 0.0, 1.0);
+}
+
 float hal_spec_cook_torrance(float ndl, float ndv, float ndh, float vdh,
                              float roughness, float ior)
 {
-    if (ndl <= 0.0 || ndv <= 0.0) { return 0.0; }
-    float m = max(roughness, 1e-3);
+    // core/shading.spec_cook_torrance, statement for statement. It was a
+    // paraphrase: Roughness floored at 0.001 where the CPU floors it at
+    // 0.02 (below 0.02 another lobe: a Roughness of 0 lost its highlight),
+    // no clip at 64 (a grazing highlight ran to thousands where the CPU
+    // stops), the Fresnel term in its other form. The floor, the guards,
+    // the clip and the order of every product are the CPU's now
+    if (ndl <= 0.0) { return 0.0; }
+    float m = max(roughness, 0.02);
     float m2 = m * m;
-    float c2 = ndh * ndh;
-    float t2 = (c2 - 1.0) / max(c2 * m2, 1e-8);
-    float D = exp(t2) / max(3.14159265 * m2 * c2 * c2, 1e-8);
-    float G = min(1.0, min(2.0 * ndh * ndv / max(vdh, 1e-6),
-                           2.0 * ndh * ndl / max(vdh, 1e-6)));
-    float F = hal_fresnel_dielectric(vdh, max(ior, 1.0001));
-    return D * G * F / max(3.14159265 * ndv, 1e-6);
+    float nh = max(ndh, 1e-6);
+    float nh2 = nh * nh;
+    float D = exp((nh2 - 1.0) / max(m2 * nh2, 1e-6))
+              / (3.14159265 * m2 * max(nh2 * nh2, 1e-6));
+    float G = min(1.0, min(2.0 * nh * max(ndv, 0.0) / max(vdh, 1e-6),
+                           2.0 * nh * max(ndl, 0.0) / max(vdh, 1e-6)));
+    float F = hal_fresnel_sp(max(vdh, 0.0), ior);
+    float o = D * G * F / (3.14159265 * max(ndv, 1e-6) * max(ndl, 1e-6));
+    return clamp(o * max(ndl, 0.0), 0.0, 64.0);
 }
 
 float hal_bi_spec_pow(float inp, float gloss)

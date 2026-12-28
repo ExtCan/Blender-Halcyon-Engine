@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,444-check test suite.
+without Blender for its 16,495-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,444-check suite that runs without Blender · about 161,000 lines
-of Python and NumPy (294,000 with the tests), no compiled dependencies.
+16,495-check suite that runs without Blender · about 162,000 lines
+of Python and NumPy (297,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -2737,16 +2737,26 @@ is the fastest way to tell me what happened.
   Value or an RGB node, or put the texture on one Halcyon Shader's own
   sockets (Convert to Halcyon Shader does that for one of Blender's BSDF
   nodes alone).
-- **Four older things the random-tree generator found** (1.93,
-  `tests/fuzz_r255_trees.py`), none of them fixed. On both devices: a master
-  shader that a blend holds at zero weight changes the picture of the
-  Blender BSDF node the blend keeps (Mix Shader at Fac 1 of a Halcyon Shader
-  and a Diffuse BSDF is not the Diffuse BSDF alone). On Device: GPU only: a
-  Brilliance of exactly 0, where a face is turned away from a lamp; a
-  Halcyon Shader mixed with a Max material, the Halcyon Shader first and at
-  least as heavy, from some views; a Roughness of exactly 0 under Override
-  Cook-Torrance, on one pixel. The numbers are in the CHANGELOG's 1.93.0
-  entry under "Not right yet".
+- **Two older things the random-tree generator found** (1.93,
+  `tests/fuzz_r255_trees.py`), neither of them fixed. On both devices: a
+  master shader that a blend holds at zero weight changes the picture of
+  the Blender BSDF node the blend keeps (Mix Shader at Fac 1 of a Halcyon
+  Shader and a Diffuse BSDF is not the Diffuse BSDF alone). On Device: GPU
+  only: a Halcyon Shader mixed with a Max material, the Halcyon Shader
+  first and at least as heavy, from some views. The numbers are in the
+  CHANGELOG's 1.93.0 entry under "Not right yet".
+- **Three more older things, found and left** (1.93). On Device: GPU the
+  picture of a face turned away from a lamp can leave the CPU device's
+  for the few lobes that are something on a lamp's far side -- Toon while
+  Toon Size is under Toon Smooth, BI's Cook-Torrance and Phong highlights
+  at a low Hardness, the highlights of the GameCube and DS light units:
+  the CPU skips a lamp that no pixel of a batch faces, so its own picture
+  of such a face depends on what else of the material is in view. Soften
+  above 0 fades a highlight by another curve on the GPU device than on
+  the CPU. And a Cook-Torrance highlight under Roughness 0.1 carries the
+  GPU pass's own last bits: up to 0.03 % of the highlight, on a few pixels
+  of a flat floor seen along a lamp's mirror ray. The numbers are in the
+  same place.
 - **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
   at any rate under a console shading model** (their combine runs on the
   same corner road), on either device: that road takes its alpha from the
