@@ -27,6 +27,10 @@ jobs:
       - name: Install NumPy
         run: python -m pip install --upgrade pip numpy
       - name: Run the suite
-        run: python -m halcyon.tests.run_all
+        # -u and the fault handler: a run that dies mid-suite (Windows /
+        # 3.11 exited with code 1 inside test_halo_materials, twice, with
+        # no failing check and no traceback) leaves its last line and, on
+        # a native fault, the Python stack of every thread in the log
+        run: python -X faulthandler -u -m halcyon.tests.run_all
       - name: Check every module compiles
         run: python -m compileall -q halcyon
