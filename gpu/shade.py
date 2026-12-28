@@ -5245,12 +5245,40 @@ class VlightSides:
     def __init__(self, sides, side, mat):
         self.sides, self.side, self.mat = sides, int(side), int(mat)
 
+    def put(self, img, eye):
+        """Write the material's own texels for `eye` into `img` (the
+        (side * side, 4) rows of a corner-light texture); every other
+        texel is left as it is."""
+        return self.sides.put(img, eye)
+
     def image(self, eye):
         """What _vlight_image returns for a job whose eye is `eye`: the
         material's own texels chosen per corner, every other texel zero
         as vertex_light_corners leaves it."""
         img = np.zeros((self.side * self.side, 4), np.float32)
-        return self.sides.put(img, eye).reshape(self.side, self.side, 4)
+        return self.put(img, eye).reshape(self.side, self.side, 4)
+
+
+def _vlight_shared(sided, eye):
+    """R255: ONE corner-light texture for every pass in `sided`
+    (VlightSides of one texture side), for a job whose eye is `eye`.
+
+    A pass fetches three texels and no others: its fragment's triangle
+    times three, plus the corner (hal_vlight_fetch: texelFetch at an
+    integer index). So the texels of every other material are nothing
+    it reads, and the lights of all the materials under the verdict can
+    stand in one image -- each in its own triangles' texels, which no
+    two materials share. The full frame makes an image a material, zero
+    outside its own texels, because it lights them one at a time; a
+    moving frame that made forty of them, each the size of the whole
+    mesh, spent 25 ms at 187,202 triangles (33 at the face rate) doing
+    little but clearing them. One image is 11 ms there (13)."""
+    sided = list(sided)
+    side = sided[0].side
+    img = np.zeros((side * side, 4), np.float32)
+    for vs in sided:
+        vs.put(img, eye)
+    return img.reshape(side, side, 4)
 
 
 def _vlight_sides(job, spec, deadline=None):

@@ -457,13 +457,9 @@ def _session():
     'refused'  frame structure -> why (a trial or an audit that failed)
     'slow'     frame structure -> (pixels, why): the frame size at which
                the hardware did not keep up (a smaller one still may)
-    'heavy'    frame structure -> (triangles, why) or (triangles, why,
-               two-sided): the scene size at which the CPU's share of a
-               motion frame was past the budget (a lighter scene still
-               may). A frame with a corner light adds the Two-Sided
-               Lighting it was measured under, which decides whether
-               that light is chosen per corner or copied
-               (_heavy_stands)
+    'heavy'    frame structure -> (triangles, why): the scene size at
+               which the CPU's share of a motion frame was past the
+               budget (a lighter scene still may)
     'relit'    (frame structure, viewport) -> (triangles, why, state):
                a size verdict that NAMES materials whose corner light
                is lit again for each camera -- what the user was told
@@ -498,21 +494,6 @@ def _whose(state):
         else None
 
 
-def _heavy_stands(heavy, two):
-    """Whether a remembered size verdict still answers for a kit lit
-    under Two-Sided Lighting `two`.
-
-    A verdict on size alone (1.93.0's: a triangle batch that could not
-    be built, a frame with no corner light whose CPU share was past the
-    budget) stands for the session at that triangle count. One reached
-    over a corner light adds the Two-Sided Lighting it was measured
-    under: with it on, a corner light is chosen per corner for each
-    camera; with it off the one light is copied, at about half the
-    price, and a scene refused under the one is asked again under the
-    other."""
-    return len(heavy) < 3 or heavy[2] is None or heavy[2] == bool(two)
-
-
 def _remember_size(kit, why, liftable=False):
     """Remember a size verdict on `kit` for as long as it can be true.
     `liftable`: the verdict names materials whose corner light is lit
@@ -538,6 +519,9 @@ def _remember_size(kit, why, liftable=False):
     that ran out of time (taking a highlight off adds a bake to it), a
     corner light that is past the budget by what CHOOSING costs alone,
     and a trial whose frame would be past it with nothing lit again.
+    (Two-Sided Lighting off would halve what choosing costs -- one
+    light, copied -- and is another frame structure, whose pass texts
+    carry the setting: it is asked for itself.)
     (The first form of this bound them ALL to the scene state. A scene
     of half a million triangles then paid its whole settling again
     after every edit, 1.2 to 2.2 s with the viewport held, to hear the
@@ -551,8 +535,6 @@ def _remember_size(kit, why, liftable=False):
         sess['relit'][key] = (kit.ntris, why, kit.state)
         while len(sess['relit']) > RELIT_KEPT:
             sess['relit'].pop(next(iter(sess['relit'])))
-    elif kit.corner:
-        sess['heavy'][kit.sig] = (kit.ntris, why, kit.two)
     else:
         sess['heavy'][kit.sig] = (kit.ntris, why)
 
@@ -561,8 +543,7 @@ def _remembered_size(kit):
     """The size verdict that already answers for `kit`, or None."""
     sess = _session()
     heavy = sess['heavy'].get(kit.sig)
-    if heavy is not None and kit.ntris >= heavy[0] \
-            and _heavy_stands(heavy, kit.two):
+    if heavy is not None and kit.ntris >= heavy[0]:
         return heavy[1]
     if kit.state is not None:
         relit = sess['relit'].get((kit.sig, _whose(kit.state)))
@@ -823,8 +804,6 @@ class Kit:
         self.dead = None
         self.state = None             # the scene state it was built in
         #                               (see _remember_size)
-        self.two = True               # ... and its Two-Sided Lighting
-        self.corner = False           # a pass of it reads a corner light
         self.vcost = (0.0, 0.0)       # ms a frame: chosen, lit again
 
     # ---- lifetime
@@ -1087,12 +1066,21 @@ class Kit:
                         # where the planner gave its verdict, lit again
                         # where it named what reads the eye
                         # (_settle_vlight)
-                        fk = ('__vlight', b[1])
-                        if fk not in fresh:
-                            sides = self.vsides.get(b[1])
-                            fresh[fk] = device.upload(
-                                sides.image(job.eye) if sides is not None
-                                else GS._vlight_image(job, b[2]))
+                        sides = self.vsides.get(b[1])
+                        if sides is None:
+                            fk = ('__vlight', b[1])
+                            if fk not in fresh:
+                                fresh[fk] = device.upload(
+                                    GS._vlight_image(job, b[2]))
+                        else:
+                            # ONE image for every material that is
+                            # chosen: a pass reads its own triangles'
+                            # texels and no others (GS._vlight_shared)
+                            fk = ('__vlights', sides.side)
+                            if fk not in fresh:
+                                fresh[fk] = device.upload(GS._vlight_shared(
+                                    [v for v in self.vsides.values()
+                                     if v.side == sides.side], job.eye))
                         bind[sname] = fresh[fk]
                     else:
                         raise _Refuse(f'{step.name}: no rule for '
@@ -1412,7 +1400,6 @@ def _build(rec, frame_last, chain_last, made=None, state=None,
     kit.width, kit.height = W, H
     kit.job, kit.settings = job, st
     kit.state = state
-    kit.two = bool(getattr(job.settings, 'two_sided_lighting', True))
     kit.ntris = int(np.asarray(job.scene.mesh.tris).shape[0])
     kit.box = _mesh_box(job.scene.mesh)
     opts = ra.get('opts')
@@ -1539,8 +1526,6 @@ def _build(rec, frame_last, chain_last, made=None, state=None,
     slow = _session()['slow'].get(kit.sig)
     if slow is not None and W * H >= slow[0]:
         return None, slow[1]
-    kit.corner = any(b[0] == 'vlight'
-                     for stp in steps for b in stp.binds.values())
     heavy = _remembered_size(kit)
     if heavy is not None:
         return None, heavy
@@ -1747,7 +1732,8 @@ def _settle_vlight(kit, specs, carry=None):
     n_all = len(specs)
     key = (kit.state, kit.sig, kit.width, kit.height, kit.ntris,
            tuple(sorted(specs)))
-    if carry is not None and kit.state is not None:
+    if carry is not None:
+        # (nothing is kept for a caller that names no state: below)
         kept = carry.get('corner')
         if kept is not None and kept[0] == key:
             kit.vsides, kit.vrelit = dict(kept[1]), dict(kept[2])
@@ -1760,6 +1746,7 @@ def _settle_vlight(kit, specs, carry=None):
     watch0 = getattr(job0, 'corner_watch', None)
     chosen = relit = 0.0
     n_done = 0
+    scratch = None
     try:
         for n_done, (mat, spec) in enumerate(specs.items()):
             if time.perf_counter() > stop_at:
@@ -1777,7 +1764,13 @@ def _settle_vlight(kit, specs, carry=None):
             t0 = time.perf_counter()
             if sides is not None:
                 kit.vsides[mat] = sides
-                sides.image(job0.eye)
+                # its share of the one image a moving frame makes of
+                # all of them (GS._vlight_shared): the image itself is
+                # in the first share, each page of it in whichever
+                # share writes there first -- as in a frame
+                if scratch is None or scratch.shape[0] != sides.side ** 2:
+                    scratch = np.zeros((sides.side ** 2, 4), np.float32)
+                sides.put(scratch, job0.eye)
                 chosen += (time.perf_counter() - t0) * 1000.0
             else:
                 kit.vrelit[mat] = str(why)

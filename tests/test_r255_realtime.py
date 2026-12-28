@@ -3383,17 +3383,21 @@ def test_n4_a_frame_that_can_tell_corrects_a_guess():
 
 
 class _corner_spies:
-    """The planner's two corner-light doors, counted: `sides` holds the
+    """The planner's corner-light doors, counted: `sides` holds the
     material of every verdict asked (gpu/shade._vlight_sides), `relit`
     of every whole relight (_vlight_image), `chosen` of every choice per
-    corner (VlightSides.image)."""
+    corner (VlightSides.put), `shared` the number of images a kit made
+    of the materials it chose (_vlight_shared: one a frame). `images`
+    keeps each material's texture as the standard road would upload it:
+    its own texels, zero elsewhere."""
 
     def __enter__(self):
         from ..gpu import shade as GS
         self.GS = GS
         self.real = (GS._vlight_sides, GS._vlight_image,
-                     GS.VlightSides.image)
+                     GS.VlightSides.put, GS._vlight_shared)
         self.sides, self.relit, self.chosen = [], [], []
+        self.shared = 0
         self.images = {}
         spy = self
 
@@ -3407,21 +3411,29 @@ class _corner_spies:
             spy.images[int(spec['mat'])] = img
             return img
 
-        def chosen(self_, eye):
-            img = spy.real[2](self_, eye)
+        def chosen(self_, img, eye):
+            out = spy.real[2](self_, img, eye)
             spy.chosen.append(self_.mat)
-            spy.images[self_.mat] = img
-            return img
+            own = np.zeros_like(img)
+            own[self_.sides.rows] = img[self_.sides.rows]
+            spy.images[self_.mat] = own.reshape(self_.side, self_.side, 4)
+            return out
+
+        def shared(sided, eye):
+            spy.shared += 1
+            return spy.real[3](sided, eye)
         GS._vlight_sides, GS._vlight_image = sides, relit
-        GS.VlightSides.image = chosen
+        GS.VlightSides.put, GS._vlight_shared = chosen, shared
         return self
 
     def __exit__(self, *exc):
         GS = self.GS
-        GS._vlight_sides, GS._vlight_image, GS.VlightSides.image = self.real
+        (GS._vlight_sides, GS._vlight_image, GS.VlightSides.put,
+         GS._vlight_shared) = self.real
 
     def clear(self):
         del self.sides[:], self.relit[:], self.chosen[:]
+        self.shared = 0
         self.images.clear()
 
 
@@ -3464,8 +3476,8 @@ def test_n5_the_corner_light_is_settled_at_arming_and_its_cost_bounded():
             check('a moving frame relights the materials the planner '
                   'refused, once each, and chooses the other per corner',
                   ok and sorted(spy.relit) == [1, 2] and spy.chosen == [0]
-                  and not spy.sides, f'{spy.relit} {spy.chosen} '
-                  + str(info)[:120])
+                  and spy.shared == 1 and not spy.sides,
+                  f'{spy.relit} {spy.chosen} ' + str(info)[:120])
             kit.release()
             check('a released kit keeps no light', kit.vsides == {})
     # ---- the console says which, once
@@ -3496,6 +3508,13 @@ def test_n5_the_corner_light_is_settled_at_arming_and_its_cost_bounded():
               'choices, no light',
               ok and not spy.relit and sorted(spy.chosen) == [0, 1, 2]
               and not kit.vrelit, f'{why} {spy.relit} {spy.chosen}')
+        # (a pass fetches its own triangle's three texels and no others,
+        # so the three lights stand in one image; one image a material,
+        # each the size of the whole mesh, was most of what choosing
+        # cost a scene of many materials)
+        check('... and the three chosen lights go up in ONE image, each '
+              'in its own triangles\' texels',
+              ok and spy.shared == 1, str(spy.shared))
         said = [m for m in RTM._session()['said']
                 if 'is relit for each camera' in m]
         check('... and nothing is said of a relight', not said, str(said))
@@ -3613,15 +3632,6 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
     state -- and every other size verdict stands as it did, for the
     session (the first form of this bound them all to the state, and a
     heavy scene paid its whole settling again after every edit)."""
-    check('a verdict on size alone stands under either Two-Sided '
-          'Lighting; one reached over a corner light, under its own',
-          RTM._heavy_stands((10, 'x'), True)
-          and RTM._heavy_stands((10, 'x'), False)
-          and RTM._heavy_stands((10, 'x', None), True)
-          and RTM._heavy_stands((10, 'x', True), True)
-          and RTM._heavy_stands((10, 'x', False), False)
-          and not RTM._heavy_stands((10, 'x', True), False)
-          and not RTM._heavy_stands((10, 'x', False), True))
     check('a scene state is (whose, which); anything else names nobody',
           RTM._whose(('v', 5)) == 'v' and RTM._whose(None) is None
           and RTM._whose('v') is None)
@@ -3655,13 +3665,14 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
             (True, None, True, 'heavy'), (True, ('v', 1), False, 'heavy')):
         sess['heavy'].clear()
         sess['relit'].clear()
-        RTM._remember_size(NS(sig='s', state=state, ntris=7, corner=True,
-                              two=True, vrelit={0: 'x'} if again else {}),
+        RTM._remember_size(NS(sig='s', state=state, ntris=7,
+                              vrelit={0: 'x'} if again else {}),
                            'why', liftable)
+        how = 'for that state' if where == 'relit' else "as the size's"
         check(f"a verdict that is {'' if liftable else 'not '}liftable, "
               f"of {'a' if state else 'no'} scene state, with "
               f"{'a' if again else 'no'} material lit again, is "
-              f"remembered {'for that state' if where == 'relit' else 'as the size_s'}".replace('_', "'"),
+              f'remembered {how}',
               bool(sess[where]) and not sess[
                   'heavy' if where == 'relit' else 'relit'],
               f"{sess['heavy']} {sess['relit']}")
@@ -3710,8 +3721,7 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
         # goes first)
         for k in range(RTM.RELIT_KEPT + 5):
             sess['relit'][('sig', k)] = (1, 'x', (k, 1))
-            fake = NS(sig='sig', state=(k, 1), vrelit={0: 'x'}, ntris=1,
-                      corner=True, two=True)
+            fake = NS(sig='sig', state=(k, 1), vrelit={0: 'x'}, ntris=1)
             RTM._remember_size(fake, 'x', True)
         check('... and no more than a few dozen such verdicts are kept',
               len(sess['relit']) == RTM.RELIT_KEPT, str(len(sess['relit'])))
@@ -3730,10 +3740,10 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
         sess = RTM._session()
         tris = int(sc.mesh.tris.shape[0])
         check('past the budget by the choice alone: refused, and '
-              'remembered as a verdict on size under Two-Sided Lighting',
+              'remembered as a verdict on size',
               kit is None and 'is chosen per corner for each camera'
               in str(why) and not sess['relit']
-              and list(sess['heavy'].values()) == [(tris, why, True)],
+              and list(sess['heavy'].values()) == [(tris, why)],
               f"{why} {sess['heavy']}")
         spy.clear()
         kit, why2 = RTM.build(rec, facts[0], facts[1], state=('v', 2))
@@ -3748,10 +3758,37 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
         _r1, rec1, facts1 = _frame(sc1, st1, CAM_A, record=True)
         kit, why3 = RTM.build(rec1, facts1[0], facts1[1], state=('v', 3))
         check('... but Two-Sided Lighting off is another price (one '
-              'light, copied): asked again, and it arms',
+              'light, copied) and another frame structure, whose pass '
+              'texts carry the setting: asked for itself, and it arms',
               kit is not None and sorted(spy.sides) == [0, 1, 2]
-              and all(v.sides.back is None for v in kit.vsides.values()),
-              str(why3))
+              and all(v.sides.back is None for v in kit.vsides.values())
+              and len(sess['heavy']) == 1
+              and kit.sig not in sess['heavy'], str(why3))
+        if kit is not None:
+            kit.release()
+    # ---- a trial past the budget behind a material that is lit again,
+    #      whose price is NOT what takes it there: the size's
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    _floor_highlight(sc)
+    with fakedevice.installed():
+        ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+        out = device.Target(W, H)
+        kit, why = RTM.build(rec, facts[0], facts[1], state=('v', 1))
+        sess = RTM._session()
+        try:
+            RTM.STEP_BUDGET_MS = tiny
+            said = RTM.trial(kit, out) if kit is not None else None
+        finally:
+            RTM.STEP_BUDGET_MS = budget
+        check('a kit with a material that is lit again arms within the '
+              'budgets', kit is not None and 0 in kit.vrelit, str(why))
+        check('its trial past the budget, by far more than the relight '
+              'costs, is a verdict on size',
+              said is not None and 'of CPU work on the main thread'
+              in str(said) and not sess['relit']
+              and len(sess['heavy']) == 1,
+              f"{said} {len(sess['heavy'])} {sess['relit']}")
         if kit is not None:
             kit.release()
     # ---- the trial's own verdict on a frame with no corner light is on
@@ -3777,7 +3814,7 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
                   'is refused at its trial, as a verdict on size alone',
                   kit is None and 'of CPU work on the main thread'
                   in str(why) and trials == [('v', 1)]
-                  and [len(v) for v in sess['heavy'].values()] == [2]
+                  and len(sess['heavy']) == 1
                   and not sess['relit'], f"{why} {sess['heavy']}")
             kit, why2 = RTM.arm(rec, facts[0], facts[1], out,
                                 state=('v', 2))
@@ -3808,9 +3845,14 @@ def test_n10_a_size_verdict_stands_for_as_long_as_it_can_be_true():
                 vp.kick(eng)
                 _wait(vp)
             RTM.STEP_BUDGET_MS = tiny
+            vps[1].set_scene(sc, st)       # (their counts differ, as two
+            #                                views' counts do)
             for vp in vps:
                 vp.set_scene(sc, st)
                 rest(vp, CAM_A)
+            check('... nor a count: each numbers its own scene states',
+                  vps[0].version != vps[1].version,
+                  f'{vps[0].version} {vps[1].version}')
             first = str(RTM.LAST.get('why', ''))
             check('two viewports of a scene whose corner light is past '
                   'the budget navigate on drafts, by the name of the '
@@ -3908,6 +3950,49 @@ def test_n11_the_settling_is_bounded_between_two_batches():
                       and getattr(job_, 'light_proof', None) is None
                       and sum(1 for t in dev.targets if not t.freed)
                       == live0)
+        # ---- how soon: under Two-Sided Lighting between two LAMPS of a
+        #      batch (the proof of the lamps keeps the time), with it
+        #      off between two batches. The limit passes the moment the
+        #      Ball's batch has been shown to the watch
+        from ..core import shading as SH
+        real_eval = SH.evaluate
+        for two, lamps_lit in ((True, 0), (False, 2)):
+            st = _settings(shading_rate='FACE', two_sided_lighting=two)
+            sc = _scene(st)
+            _matte(sc)
+            jumped, evals = [], []
+            with fakedevice.installed():
+                _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+                with _fake_clock() as clock:
+
+                    def keep_then_late(self, ctx, mat, clock=clock,
+                                       jumped=jumped):
+                        real_keep(self, ctx, mat)
+                        if int(ctx.n) == 192 and not jumped:
+                            jumped.append(1)
+                            clock.now += 1e6
+
+                    def evaluate(*a, jumped=jumped, evals=evals, **k):
+                        if jumped:
+                            evals.append(1)
+                        return real_eval(*a, **k)
+                    try:
+                        R._CornerWatch._keep = keep_then_late
+                        SH.evaluate = evaluate
+                        RTM.SETTLE_BUDGET_MS = 1e5
+                        kit, why = RTM.build(rec, facts[0], facts[1],
+                                             state=('v', 1))
+                    finally:
+                        SH.evaluate = real_eval
+                        R._CornerWatch._keep = keep
+                        RTM.SETTLE_BUDGET_MS = limit
+            check(f"Two-Sided Lighting {'on' if two else 'off'}: a limit "
+                  'that passes as the first of the Ball\'s four batches '
+                  f'begins stops the settling after {lamps_lit} of that '
+                  'batch\'s two lamps, and before the second batch',
+                  kit is None and jumped and len(evals) == lamps_lit
+                  and 'measuring what the corner light costs' in str(why),
+                  f'{len(evals)} lamps lit; {why}')
         # ---- a settling that runs out of time is the size's, whatever
         #      was lit again before it did: taking a highlight off would
         #      only add a bake
@@ -3930,6 +4015,24 @@ def test_n11_the_settling_is_bounded_between_two_batches():
                   in str(why) and 'for 1 of 3' in str(why)
                   and len(sess['heavy']) == 1 and not sess['relit'],
                   f"{why} {len(sess['heavy'])} {len(sess['relit'])}")
+        # ---- a relight that the SETTLING's limit stops, inside the step
+        #      budget, is the settling out of time -- not a corner light
+        #      past the budget
+        st = _settings(shading_rate='FACE')
+        sc = _scene(st)
+        _matte(sc)
+        _floor_highlight(sc)
+        with fakedevice.installed():
+            _ref, rec, facts = _frame(sc, st, CAM_A, record=True)
+            with _fake_clock():
+                RTM.SETTLE_BUDGET_MS = 2.5
+                kit, why = RTM.build(rec, facts[0], facts[1],
+                                     state=('v', 1))
+            RTM.SETTLE_BUDGET_MS = limit
+            check('a relight stopped by the settling\'s own limit names '
+                  'the settling, not the step budget',
+                  kit is None and 'measuring what the corner light costs'
+                  in str(why) and 'for 0 of 3' in str(why), str(why))
         # ---- a material that is lit again: timed for no longer than it
         #      takes to know
         st = _settings(shading_rate='FACE')
@@ -4155,6 +4258,21 @@ def test_n12_a_verdict_that_cannot_be_reached_and_a_settling_carried():
               vp._rt_kit is not None and sorted(spy.sides) == [0, 1, 2]
               and vp._rt_carry['corner'][0][0]
               == (vp._rt_serial, vp._rt_version), str(spy.sides))
+        # a scene state with no corner light in it keeps nothing of the
+        # one before
+        st2 = _settings()
+        sc2 = _scene(st2)
+        vp.set_scene(sc2, st2)
+        _move(vp, eng, sc2, CAM_A)
+        _wait(vp)
+        now[0] += 1.0
+        vp.kick(eng)
+        _wait(vp)
+        check('what was carried goes with its scene state: a pixel-rate '
+              'scene after it holds no corner light',
+              vp._rt_kit is not None and 'corner' not in vp._rt_carry
+              and vp._rt_carry.get('version') == vp._rt_version,
+              str(vp._rt_carry.keys()))
         _wait(vp)
 
 
@@ -8265,6 +8383,17 @@ T1_LOOKS = _t1_models() + _t1_one_sided() + [
      _t1_area_phong, {}),
     ('a Shadeless Ball', _t1_shadeless, {}),
     ('a Constant Box', _t1_constant, {}),
+    # (a Translucency ABOVE zero: the loop never leaves a lamp out of
+    # such a batch for not being faced, so nothing is spared and nothing
+    # is refused -- t2 has the one below zero)
+    ('a Translucency above zero, a lamp inside the Box',
+     lambda sc: (_ball_master(sc, model='TRANSLUCENT', mi=2,
+                              Translucency=0.5), _lamp_in_the_box(sc)),
+     {}),
+    # (the proof of the lamps calls a NaN that was a NaN no difference)
+    ('an Ambient level that is no number',
+     lambda sc: _ball_master(sc, model='LAMBERT', Ambient=float('nan')),
+     {}),
     ('the Super FX plot on a fixed palette', _t1_plot,
      dict(palette_mode='EGA16', palette_size=16)),
     ('a Hemi lamp with no specular lobe', _t1_hemi, {}),
@@ -8409,7 +8538,7 @@ class _silenced:
         R.corner_light_eye = lambda *a, **k: None
         R.corner_batch_eye = lambda *a, **k: None
         if not self.proof:
-            R._LampProof = lambda: None
+            R._LampProof = lambda *_a: None
 
         class Quiet(self.saved[3]):
             def __call__(self, surf, model, ctx, mat, sss):
@@ -8655,6 +8784,19 @@ def _t2_huge_multi(sc):
     sc.materials[1].glossiness = 2.0
 
 
+def _t2_shadeless_view(sc):
+    """A Shadeless Ball whose colour is a Layer Weight: no lamp, no fog --
+    and the eye, through its graph."""
+    _ball_master(sc, _node(*_LW), model='LAMBERT', Ambient=['lw', 1],
+                 Diffuse_Level=['lw', 1])
+    sc.materials[1].shadeless = True
+
+
+def _t2_density_below(sc):
+    _matte(sc)
+    _lamp(sc, 'Key').shadow_density = -0.5
+
+
 def _t2_no_index(sc):
     """A mesh that carries no material index shades every triangle with
     material 0, whichever material is asked about."""
@@ -8712,6 +8854,9 @@ T2_ROWS = [
      'a Layer Weight node inside a node group', True),
     ('a node type nobody has listed', _t2_unknown_node, {},
      'a ShaderNodeFromNextYear node, which is not on the list', None),
+    ('a Shadeless material whose colour is a Layer Weight',
+     _t2_shadeless_view, {}, 'its node graph holds a Layer Weight node',
+     True),
     # ---- the surface
     ('a Phong highlight at Specular Level 0.9', _t2_highlight, {},
      "the PHONG model's highlight", True),
@@ -8762,6 +8907,11 @@ T2_ROWS = [
      'a Shadows Only material', True, 2),
     ("a lamp's Shadow Density of 2", _t2_density, {},
      "the Shadow Density of 'Key', 2", 'FACE'),
+    # (outside 0 .. 1 at either end, as the line says: below 0 a shadow
+    # is brighter than the light, which is nothing the loop leaves out
+    # -- refused for being where nobody has looked)
+    ("a lamp's Shadow Density below 0", _t2_density_below, {},
+     "the Shadow Density of 'Key', -0.5", None),
     # (these two have no name of their own: the proof of the lamps
     # refuses them by the lamp)
     ('a Translucency below zero', _t2_translucency, {},
@@ -8998,11 +9148,22 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
              "the PHONG model's highlight"),
             ('... a Specular colour that is no number',
              _dark_gate(specular_nan=True), "the PHONG model's highlight"),
-            ('... a Specular colour past the bound',
-             _dark_gate(specular=R.CORNER_VALUE_MAX * 2.0),
+            ('... a Specular colour that takes the product of the '
+             'factors past its bound',
+             _dark_gate(specular=R.CORNER_CHAIN_MAX / 32.0),
              "the PHONG model's highlight"),
-            ('... a Specular colour at the bound',
-             _dark_gate(specular=R.CORNER_VALUE_MAX), None),
+            ('... a Specular colour that keeps it just under',
+             _dark_gate(specular=R.CORNER_CHAIN_MAX / 128.0), None),
+            ('... a POV metallic that takes it past',
+             _dark_gate(pov_metallic=R.CORNER_CHAIN_MAX / 64.0),
+             "the PHONG model's highlight"),
+            ('... a POV metallic that keeps it under',
+             _dark_gate(pov_metallic=R.CORNER_CHAIN_MAX / 512.0), None),
+            ('... a Soften and a Specular colour that take it past '
+             'together, each within its own',
+             _dark_gate(soften=R.CORNER_VALUE_MAX,
+                        specular=R.CORNER_CHAIN_MAX / 64000.0),
+             "the PHONG model's highlight"),
             ('... a Soften past the bound',
              _dark_gate(soften=R.CORNER_VALUE_MAX * 2.0),
              "the PHONG model's highlight"),
@@ -9033,6 +9194,12 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
              _dark_gate(black=True, level=0.5,
                         soften=R.CORNER_VALUE_MAX * 2.0),
              "the PHONG model's highlight"),
+            ('... a black Specular colour and a Soften that is no number',
+             _dark_gate(black=True, level=0.5, soften=float('nan')),
+             "the PHONG model's highlight"),
+            ('... a black Specular colour and a Specular LEVEL of any '
+             'size (it multiplies a zero that is already there)',
+             _dark_gate(black=True, level=1e30), None),
             ('... a black Specular colour under a specular ramp by Shader',
              _dark_gate(black=True, level=0.5, bi=sramp('SHADER')), None),
             ('a DS toon material rides the DS light unit',
@@ -9693,6 +9860,27 @@ def test_t5_random_scenes_under_the_verdict_are_the_light():
 # ---- t6: a corner is lit by itself
 
 
+def _t6_colour_from_below(sc):
+    """A Point lamp under the floor with a Shadow Colour: the Ball and
+    the Box stand wholly in the floor's shadow of it, every batch of
+    theirs -- so the light loop's third shortcut would leave the lamp
+    out of each, and its coloured shadow with it."""
+    _matte(sc)
+    _add_lamp(sc, type='POINT', name='Below', position=(0.2, 0.1, -3.0),
+              color=(1.0, 0.9, 0.8), energy=900.0, shadow='MAP',
+              shadow_bias=0.03, shadow_color=(0.3, 0.2, 0.4))
+
+
+def _t6_endless_area(sc):
+    """An Area lamp of endless power BELOW the floor, shining down: the
+    floor is behind its plane."""
+    _matte(sc)
+    _add_lamp(sc, type='AREA', name='Panel', position=(0.0, 0.0, -2.0),
+              direction=(0.0, 0.0, -1.0), energy=float('inf'),
+              area_size=(2.0, 1.0), area_x=(1.0, 0.0, 0.0),
+              area_y=(0.0, 1.0, 0.0), shadow='NONE')
+
+
 def _tangent_cameras(sc, mi, count, seed=3):
     """Cameras each IN the tangent plane of a vertex of material `mi`:
     where the two-sided flip's dot product is a rounding from zero."""
@@ -9788,6 +9976,35 @@ def test_t6_a_corner_is_lit_by_itself_and_by_nothing_beside_it():
         for i in range(0, P.shape[0], 7))
     check('... and a Point lamp\'s cube map, every seventh point alone',
           apart == 0, f'{apart} apart')
+    # (a hard lookup floors its taps, so a projection one unit off in the
+    # last place moves almost none of them: that BOTH lookups go through
+    # the row-pure product is shown by a product that hands a lone row
+    # back as no number -- a point read alone then falls outside its map)
+    real_rows = MX.rows_matmul
+
+    def poisoned(a, m):
+        out = real_rows(a, m)
+        return out * np.float32('nan') if a.shape[0] == 1 else out
+    dark_b = np.flatnonzero(visb < 0.5)
+    dark_k = np.flatnonzero(vis < 0.05)
+    try:
+        MX.rows_matmul = poisoned
+        lone_b = [float(LI.visibility(box, P[i:i + 1], N[i:i + 1],
+                                      Lb[i:i + 1], distb[i:i + 1], st, None,
+                                      None)[0]) for i in dark_b[:5]]
+        lone_k = [float(LI.visibility(key, P[i:i + 1], N[i:i + 1],
+                                      L[i:i + 1], dist[i:i + 1], st, None,
+                                      None)[0]) for i in dark_k[:5]]
+        many_b = LI.visibility(box, P, N, Lb, distb, st, None, None)
+    finally:
+        MX.rows_matmul = real_rows
+    check('the hard lookup and the soft one both project through '
+          'mathx.rows_matmul (a product that returns a lone row as no '
+          'number puts a shadowed point alone outside its map, and '
+          'leaves a batch alone)',
+          len(lone_b) == 5 and len(lone_k) == 5
+          and all(v == 1.0 for v in lone_b + lone_k)
+          and _same_bytes(many_b, visb), f'{lone_b} {lone_k}')
 
     # ---- on a NumPy that fails the probe, a mapped shadow is refused by
     #      name -- and nothing else is
@@ -9923,7 +10140,24 @@ def test_t6_a_corner_is_lit_by_itself_and_by_nothing_beside_it():
             ('a Shadows Only material under a forced model',
              _t2_shadows_only,
              dict(force_model='GOURAUD', transparency='SORTED'), 2,
-             'a side channel of the light loop')):
+             'a side channel of the light loop'),
+            # (an Area lamp never takes the first shortcut; behind its
+            # plane a corner has no term of it, and zero times endless
+            # power is no number)
+            ('an Area lamp of endless power', _t6_endless_area, {}, 0,
+             "the light of 'Panel' on a corner that has no term of its "
+             'light to shadow'),
+            # (every batch of the Ball is wholly in this lamp's shadow)
+            ('a Shadow Colour on a lamp below the floor',
+             _t6_colour_from_below, {}, 1,
+             "the light of 'Below' on a corner in its full shadow"),
+            # (a carrying model keeps its diffuse and its specular sums
+            # apart from the light: the proof reads all three)
+            ('a Brilliance of 0 under the PS2 highlight model',
+             lambda sc: (_ball_master(sc, mi=2, model='PS2_HIGHLIGHT',
+                                      Brilliance=0.0),
+                         _lamp_in_the_box(sc)), {}, 2,
+             'on a corner that faces away from it')):
         for rate in ('VERTEX', 'FACE'):
             st = _settings(shading_rate=rate, **kw)
             sc = _scene(st)
@@ -9935,6 +10169,122 @@ def test_t6_a_corner_is_lit_by_itself_and_by_nothing_beside_it():
             check(f'{label}, {rate} rate: with every name silenced the '
                   'proof of the lamps refuses it',
                   sides is None and expect in str(why), str(why))
+
+    # ---- the third shortcut by itself: EVERY batch wholly in a lamp's
+    #      shadow (played by a visibility of nothing at all), so the loop
+    #      would leave that lamp out of each of them -- and its coloured
+    #      shadow with it. The proof lights them all the same, and sees it
+    real_vis = LI.visibility
+    for rate in ('VERTEX', 'FACE'):
+        st = _settings(shading_rate=rate)
+        sc = _scene(st)
+        _t2_shadow_colour(sc)
+        at = _corner_rig(sc, st)
+        try:
+            LI.visibility = lambda light, P_, *a, **k: np.zeros(
+                P_.shape[0], np.float32)
+            with _silenced(proof=True), np.errstate(all='ignore'):
+                sides, why = R.corner_light_sides(at(CAM_A), 1, rate, st)
+        finally:
+            LI.visibility = real_vis
+        check(f'a Shadow Colour over batches that are each WHOLLY in the '
+              f'shadow, {rate} rate: the proof of the lamps refuses it',
+              sides is None
+              and "the light of 'Key' on a corner in its full shadow"
+              in str(why), str(why))
+
+    # ---- the proof by its own numbers: what counts as "nothing"
+    def proven(before, after, spared, k=0, more=None):
+        proof = R._LampProof()
+        out = np.array(before, np.float32).reshape(-1, 1)
+        proof.lamp(NS(name='Lamp', type='POINT'), out, more, None)
+        proof.spare(k, np.array(spared, bool))
+        out[:] = np.array(after, np.float32).reshape(-1, 1)
+        if more is not None:
+            more += 1.0
+        try:
+            proof.lamp(None, out, more, None)
+        except R.CornerLightRefused as exc:
+            return str(exc)
+        return None
+    nan, inf = float('nan'), float('inf')
+    for label, got, refused in (
+            ('a spared corner the lamp left as it was',
+             proven([1.5, 2.0], [1.5, 7.0], [True, False]), False),
+            ('a spared corner the lamp added to',
+             proven([1.5, 2.0], [1.6, 2.0], [True, False]), True),
+            ('a corner that was no number and still is',
+             proven([nan, 2.0], [nan, 2.0], [True, True]), False),
+            ('a corner that has become no number',
+             proven([0.0, 2.0], [nan, 2.0], [True, False]), True),
+            ('a zero that has changed its sign',
+             proven([-0.0, 2.0], [0.0, 2.0], [True, False]), True),
+            ('a corner that has become endless',
+             proven([1.0, 2.0], [inf, 2.0], [True, False]), True),
+            ('a lamp that spared nothing',
+             proven([1.0, 2.0], [5.0, 6.0], [False, False]), False),
+            ('a second sum of the loop that moved at a spared corner',
+             proven([1.0, 2.0], [1.0, 2.0], [True, True],
+                    more=np.zeros((2, 1), np.float32)), True)):
+        check(f'the proof: {label} is '
+              + ('refused' if refused else 'nothing'),
+              (got is not None) == refused, str(got))
+    check('the proof names the lamp and which shortcut would have spared '
+          'the corner',
+          "the light of 'Lamp' on a corner that faces away from it"
+          in str(proven([1.0], [2.0], [True], 0))
+          and 'that has no term of its light to shadow'
+          in str(proven([1.0], [2.0], [True], 1))
+          and 'in its full shadow' in str(proven([1.0], [2.0], [True], 2)))
+
+    # ---- a bake that runs out of time is no verdict on the material:
+    #      it raises, and leaves the job as it found it
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    _matte(sc)
+    job = _corner_rig(sc, st)(CAM_A)
+    try:
+        got = R.corner_light_sides(job, 1, 'VERTEX', st, deadline=0.0)
+    except R.CornerBakeStopped:
+        got = 'stopped'
+    check('a bake whose time is up is stopped, not refused, and the job '
+          'holds no side, no watch and no proof after it',
+          got == 'stopped' and getattr(job, 'light_side', 0) is None
+          and getattr(job, 'corner_watch', 0) is None
+          and getattr(job, 'light_proof', 0) is None, str(got))
+
+    # ---- the watch refuses by itself what the frame's verdict reads
+    #      first: a batch that comes with a scatter tree's sample, and a
+    #      batch shaded with another material than the one that was read
+    st = _settings(shading_rate='VERTEX')
+    sc = _scene(st)
+    _t2_sss_by_index(sc)
+    rig = _corner_rig(sc, st)
+    job = rig(CAM_A)
+    _sss_prepared(job, sc, st)
+    real_eye = R.corner_light_eye
+    try:
+        R.corner_light_eye = lambda *a, **k: None
+        sides, why = R.corner_light_sides(job, 1, 'VERTEX', st)
+    finally:
+        R.corner_light_eye = real_eye
+    check('with the frame\'s verdict silenced, a batch that arrives with '
+          'a scatter tree\'s sample is refused where it arrives',
+          sides is None and 'subsurface scattering' in str(why), str(why))
+    watch = R._CornerWatch(job, st, sc.materials[1])
+    ctx = NS(N=np.float32([[0, 0, 2]]), P=np.float32([[1, 2, 3]]), n=1)
+    try:
+        watch._keep(ctx, sc.materials[2])
+        said = None
+    except R.CornerLightRefused as exc:
+        said = str(exc)
+    watch._keep(ctx, sc.materials[1])
+    check('a batch shaded with another material than the one that was '
+          'read is refused; its own is kept, normal made unit and point',
+          said is not None and 'another material' in said
+          and len(watch.N) == 1 and _same_bytes(
+              watch.N[0], np.float32([[0, 0, 1]]))
+          and _same_bytes(watch.P[0], ctx.P), str(said))
 
     # ---- and it costs an ordinary light nothing but the time: the bake
     #      under the proof is the bake without it, byte for byte
@@ -9956,7 +10306,7 @@ def test_t6_a_corner_is_lit_by_itself_and_by_nothing_beside_it():
             proven, _w = R.corner_light_sides(at(CAM_A), mi, r, st)
             saved = R._LampProof
             try:
-                R._LampProof = lambda: None
+                R._LampProof = lambda *_a: None
                 plain, _w2 = R.corner_light_sides(at(CAM_A), mi, r, st)
             finally:
                 R._LampProof = saved

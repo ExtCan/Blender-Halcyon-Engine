@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,210-check test suite.
+without Blender for its 16,866-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,210-check suite that runs without Blender · about 161,000 lines
-of Python and NumPy (294,000 with the tests), no compiled dependencies.
+16,866-check suite that runs without Blender · about 162,000 lines
+of Python and NumPy (299,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -2720,14 +2720,34 @@ is the fastest way to tell me what happened.
   same corner road), on either device: that road takes its alpha from the
   albedo pass, which has no hard cutoff. Older than 1.93; no preset sets a
   threshold.
-- **Vertex-rate, face-rate and Painter's looks arm on light scenes only.**
-  The corner light of a vertex- or face-rate material is the CPU's own
-  lighting and is relit for every moving frame: about 2 ms a material plus
-  1.4 microseconds a triangle (2.3 at face rate), so those looks navigate in
-  real time up to about ten materials or 15,000 triangles and take drafts,
-  by name, above that. The PlayStation presets need the hardware to reject
+- **A vertex- or face-rate material with a highlight, or under fog, is lit
+  again on the CPU for every moving frame.** The corner light of such a
+  material is the CPU's own lighting. Where nothing in it reads the eye but
+  Two-Sided Lighting's turn of a normal, it is made once for each side when
+  the frame comes to rest and chosen per corner while the view moves (0.02
+  ms a material plus 0.05 microseconds a triangle): matte looks navigate in
+  real time to about 260,000 triangles at the vertex rate and 190,000 at
+  the face rate, where arming them reaches its 0.6 s limit. A highlight,
+  fog, a view-dependent shading model or node are refused by name, and
+  that material costs about 1.5 ms plus 1.0 microsecond a triangle a
+  frame: real time up to about ten such materials or 15,000 triangles,
+  drafts above. **A Specular Level of 0 takes a highlight out**; the
+  console names the material and the reason once. Painter's polygon order
+  is a sort per frame. The PlayStation presets need the hardware to reject
   whole triangles at the near plane, then their framebuffer format and
   ordering-table limit, before they arm.
+- **Three older faults of the CPU's lighting, found by the tests of the
+  above and left.** The light loop leaves a lamp out of a batch of points
+  none of which face it, or that it shadows whole, which is exact only
+  where the lamp would have added nothing: under a lamp's Shadow Colour, a
+  Shadow Density above 1, a Translucency below 0, the GX diffuse functions
+  Sign and None, a Model 3 sun clamp off or a Brilliance of 0, a point is
+  lit by which points share its batch (32 pixels of a 160×120 frame, by up
+  to 0.017, between two chunk sizes). The exporter never sets a material's
+  index, and BI subsurface scattering finds its scatter tree by it: every
+  material reads the tree of the first material in the list, and a
+  material that scatters in another slot reads none. And the DS shininess
+  table raises on a normal that is no number.
 - **The CPU device does not reach real time at full size.** A 1920×1080
   refine takes 2.6 to 4.4 s and what remains is per pixel in NumPy; the busy
   test scene's drafts run at about 5 a second where they ran at 1.4. The
@@ -3385,7 +3405,8 @@ halcyon/
     emit.py        193 node emitters (the Principled BSDF's since 1.93.0)
     realtime.py    Real-Time Navigation: the finished frame's record
                    replayed under a moving camera, the hardware G-buffer,
-                   the first-use trial, the audits (1.93.0)
+                   the first-use trial, the audits, the corner lights
+                   settled at arming (1.93.0)
     procedural.py  the pattern, media and Max map libraries as GLSL,
                    twin by twin
     glsl_shading.py  the reflectance models in GLSL

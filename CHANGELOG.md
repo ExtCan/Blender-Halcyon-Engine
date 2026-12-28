@@ -28,17 +28,19 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   shaded on the card at all. It has one now, and testing it turned up blends
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
-  are `tests/test_r255_realtime.py` (82 tests) and
+  are `tests/test_r255_realtime.py` (91 tests) and
   `tests/test_r255_principled.py` (17 tests), registered in
   `tests/run_all.py`. The whole suite on this tree:
-  16,178 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,834 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,210 checks in all).
+  before (16,866 checks in all).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
   here), "What reading the fixes found" (the fixes were reviewed too),
+  "The corner light, once for each side" (the first open item, taken up
+  after the round was closed, and what its own readers found),
   "What changes when you update" and "Not right yet". The numbers were
   measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
@@ -131,10 +133,12 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   showing under 5 % geometry proves nothing and is asked again, and so is
   anything that failed because the main thread was busy (a save, an undo, a
   modal operator: a crossing gives up after 8 s, and nothing is remembered).
-  Too much CPU work per frame (25 ms: the corner light of vertex- and
-  face-rate materials, Painter's polygon order) and a triangle batch that
-  cannot be built are remembered with the triangle count, so a lighter scene
-  tries again; three moving frames in a row over 200 ms stand the kit down
+  Too much CPU work per frame (25 ms: Painter's polygon order, and the
+  corner light of vertex- and face-rate materials where it has to be lit
+  again) and a triangle batch that cannot be built are remembered with the
+  triangle count, so a lighter scene tries again -- and a refusal that
+  names materials lit again, until the scene or a setting changes; three
+  moving frames in a row over 200 ms stand the kit down
   for that pixel count, and a smaller region or a larger Preview Scale arms
   again.
 - **An 8-bit adaptive palette arms from its second frame.** Under Lock
@@ -369,8 +373,9 @@ reviewers read. The write-up's section 6 has the measurements.
   corner light was uploaded once when it came out equal at two cameras,
   which is not independence of the eye: twenty of the twenty-five such
   presets that arm on the demo scene replayed it from the far side (7 to
-  10 % of the frame), past both audits. It is relit for every moving frame
-  and its cost is bounded by the 25 ms budget (see "Not right yet").
+  10 % of the frame), past both audits. It was relit for every moving
+  frame from then on, inside the 25 ms budget; "The corner light, once for
+  each side" below is what replaced that.
 - **Moving frames nobody could have audited.** BI subsurface scattering
   replayed the resting view's scatter tree; a raised near-clip margin was
   dropped; an orthographic view lost what lay past twice its far distance
@@ -566,6 +571,130 @@ colour sits exactly on a half step of the texel under Decal by texel alpha
 at the Face rate (the same on 1.92.0: see "Not right yet"). On
 the tree this reading began with, seven engaged apart, by up to 2.8.
 
+#### The corner light, once for each side
+
+The first item of "Not right yet" was taken up after the round was closed:
+the corner light of every vertex- and face-rate material was lit again on
+the CPU for every moving frame, and those looks navigated in real time only
+up to about ten materials or 15,000 triangles. The idea on file was to bake
+the light once for each side of a normal and choose per corner each frame,
+if the planner could say, by name, that nothing else in a material reads the
+eye. It holds, and it is built. The write-up's section 6c has every table.
+
+- **A matte vertex- or face-rate material is no longer lit again while the
+  view moves.** Where nothing in a material's corner light reads the eye but
+  Two-Sided Lighting's turn of a normal that faces away, the light is made
+  when the frame comes to rest -- once with every normal as it stands, once
+  with every normal turned, by the light loop itself -- and a moving frame
+  chooses per corner by the loop's own statement, and sends the lights of
+  all the materials it chose to the card in one image. What that costs a
+  moving
+  frame's CPU, against lighting again: 0.08 ms against 4.2 on the demo
+  scene, 0.7 against 16 at 15,374 triangles (0.8 against 24 at the face
+  rate), 1.1 against 59 at forty materials, 11 against 265 at forty
+  materials and 187,202 triangles (13 against 362). About 0.02 ms a material
+  plus 0.05 microseconds a triangle, where it was 1.5 ms plus 1.0.
+- **How far those looks navigate in real time now.** Through the kit at
+  the shipped budgets, matte materials: a ball of 245,774 triangles arms at
+  the vertex rate and its moving frames take 17.8 ms of CPU preparation;
+  forty materials at 187,202 triangles, 16.4 ms; 150 materials, 10.2 ms.
+  Each was refused before, at 230 to 265 ms a frame. What stops them now is
+  not the frame but the arming: the two bakes cost about 2.2 times one
+  relight, and the 600 ms a kit may take to arm is reached near 260,000
+  triangles at the vertex rate and 190,000 at the face rate, or about 150
+  materials (the three scenes above settle in 563 to 581 ms at the vertex
+  rate and take drafts, by name, at the face rate).
+- **What the planner vouches for, and what it refuses by name.** The verdict
+  compares no pictures -- the defect this replaces was a light that came out
+  equal at two cameras. It is read from the frame, from the material's node
+  graph (the types of the nodes the output is fed from and the outputs that
+  are linked: 205 of the evaluator's 256 node types shade without the eye,
+  and a type on no list is refused for being on none) and from the gates the
+  light loop itself takes, asked of every batch of corners the bake lights.
+  Refused, each in those words on the console: a shading model with a view
+  term, a highlight above Specular Level 0, a Hemi lamp's highlight, sheen,
+  rim, a Fresnel layer, a matcap, a ramp by Normal, a reflection, an Edge
+  Opacity, the cel shaders, fog, a Light Limit that drops a lamp by Nearest,
+  an Env hole, subsurface scattering, radiosity, ambient occlusion, a soft
+  traced shadow, and a node that reads the view (Layer Weight, Fresnel,
+  Camera Data, a Texture Coordinate node's Camera or Reflection output, a
+  Geometry node's Incoming). A material that is refused keeps the road it
+  had: lit again for each camera, inside the 25 ms budget.
+- **A highlight is taken out by a Specular Level of 0**, or by a black
+  Specular colour, on the thirty shading models whose only view term is a
+  highlight (Phong, Blinn-Phong, Gouraud, Flat, the console light units and
+  combines). On the demo scene 26 of the presets that arm carry a corner
+  light: as the scene is built 20 of them choose its Lambert floor and light
+  its two highlights again; with the highlights at Specular Level 0 they
+  choose all three (SATURN, SNES, WIN95, GAME_BOY, JAGUAR, THREEDO, NEO_GEO
+  among them). The six with fog (DREAMCAST, NAOMI, PSP, NAMCO_S21,
+  NAMCO_S22, VISTAPRO) light all three again.
+- **A corner's light has to be that corner's own, and that is proven, not
+  listed.** Holding every normal to one side changes which corners face a
+  lamp together, and the light loop leaves a lamp out of a batch that none
+  of its corners face, or that it shadows whole -- which is exact only
+  where the lamp would have added nothing. A lamp's Shadow Colour, a Shadow
+  Density above 1, a Translucency below 0, the GX diffuse functions Sign
+  and None, a Model 3 polygon with its sun clamp off, a Brilliance of 0 and
+  a lamp of no finite power all add something. The list was called complete
+  three times and was short each time, so the bake does not stand on it:
+  under a held side the loop leaves no lamp out, and compares what each
+  lamp added to the corners it would have spared with nothing, bit for bit.
+  A material that fails is refused by the lamp's name. With Two-Sided
+  Lighting off nothing is held and none of this is asked.
+- **A point that reads a shadow map alone in its batch is projected as it
+  is among others** (both devices' CPU lighting, every road). NumPy over a
+  BLAS rounds a matrix product of one row otherwise than a row among
+  several: 3,197 of 4,000 lone points, by up to 259 units in the last
+  place. One corner alone on a cube face or in a sized lamp's penumbra was
+  shadowed by whether another corner read the map with it. A lone row is
+  multiplied beside a copy of itself now; that a row among others is its
+  own is asked of your NumPy at import, and one that fails keeps no corner
+  light under a mapped shadow, by name.
+- **Arming is bounded between two lamps, and a refusal is remembered for as
+  long as it can be true.** The 600 ms a kit may take to settle its corner
+  lights was read between two materials (one material of 512,782 faces
+  held the viewport 1.8 s); it is read between two lamps of a batch. A
+  material that is lit again is timed for no longer than it takes to know
+  it is past the budget, where a whole relight was timed (581 ms to learn
+  "more than 25"). A refusal that names materials whose relight is what
+  took the frame past the budget stands until the scene or a setting
+  changes, so taking the highlight off as the line says arms the scene;
+  every other size refusal stands for the session, as before. The line
+  gives what choosing costs and what lighting again costs by their own
+  numbers.
+- **What reading it found.** Three readers were given the first form, one
+  part each, and asked to show a defect with a script. A usage limit
+  stopped all three before they reported; their scripts had been saved and
+  were run. They showed, and each is fixed with a test that fails without
+  its fix: the three additions to the list above; a highlight "taken out"
+  by Specular Level 0 that was zero times an overflow under a Specular
+  colour of 1e30 (no number from where the lobe points, zero from
+  elsewhere); a scatter tree read by another material's index; a material
+  read that was not the one shaded with (a mesh with no index, an index of
+  -1); a float64 mesh turned in float32 (12 of 40 cameras in a vertex's
+  tangent plane); the lone row; a Shadeless material refused for no reason;
+  and, in the kit, the unbounded settling, a size verdict bound to the
+  scene state for EVERY refusal (a scene of 512,782 triangles paid 1.2 to
+  2.2 s after every edit to hear the same answer, a pixel-rate scene ran
+  its trial again, two viewports forgot each other's), a refusal that sent
+  the user to the wrong material, and a verdict whose exception took the
+  road from the whole scene. Then 95 mutants of the new code, each on its
+  own copy of the tree: all die. And five generators of random scenes on
+  the fixed tree, the readers' three and the two this work began with:
+  93,983 corner lights baked over 52,000 scenes, 24,000 of them with
+  socket values that are negative, huge or no number, each light compared
+  with the frame's own at five or seven cameras, none apart. The fixes
+  have had no reader but their author.
+- **Found beside it, older, and left.** The loop's whole-batch shortcuts
+  are not exact on the standard road either: under a lamp's Shadow Colour
+  32 pixels of a 160 x 120 frame differ between chunks of 32 and chunks of
+  2,048. The exporter never sets a material's index, so in Blender every
+  material reads the scatter tree of the first material in the list and a
+  material that scatters anywhere else reads none. The DS shininess table
+  raises on a normal that is no number. All three are questions about the
+  CPU's pictures; see "Not right yet".
+
 #### What changes when you update
 
 - **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
@@ -573,6 +702,13 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
   swapped which small pieces are opaque (one Alpha Clip plate hidden, another
   shown) could be served the G-buffer from before the edit, at rest and on a
   repeated F12, on both devices. The cache's key reads the whole subset now.
+  And but for the last bits of a mapped shadow at a point that reads its
+  map ALONE in its batch (the one pixel of a chunk a lamp lights, the one
+  point on a cube face): it is projected as it is among others now, where
+  a NumPy with a BLAS rounded it another way, by up to 259 units in the
+  last place of a map coordinate. No frame the suite pins moved, and ten
+  CPU frames of five looks (hard and soft shadow maps, the vertex and face
+  rates, chunks of 64 points on four threads) are the same bits as before.
 - **Pictures on Device: GPU, at F12 and at rest: two kinds of material change
   road.** A Principled material inside the fences above shades on the card
   where its frame shaded on the CPU; the simulator's frame is within 0.00001
@@ -604,6 +740,13 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
   arms, and may differ from the frame at rest on silhouette pixels and by the
   five glare stages. Turn Real-Time Navigation off to navigate on drafts as
   before.
+- **A vertex- or face-rate look with matte materials** arms at sizes that
+  took drafts (to about 260,000 triangles at the vertex rate and 190,000
+  at the face rate), and holds the viewport for up to 0.6 s when the frame
+  first comes to rest in a scene state, while its corner lights are made.
+  A material with a highlight keeps the cost it had; the console says
+  which material and why, once, and a Specular Level of 0 takes a
+  highlight out.
 - **Every whole-region GPU refine at rest draws the pass of every planned
   material**, on screen or not, while Real-Time Navigation is on: the record
   a kit is made from needs them. A pass with no pixel writes nothing, so the
@@ -690,18 +833,58 @@ the tree this reading began with, seven engaged apart, by up to 2.8.
 - **Navigation, not editing.** Any edit, frame change or settings change
   drops the kit, and the next refine at rest arms a new one; dragging an
   object and animation playback are drawn by the standard road.
-- **Vertex-rate, face-rate and Painter's looks arm on light scenes only.**
-  The corner light of a vertex- or face-rate material is the CPU's own
-  lighting, and it is relit for every moving frame: about 2 ms a material
-  plus 1.4 microseconds a triangle (2.3 at face rate), so those looks
-  navigate in real time up to about ten materials or 15,000 triangles and
-  take drafts, by name, above that. Baking the light once for each side of a
-  normal and choosing per corner each frame would lift that for matte
-  materials (measured: 1.2 ms at 15,360 triangles); it needs the planner to
-  say, by name, that nothing else in a material reads the eye, which it does
-  not yet. The PlayStation presets need the hardware to reject whole
+- **A highlight, and fog, are still lit again for every moving frame.** A
+  vertex- or face-rate material whose corner light the planner refuses --
+  a highlight above Specular Level 0, fog, a model with a view term, the
+  rest of the list above -- costs a moving frame what it did: about 1.5 ms
+  a material plus 1.0 microsecond a triangle (1.5 at the face rate), so a
+  scene of such materials navigates in real time up to about ten of them
+  or 15,000 triangles and takes drafts, by name, above that. Fog is a
+  function of a corner's depth and could be laid over a light that is
+  kept; a highlight is the eye's and could not. Neither is done.
+- **Arming is what stops a large matte scene.** The two bakes cost about
+  2.2 times one relight and a kit may take 600 ms to arm, which is reached
+  near 260,000 triangles at the vertex rate and 190,000 at the face rate,
+  or about 150 materials -- where a moving frame is still at 17 ms of its
+  25. The limit is read between two lamps of a batch under Two-Sided
+  Lighting and between two batches otherwise, and what a batch takes
+  before its first lamp is not interruptible: one batch of 256,000
+  vertex-rate corners ran 180 ms over. A refusal that names materials lit
+  again is asked again at every scene state, which costs one batch of the
+  material's surfaces and one batch of its relight: 0.35 s at 512,782
+  triangles, a few milliseconds on an ordinary scene. Arming a piece at a
+  time over several rests would lift the first; it is not done. A region
+  resize bakes again.
+- **Painter's polygon order is a sort per frame** and has no such
+  shortcut. The PlayStation presets need the hardware to reject whole
   triangles at the near plane, then their framebuffer format and
   ordering-table limit, before they arm.
+- **The readers of the corner light did not report, and its fixes have had
+  no reader.** Three were set on its first form and all three were stopped
+  by a usage limit; their scripts were run and what they showed is fixed,
+  but nobody has read the fixes -- the proof of the lamps, the bounded
+  highlight, the row product and its probe, the bounded settling and the
+  verdict's memory -- except their author, 95 mutants and 52,000 random
+  scenes. And the probe of NumPy's matrix product has been asked of one
+  NumPy (2.5.3 over OpenBLAS): Blender's own has not been asked.
+- **The light loop's whole-batch shortcuts are not exact, on any road.**
+  It leaves a lamp out of a batch none of whose points face it, or that it
+  shadows whole, and under a lamp's Shadow Colour, a Shadow Density above
+  1, a Translucency below 0, the GX diffuse functions Sign and None, a
+  Model 3 polygon with its sun clamp off or a Brilliance of 0 that lamp
+  would have added something. So such a point is lit by which points share
+  its batch: 32 pixels of a 160 x 120 frame of the demo scene differ, by
+  up to 0.017, between chunks of 32 and of 2,048 under a Shadow Colour.
+  Older than this round, found by its tests, and left: it is a question
+  about the CPU's pictures. Under Two-Sided Lighting the real-time road
+  refuses a corner light under any of them rather than keep one.
+- **The exporter never sets a material's index**, and the light loop finds
+  a BI scatter tree by it: in Blender every material reads the tree of the
+  first material in the list, and a material that scatters in any other
+  slot reads none. The suite's scenes set the index by hand, which is how
+  it stood. Older than this round, found by a reader's script, and left
+  for a round that can open Blender. (The DS shininess table raising on a
+  normal that is no number is the third such find.)
 - **The fill's small-batch loop is not its sweep's equal**, and is older
   than this round: it is not handed Painter's polygon key, and it settles a
   depth tie against the buffer by another rule. A batch takes the loop when

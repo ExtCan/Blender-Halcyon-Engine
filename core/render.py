@@ -8892,13 +8892,14 @@ CORNER_GLOSS_MAX = 1.0e6
 #: is 4.2, Multi-Layer adds 0.35 of a second lobe
 CORNER_SCALAR_MAX = 64.0
 
-#: the largest magnitude a Soften, and each factor a highlight is
-#: multiplied by on its way to a Specular Level of 0, may have
+#: the largest magnitude a Soften may have for a highlight to be called
+#: a number: the fade it makes of it is 1 - a + a * s, s in 0 .. 1
 CORNER_VALUE_MAX = 1.0e3
 
-#: the largest product of those factors under which "times a Specular
-#: Level of 0" is called zero for every eye: its 2.2 power (a highlight
-#: lit in linear, Specular in Gamma off) is 1e33, a number
+#: the largest product of the factors a highlight is multiplied by on
+#: its way to a Specular Level of 0 under which "times 0" is called zero
+#: for every eye: its 2.2 power (a highlight lit in linear, Specular in
+#: Gamma off) is 1e33, a number
 CORNER_CHAIN_MAX = 1.0e15
 
 
@@ -9097,12 +9098,14 @@ def _highlight_out(job, surf):
     * a Specular Level of exactly 0 -- IF the product before it is a
       number for every eye. Zero times a number is zero; zero times an
       overflow is no number, and an overflow follows the eye (the scalar
-      is 0 from one side and 1 from another). So every factor is asked
-      to be of an ordinary size and their product to stay under
+      is 0 from one side and 1 from another). So the product of the
+      largest each factor can be is asked to stay under
       CORNER_CHAIN_MAX (a Specular colour of 1e30 at Specular Level 0,
       lit in linear, came out as no number from where the lobe points
-      and zero from elsewhere), and a specular ramp by Shader or Energy
-      -- a blend nobody has read for its poles -- is not taken on."""
+      and zero from elsewhere; a factor that is no number makes the
+      product none, and is refused with it), and a specular ramp by
+      Shader or Energy -- a blend nobody has read for its poles -- is
+      not taken on."""
     g = np.asarray(surf.glossiness, np.float32)
     if not (bool(np.all((g >= 0.0) & (g <= CORNER_GLOSS_MAX)))
             and _within(surf.soften, CORNER_VALUE_MAX)):
@@ -9113,10 +9116,6 @@ def _highlight_out(job, surf):
         return False
     ramp = getattr(surf.bi, 'ramp_spec', None) if surf.bi else None
     if ramp is not None and ramp.get('input') != 'RESULT':
-        return False
-    if not (_within(surf.specular, CORNER_VALUE_MAX)
-            and _within(surf.pov_metallic, CORNER_VALUE_MAX)
-            and _within(surf.diffuse, CORNER_VALUE_MAX)):
         return False
     chain = CORNER_SCALAR_MAX \
         * (1.0 + 2.0 * float(np.abs(surf.soften).max())) \
