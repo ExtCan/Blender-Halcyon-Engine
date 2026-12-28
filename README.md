@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,444-check test suite.
+without Blender for its 16,521-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,7 +73,7 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,444-check suite that runs without Blender · about 161,000 lines
+16,521-check suite that runs without Blender · about 161,000 lines
 of Python and NumPy (294,000 with the tests), no compiled dependencies.
 
 ---
@@ -1951,9 +1951,11 @@ the CPU device's frame, its fences by name, the blends of shader nodes
 the frame pass refuses, and a shader node's own linked sockets, read from
 the node tree: a mask the frame probe's sixteen fragments miss, a second
 view on the first view's plan, and every socket of every shader node
-against the probe shown every pixel. `tests/fuzz_r255_trees.py` draws
-random trees of shader nodes on both devices from two views; it is run by
-hand, not by `run_all`.
+against the probe shown every pixel; and Soften, one function on both
+devices: the GLSL against the CPU's bit for bit, every model's highlight
+down to a grazing lamp, and the CPU device against itself under a render
+region. `tests/fuzz_r255_trees.py` draws random trees of shader nodes on
+both devices from two views; it is run by hand, not by `run_all`.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2737,16 +2739,24 @@ is the fastest way to tell me what happened.
   Value or an RGB node, or put the texture on one Halcyon Shader's own
   sockets (Convert to Halcyon Shader does that for one of Blender's BSDF
   nodes alone).
-- **Four older things the random-tree generator found** (1.93,
+- **Three older things the random-tree generator found** (1.93,
   `tests/fuzz_r255_trees.py`), none of them fixed. On both devices: a master
   shader that a blend holds at zero weight changes the picture of the
   Blender BSDF node the blend keeps (Mix Shader at Fac 1 of a Halcyon Shader
   and a Diffuse BSDF is not the Diffuse BSDF alone). On Device: GPU only: a
   Brilliance of exactly 0, where a face is turned away from a lamp; a
-  Halcyon Shader mixed with a Max material, the Halcyon Shader first and at
-  least as heavy, from some views; a Roughness of exactly 0 under Override
-  Cook-Torrance, on one pixel. The numbers are in the CHANGELOG's 1.93.0
-  entry under "Not right yet".
+  Roughness of exactly 0 under Override Cook-Torrance, on one pixel. The
+  numbers are in the CHANGELOG's 1.93.0 entry under "Not right yet".
+- **Three more, older, found while Soften was put right on Device: GPU
+  (1.93), and left.** On Device: GPU a linked socket of one master shader
+  that leaves the range its field is held to -- a Roughness outside 0 to 1,
+  a Glossiness below 0.5, an IOR below 1, a Max material's Soften above 1;
+  a Value node is enough -- is another picture than the CPU device's. A
+  blend that holds another blend with an empty socket at zero weight shades
+  on the CPU, rightly, for a reason worded as a Python error. And on both
+  devices the Soften slider of the Material panel's override is not read
+  (a Halcyon Shader's Soften socket is). The numbers are in the same
+  place.
 - **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
   at any rate under a console shading model** (their combine runs on the
   same corner road), on either device: that road takes its alpha from the

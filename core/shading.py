@@ -1122,12 +1122,30 @@ def _gloss_to_alpha(gloss):
 
 
 def _soften(spec, ndl, amount):
-    """3D Studio's 'Soften': fades the highlight where N.L approaches zero."""
-    if not np.any(amount > 0):
+    """3D Studio's 'Soften': fades the highlight where N.L approaches zero.
+
+    The highlight keeps 1 - amount of itself where N.L is 0 and is whole
+    again from N.L = 1/3 up. gpu/glsl_shading's hal_soften is this
+    function, operation for operation.
+
+    PER PIXEL: Soften applies where the pixel's OWN amount is above 0.
+    The gate read `np.any(amount > 0)` over the batch and the fade below
+    ran on every pixel once it opened, so a pixel whose Soften was below
+    0 (a linked socket: a texture, a mask) kept its highlight when its
+    chunk, pool band or render region held no positive one and had it
+    BRIGHTENED -- the fade is above 1 there -- when one did: 0.46 apart
+    on 6 pixels of a strip two pixels wide, between a frame and a render
+    region of the same frame. Below 0 is no Soften now, whatever the
+    batch; at 0 the fade was exactly 1.0 already, and above 0 nothing
+    changed."""
+    on = np.asarray(amount) > 0
+    if not np.any(on):
         return spec
     s = np.clip(ndl * 3.0, 0.0, 1.0)
     fade = 1.0 - amount + amount * s
-    return spec * fade
+    if np.all(on):
+        return spec * fade
+    return np.where(on, spec * fade, spec)
 
 
 # ----------------------------------------------------------------- diffuse

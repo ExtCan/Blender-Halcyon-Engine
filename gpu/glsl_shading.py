@@ -187,9 +187,19 @@ float hal_fresnel_dielectric(float cos_t, float ior)
 
 float hal_soften(float spec, float ndl, float amount)
 {
-    if (amount <= 0.0) { return spec; }
-    float t = hal_saturate(ndl / max(amount, 1e-4));
-    return spec * (t * t * (3.0 - 2.0 * t));
+    // core/shading._soften, operation for operation: the highlight keeps
+    // 1 - amount of itself where N.L is 0 and is whole again from
+    // N.L = 1/3 up. (Until 1.93 this was spec * smoothstep(0, amount,
+    // N.L), another curve: whole from N.L = amount up and nothing at
+    // the terminator, so any Soften above 0 on a model that ends here
+    // drew another highlight than the CPU's wherever a lamp grazed the
+    // surface.) Where the amount is above 0, and nowhere else: the
+    // CPU's own per-pixel gate.
+    if (amount > 0.0) {
+        float s = hal_saturate(ndl * 3.0);
+        return spec * (1.0 - amount + amount * s);
+    }
+    return spec;
 }
 """
 

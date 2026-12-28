@@ -32,6 +32,9 @@ on the tree before this round:
                                  shade on the driver, the CPU's frame
     (R) real time                a Principled scene arms, and its moving
                                  frame is the standard road's
+    (S) Soften                   the fade of a highlight where a lamp
+                                 grazes the surface is ONE function on
+                                 both devices, asked of each pixel
 
 The round was read again before it was called done, and the reading found
 four more things in this file's ground (tests p4, q4 to q7, each failing
@@ -57,6 +60,20 @@ and the pass bakes the field, on the driver where it cannot, where the
 pass carries it per pixel, and at the Vertex and Face rates, where the
 pass is handed its alpha and no more. tests/fuzz_r255_trees.py draws the
 trees nobody thought of.
+
+One frame of that generator was left with three others as older than the
+rules, and is held by tests s1 to s3: Mix Shader (Halcyon Shader, Max
+Raytrace material), up to 0.81 from the CPU's frame on 41 pixels from one
+view. It was no blend's doing. The GLSL that every model's highlight ends
+in (gpu/glsl_shading.hal_soften) was another curve than the CPU's
+(core/shading._soften) in the oldest commit there is -- the highlight times
+smoothstep(0, Soften, N.L), against 1 - Soften + Soften x saturate(3 N.L)
+-- so any Soften above 0 drew another highlight on the driver wherever a
+lamp grazed the surface (one Halcyon Shader at Soften 0.5: fourteen models
+apart, up to 2.87; six shipped templates). The Max material's part was its
+Soften of 0.1, which the blend weighs into the surface. The GLSL is the
+CPU's function now, bit for bit, and the CPU's own gate, which asked the
+batch whether any pixel had a Soften above 0, asks the pixel.
 
     python -m halcyon.tests.test_r255_principled
 """
@@ -3096,6 +3113,398 @@ def test_r2_a_move_across_a_flip_of_the_vote_is_handed_back():
     finally:
         RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS = keep
         GS._PLAN_CACHE.clear()
+
+
+# -------------------------------------------------------------- (S) Soften
+
+#: the side view of the demo scene. From there the Ball's highlights lie
+#: where a lamp grazes it (N.L under 1/3), which is where Soften acts;
+#: from the default camera they lie above that and no Soften shows at all
+_SIDE = (-9.0, 0.2, 2.0)
+#: the models whose highlight ends in the shared Soften (shading.evaluate's
+#: last lines, the GLSL dispatch's hal_soften) and that light per pixel
+_SOFTENED = ('PHONG', 'BLINN_PHONG', 'BLINN', 'COOK_TORRANCE', 'WARD',
+             'ANISOTROPIC', 'MULTI_LAYER', 'TOON', 'BI_COOKTORR',
+             'BI_PHONG', 'BI_BLINN', 'OREN_NAYAR_BLINN', 'GX_LIGHT')
+
+
+def _soft(model='PHONG', soften=0.5, nid='pa', color=(0.8, 0.3, 0.2, 1.0),
+          **sockets):
+    """One Halcyon Shader of `model` at Soften `soften`."""
+    return _with(_master(nid, color), props={'model': model},
+                 Soften=soften, **sockets)
+
+
+def _by_y(thr=0.5):
+    """_mask's nodes for a mask by world y > thr: seen from the side it
+    cuts the Ball left from right, through its highlights."""
+    return (_GEO, _SEP, dict(_gt(thr), inputs=[
+        _sk('Value', 'VALUE', 0.5, ['sep', 1]), _sk('Value', 'VALUE', thr)]))
+
+
+def _see_through(then=None, slot=1):
+    """A `prep` that flags material `slot` see-through the way the
+    exporter does (export._alpha_reason), then runs `then`."""
+    def prep(sc, st):
+        from .. import export as EX
+        mat = sc.materials[slot]
+        mat.alpha_why = EX._alpha_reason(None, mat)
+        mat.has_alpha = mat.alpha_why is not None
+        if then is not None:
+            then(sc, st)
+    return prep
+
+
+def test_s1_soften_is_one_function_on_both_devices():
+    """Soften fades a highlight where the lamp grazes the surface. On the
+    CPU (core/shading._soften) the highlight keeps 1 - Soften of itself
+    where N.L is 0 and is whole again from N.L = 1/3 up. The GLSL every
+    model's dispatch ends in (gpu/glsl_shading.hal_soften) multiplied it
+    by smoothstep(0, Soften, N.L) -- whole from N.L = Soften up, nothing
+    at the terminator: another curve, in the oldest commit there is. The
+    test that holds each GLSL model to its CPU function
+    (test_render.test_glsl_shading_models_match_cpu) has always run at
+    Soften 0, where both hand the highlight back untouched, and no frame
+    of the suite put a softened highlight where a lamp grazes."""
+    from ..core import mathx as MX
+    from ..core import shading as SH
+    from ..gpu.glsl_shading import DISPATCH, GLSL
+    from ..shaders.compiler import try_compile
+    f32 = np.float32
+    # ---- the function itself, value for value
+    prog, err = try_compile(GLSL + DISPATCH + """
+uniform float spec; uniform float ndl; uniform float amount;
+out vec4 Color;
+void main() { Color = vec4(hal_soften(spec, ndl, amount), 0.0, 0.0, 1.0); }
+""", 'GLSL')
+    if not check('the shading library compiles with a call of hal_soften',
+                 prog is not None, '' if err is None else str(err)):
+        return
+    amounts = np.array([-2.0, -0.5, 0.0, 1e-6, 0.03, 0.05, 0.1, 0.25, 0.5,
+                        1.0, 1.5, 3.0], f32)
+    a, c, s = (v.reshape(-1).astype(f32) for v in np.meshgrid(
+        amounts, np.linspace(-1.0, 1.0, 81), np.array([0.0, 0.25, 1.0, 37.5]),
+        indexing='ij'))
+    got = np.asarray(prog.run({'spec': s, 'ndl': c, 'amount': a}, {},
+                              a.size)[0]['Color'])[:, 0]
+    wrong = [f'{k:g}' for k in amounts if not np.array_equal(
+        got[a == k], np.asarray(SH._soften(s[a == k], c[a == k], a[a == k]),
+                                f32))]
+    check(f'hal_soften is shading._soften bit for bit at each of '
+          f'{amounts.size} amounts, {a.size} values', not wrong,
+          'apart at Soften ' + ', '.join(wrong) if wrong else '')
+    far = float(np.abs(got - SH._soften(s, c, a)).max())
+    check('... and with every amount in ONE batch',
+          np.array_equal(got, np.asarray(SH._soften(s, c, a), f32)),
+          f'{far:.3g} apart' if far else '')
+    # ---- the curve it is (so that a change to both is a change here)
+    check('at 0 and below it is no Soften',
+          np.array_equal(got[a <= 0.0], s[a <= 0.0]))
+    on = a > 0.0
+    lit = on & (c >= 0.34)
+    check('above 0 the highlight is whole from N.L = 1/3 up',
+          np.allclose(got[lit], s[lit], rtol=1e-6, atol=0.0))
+    dark = on & (c <= 0.0)
+    check('... and keeps 1 - Soften of itself where N.L is 0 or less',
+          np.allclose(got[dark], s[dark] * (1.0 - a[dark]), rtol=1e-6,
+                      atol=1e-9))
+    mid = on & (c > 0.0) & (c < 0.33) & (s > 0.0) & (a <= 1.0)
+    rise = np.abs(got[mid] - s[mid] * (1.0 - a[mid] + a[mid] * 3.0 * c[mid]))
+    check('... rising in a straight line between them',
+          float((rise / s[mid]).max()) <= 1e-6)
+    # ---- every model's dispatch, where a lamp grazes. The lamp runs
+    # from overhead down past the horizon and the eye stands near its
+    # mirror image, so each model's highlight is lit all the way down
+    prog, err = try_compile(GLSL + DISPATCH + """
+uniform int model; uniform float soften;
+uniform vec3 tangent; uniform vec3 bitangent;
+uniform vec3 nrm; uniform vec3 lgt; uniform vec3 vew;
+out vec4 Color;
+void main() {
+    HalcyonSurface s;
+    s.diffuse = vec3(0.7); s.specular = vec3(1.0);
+    s.diffuse_level = 1.0; s.specular_level = 1.0;
+    s.glossiness = 28.0; s.roughness = 0.35; s.metallic = 0.4;
+    s.anisotropy = 0.35; s.aniso_rot = 0.0; s.soften = soften;
+    s.ior = 1.5; s.translucency = 0.6; s.opacity = 0.85;
+    s.toon_size = 0.5; s.toon_smooth = 0.15; s.toon_steps = 2.0;
+    s.gx_diff_fn = 0.0; s.gx_attn_fn = 0.0;
+    s.tangent = tangent; s.bitangent = bitangent;
+    Color = hal_evaluate(model, s, nrm, lgt, vew);
+}
+""", 'GLSL')
+    if not check('the model dispatch compiles', prog is not None,
+                 '' if err is None else str(err)):
+        return
+    n = 96
+    nrm = np.tile(np.array([[0.0, 0.0, 1.0]], f32), (n, 1))
+    th = np.arccos(np.linspace(1.0, -0.15, n))
+    lgt = MX.normalize(np.stack([np.sin(th), np.zeros(n), np.cos(th)],
+                                1).astype(f32))
+    vew = MX.normalize(np.stack([-np.sin(th) * 0.96, np.full(n, 0.05),
+                                 np.abs(np.cos(th)) + 0.03], 1).astype(f32))
+    tan, bit = MX.orthonormal_basis(nrm)
+
+    def surf(soften):
+        sf = SH.Surface(n)
+        sf.diffuse[:] = 0.7
+        sf.specular[:] = 1.0
+        sf.specular_level[:] = 1.0
+        sf.glossiness[:] = 28.0
+        sf.roughness[:] = 0.35
+        sf.metallic[:] = 0.4
+        sf.anisotropy[:] = 0.35
+        sf.soften[:] = soften
+        sf.ior[:] = 1.5
+        sf.translucency[:] = 0.6
+        sf.toon_size[:] = 0.5
+        sf.toon_smooth[:] = 0.15
+        sf.opacity[:] = 0.85
+        sf.tangent, sf.bitangent = tan, bit
+        return sf
+
+    apart, moved, tested = [], [], 0
+    for k, (ident, _label, _note) in enumerate(SH.MODEL_ITEMS):
+        if ident == 'WIREFRAME' or ident in SH.UNSUPPORTED_MODELS:
+            continue                    # (no reflectance / no GLSL by design)
+        tested += 1
+        _d0, hard = SH.evaluate(ident, surf(0.0), nrm, lgt, vew)
+        _d1, soft = SH.evaluate(ident, surf(0.5), nrm, lgt, vew)
+        col = prog.run({'model': np.full(n, k, np.int32),
+                        'soften': np.full(n, 0.5, f32), 'tangent': tan,
+                        'bitangent': bit, 'nrm': nrm, 'lgt': lgt,
+                        'vew': vew}, {}, n)[0]['Color']
+        far = float(np.abs(col[:, 1:4] - np.asarray(soft)).max())
+        if far > TOL:
+            apart.append(f'{ident} {far:.3f}')
+        if float(np.abs(np.asarray(soft) - np.asarray(hard)).max()) > 1e-3:
+            moved.append(ident)
+    check(f'the highlight of each of {tested} GLSL models at Soften 0.5 is '
+          f'the CPU\'s, down to a grazing lamp', not apart,
+          f'{len(apart)} apart: ' + '; '.join(apart[:6]) if apart else '')
+    ends = set(_SOFTENED) | {'METAL', 'GOURAUD', 'FLAT'}
+    check('... a sweep that shows Soften: it moves the highlight of every '
+          'model that ends in it', ends <= set(moved),
+          f'the highlight of {len(moved)} models moves'
+          + ('; not ' + ', '.join(sorted(ends - set(moved)))
+             if ends - set(moved) else ''))
+
+
+def test_s2_a_softened_highlight_is_the_cpus_frame_from_every_view():
+    """Any Soften above 0 on a model that ends in the shared Soften drew
+    another highlight on the driver wherever a lamp grazed the surface:
+    one Halcyon Shader at Soften 0.5 from the side view, up to 2.87 from
+    the CPU's frame (Anisotropic), fourteen models apart. The random-tree
+    generator met it through a blend, which is how it was written down:
+    Mix Shader (Halcyon Shader, Max Raytrace material), the Halcyon
+    Shader first and at least as heavy, 0.68 to 0.81 on 41 pixels under
+    Toon. The Max material's part in that is its Soften of 0.1, Max's
+    default: the blend weighs it into the surface (0.03 at Fac 0.3, 0.05
+    at 0.5), and where the Halcyon Shader names the model the highlight
+    ends in the shared Soften. Where the Max material names it (first on
+    a tie, or the heavier) Max's own Soften runs, which was the CPU's
+    all along. And from the default camera every highlight of the Ball
+    lies where N.L is above 1/3, where both curves hand it back whole."""
+    side = _from(_SIDE)
+    red = (0.8, 0.3, 0.2, 1.0)
+    # ---- what the two views show of Soften, on the CPU device alone
+    for model, least in (('PHONG', 0.03), ('TOON', 0.3)):
+        hard, soft = _lone(_soft(model, 0.0)), _lone(_soft(model, 0.5))
+        d = np.abs(_render({1: soft}, 'CPU', prep=side)[0]
+                   - _render({1: hard}, 'CPU', prep=side)[0]).max(axis=2)
+        check(f'from the side view Soften shows ({model}: the CPU\'s frame '
+              f'at Soften 0.5 against Soften 0)',
+              float(d.max()) > least and int((d > TOL).sum()) >= 20,
+              f'{float(d.max()):.3f} on {int((d > TOL).sum())} pixels')
+        check('... and from the default camera it shows nowhere: the same '
+              'frame, bit for bit',
+              np.array_equal(_render({1: soft}, 'CPU')[0],
+                             _render({1: hard}, 'CPU')[0]))
+    # ---- the blends the generator met, from the side
+    rt = _real('HALCYON_MaxRaytraceNode', 'pb')
+    ms = _real('HALCYON_MaxStandardNode', 'pb')
+    for model in ('TOON', 'BLINN', 'PHONG'):
+        m = _with(_master('pa', red), props={'model': model})
+        for fac in (0.3, 0.5):
+            _agrees(f'Mix Shader at {fac:g} (a {model.title()} Halcyon '
+                    f'Shader, a Max Raytrace material), from the side',
+                    _tree(_mix(m, rt, fac), m, rt), prep=side)
+        _agrees('... the Max material the heavier (Fac 0.51)',
+                _tree(_mix(m, rt, 0.51), m, rt), prep=side)
+        _agrees('... the Max material first',
+                _tree(_mix(rt, m, 0.5), m, rt), prep=side)
+    toon = _with(_master('pa', red), props={'model': 'TOON'})
+    for fac in (0.3, 0.5):
+        _agrees(f'Mix Shader at {fac:g} (a Toon Halcyon Shader, a Max '
+                f'Standard material), from the side',
+                _tree(_mix(toon, ms, fac), toon, ms), prep=side)
+    _agrees('Max Blend at 0.5 of a Toon Halcyon Shader and a Max Raytrace '
+            'material, from the side',
+            _tree(_blend(toon, rt, 0.5), toon, rt), prep=side)
+    # (the generator's tree 328 of seed 13, nothing linked, 0.087 on 30)
+    bi = _real('HALCYON_BIMaterialNode', 'pc')
+    phong = _master('pa', red)
+    inner = _blend(rt, phong, 0.3, nid='m1')
+    _agrees('Add Shader (a BI Material, Max Blend at 0.3 (a Max Raytrace '
+            'material, a Phong Halcyon Shader)), from the side',
+            _tree(_add(bi, inner), bi, inner, rt, phong), prep=side)
+    # ---- no blend is needed: one Halcyon Shader with its own Soften
+    for model in _SOFTENED:
+        _agrees(f'one {model} Halcyon Shader at Soften 0.5, from the side',
+                _lone(_soft(model, 0.5, Anisotropy=0.4, Metalness=0.3)),
+                prep=side)
+    for soften in (0.03, 1.0, 2.0, -0.5):
+        _agrees(f'one Toon Halcyon Shader at Soften {soften:g}, from the '
+                f'side', _lone(_soft('TOON', soften)), prep=side)
+    _agrees('a Halcyon Shader at Soften 0.5 under Override Blinn, from the '
+            'side', _lone(_soft('PHONG', 0.5)), prep=side,
+            force_model='BLINN')
+    _agrees('... with shadows off', _lone(_soft('PHONG', 0.5)), prep=side,
+            shadows=False)
+    # (at the corner rates the CPU lights the corners: its own Soften)
+    _agrees('... at the Vertex rate', _lone(_soft('PHONG', 0.5)), prep=side,
+            shading_rate='VERTEX')
+    # ---- see-through: the layer passes and Screen Door light the same
+    for mode in ('SORTED', 'ABUFFER', 'STIPPLE'):
+        _agrees(f'a Halcyon Shader at Soften 0.5 and Opacity 0.5 under '
+                f'{mode}, from the side',
+                _lone(_soft('PHONG', 0.5, Opacity=0.5)),
+                prep=_see_through(side), transparency=mode)
+    # ---- the shipped Pre-Made templates that set Soften
+    import importlib
+    bpy = fakebpy.install()
+    for name in ('UIList', 'AddonPreferences', 'Collection'):
+        if not hasattr(bpy.types, name):
+            setattr(bpy.types, name, type(name, (bpy.types.Panel,), {}))
+    tmpl = importlib.import_module('..templates', __package__)
+    soft = [(key, spec) for key, spec in tmpl.TEMPLATES.items()
+            if 'model' in spec
+            and float(spec.get('inputs', {}).get('Soften', 0.0)) > 0.0]
+    check('Pre-Made templates set Soften on a Halcyon Shader',
+          len(soft) >= 6, ', '.join(key for key, _s in soft))
+    for key, spec in soft:
+        _agrees(f'the Halcyon Shader of the {spec["label"]} template '
+                f'({spec["model"]}, Soften {spec["inputs"]["Soften"]:g}), '
+                f'from the side',
+                _lone(_real('HALCYON_ShaderNode', 'pa',
+                            props={'model': spec['model']},
+                            **spec['inputs'])), prep=side)
+    # ---- a linked Soften on one Halcyon Shader is a chain per pixel
+    for label, k, c in (('0.1 on one half of the Ball and 0.6 on the other',
+                         0.5, 0.1),
+                        ('below 0 on one half and above it on the other',
+                         1.0, -0.5)):
+        _agrees(f'a Toon Halcyon Shader whose Soften is a mask, {label}, '
+                f'from the side',
+                _tree(_link(_soft('TOON', 0.0), Soften=['mth', 0]),
+                      _math('mth', 'MULTIPLY_ADD', ['gt', 0], k, c),
+                      *_by_y()), prep=side)
+    # ---- two views, the second on the first one's plan (test_q4's). The
+    # plan holds no camera: made where no Soften shows, it drew the view
+    # that shows it (0.810 from the CPU's frame on 41 pixels)
+    graph = _tree(_mix(toon, rt, 0.5), toon, rt)
+    cpu = {'front': _render({1: graph}, 'CPU')[0],
+           'side': _render({1: graph}, 'CPU', prep=side)[0]}
+    preps = {'front': None, 'side': side}
+    for first, second in (('front', 'side'), ('side', 'front')):
+        GS._PLAN_CACHE.clear()
+        with fakedevice.installed():
+            one, v1 = _render({1: graph}, 'GPU', prep=preps[first])
+            h0 = GS.PLAN_STATS['hit']
+            two, v2 = _render({1: graph}, 'GPU', prep=preps[second])
+            hits = GS.PLAN_STATS['hit'] - h0
+        d1 = np.abs(one - cpu[first]).max(axis=2)
+        d2 = np.abs(two - cpu[second]).max(axis=2)
+        check(f'the Mix at 0.5 planned from the {first} view, then drawn '
+              f'from the {second} on that plan: both the CPU\'s frame',
+              v1.get('engaged') is True and v2.get('engaged') is True
+              and hits == 1 and float(d1.max()) <= TOL
+              and float(d2.max()) <= TOL,
+              f'{v1.get("engaged")} / {v2.get("engaged")}, hits {hits}, '
+              f'{float(d1.max()):.3f} on {int((d1 > TOL).sum())} pixels / '
+              f'{float(d2.max()):.3f} on {int((d2 > TOL).sum())}')
+    GS._PLAN_CACHE.clear()
+
+
+def test_s3_a_pixels_soften_is_its_own_whatever_the_batch():
+    """The CPU's Soften asked `np.any(amount > 0)` of the BATCH and then
+    faded every pixel of it. A pixel whose Soften is below 0 (a linked
+    socket: a texture, a mask) has a fade above 1 -- a BRIGHTER highlight
+    -- so it kept its highlight when its chunk, pool band or render
+    region held no pixel above 0 and had it brightened when one did:
+    the CPU device against itself, 0.46 on 6 pixels of a strip between a
+    frame and a render region of the same frame. The GLSL asks each
+    pixel, so the two devices parted there as well. Below 0 is no Soften
+    now, on both, whatever the batch."""
+    from ..core import shading as SH
+    f32 = np.float32
+    # ---- the function
+    rng = np.random.default_rng(255)
+    n = 96
+    amount = np.resize(np.array([-0.5, 0.5, 0.0, -2.0, 0.1, 1.5, 0.03, 1.0],
+                                f32), n)
+    ndl = rng.uniform(-0.2, 0.6, n).astype(f32)
+    spec = rng.uniform(0.0, 4.0, n).astype(f32)
+    whole = np.asarray(SH._soften(spec, ndl, amount), f32)
+    alone = np.concatenate([np.asarray(SH._soften(
+        spec[i:i + 1], ndl[i:i + 1], amount[i:i + 1]), f32)
+        for i in range(n)])
+    check('a pixel\'s softened highlight is the same alone and in a batch',
+          np.array_equal(whole, alone),
+          f'{float(np.abs(whole - alone).max()):.3f} apart')
+    check('below 0 it is the highlight untouched',
+          np.array_equal(whole[amount < 0.0], spec[amount < 0.0]))
+    # (the arithmetic as it stood, written out: what must NOT have moved)
+    was = spec * (f32(1.0) - amount + amount * np.clip(ndl * f32(3.0),
+                                                       0.0, 1.0))
+    check('at 0 and above it is the fade it always was, bit for bit',
+          np.array_equal(whole[amount >= 0.0], was[amount >= 0.0])
+          and whole.dtype == np.float32)
+    for label, am in (('every amount above 0', np.abs(amount) + f32(0.01)),
+                      ('every amount at 0', np.zeros(n, f32)),
+                      ('every amount below 0', -np.abs(amount) - f32(0.01))):
+        got = SH._soften(spec, ndl, am)
+        want = spec if not np.any(am > 0.0) else spec * (
+            f32(1.0) - am + am * np.clip(ndl * f32(3.0), 0.0, 1.0))
+        check(f'a batch with {label}: as it always was, bit for bit',
+              np.array_equal(got, want))
+    # ---- frames. Seen from the side, a mask by y cuts the Ball through
+    # its highlights: Soften -0.5 on one half, 0.5 on the other
+    side = _from(_SIDE)
+    graph = _tree(_link(_soft('TOON', 0.0), Soften=['mth', 0]),
+                  _math('mth', 'MULTIPLY_ADD', ['gt', 0], 1.0, -0.5),
+                  *_by_y())
+    frame = _render({1: graph}, 'CPU', prep=side)[0]
+    none = _render({1: _lone(_soft('TOON', 0.0))}, 'CPU', prep=side)[0]
+    half = _render({1: _lone(_soft('TOON', 0.5))}, 'CPU', prep=side)[0]
+    # a strip two pixels wide on the half the mask leaves below 0
+    box = {'use_border': True, 'border_min_x': 34.0 / W,
+           'border_max_x': 36.0 / W, 'border_min_y': 0.2,
+           'border_max_y': 0.7}
+    st = RenderSettings()
+    for k, v in box.items():
+        setattr(st, k, v)
+    x0, y0, x1, y1 = R.region_pixels(st, W, H)
+    strip = (slice(y0, y1), slice(x0, x1))
+    d = np.abs(half[strip] - none[strip]).max(axis=2)
+    check('the strip lies where Soften acts (the CPU\'s frame at Soften '
+          '0.5 against Soften 0, inside it)',
+          float(d.max()) > 0.3 and int((d > TOL).sum()) >= 4,
+          f'{float(d.max()):.3f} on {int((d > TOL).sum())} of {d.size} '
+          f'pixels')
+    d = np.abs(frame[strip] - none[strip]).max(axis=2)
+    check('in the frame, the strip (Soften -0.5, the other half of the '
+          'Ball at 0.5) is the frame with no Soften, bit for bit',
+          np.array_equal(frame[strip], none[strip]),
+          f'{float(d.max()):.3f} apart on {int((d > TOL).sum())} pixels')
+    region = _render({1: graph}, 'CPU', prep=side, **box)[0]
+    d = np.abs(region[strip] - frame[strip]).max(axis=2)
+    check('a render region of the strip alone is the frame\'s own strip, '
+          'bit for bit', np.array_equal(region[strip], frame[strip]),
+          f'{float(d.max()):.3f} apart on {int((d > TOL).sum())} pixels')
+    _agrees('the same material on the driver, from the side', graph,
+            prep=side)
+    _agrees('... and from the default camera', graph)
 
 
 # ---------------------------------------------------------------------- main

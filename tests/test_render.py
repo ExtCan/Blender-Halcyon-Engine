@@ -7498,6 +7498,10 @@ void main() {
         s2.roughness[:] = 0.35
         s2.metallic[:] = 0.4
         s2.anisotropy[:] = 0.35
+        # (Soften 0, where the shared fade hands every highlight back
+        # untouched: the fade itself, and each model's highlight with it
+        # set, is held by test_r255_principled.test_s1 -- at 0 this sweep
+        # could not see that the GLSL's was another curve)
         s2.soften[:] = 0.0
         s2.ior[:] = 1.5
         s2.translucency[:] = 0.6

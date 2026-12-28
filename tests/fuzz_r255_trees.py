@@ -15,13 +15,15 @@ the first view's plan, and every GPU frame must be one of two things:
     refused   and the CPU device's frame, bit for bit
 
 Anything else is printed with the tree that drew it and the run exits 1.
-It does exit 1 on the tree this was written for: 12 of the 5,600 frames of
-seeds 11, 12, 31 (links 0.25; 12 and 31 with --mixed) and 13 (links 0,
---mixed), 700 trees each, engage apart, each for something older than the
-rules above and none for a link (docs-dev/r255/realtime.md, 6c: a master
-shader held at zero weight beside a Blender BSDF node, a Max material
-blended with a Halcyon Shader, a Roughness of exactly 0 under
-Cook-Torrance). A run is clean when it draws no frame apart but those.
+It does exit 1 on this tree: 11 of the 5,600 frames of seeds 11, 12, 31
+(links 0.25; 12 and 31 with --mixed) and 13 (links 0, --mixed), 700 trees
+each, engage apart, each for something older than the rules above and none
+for a link (docs-dev/r255/realtime.md, 6c: a master shader held at zero
+weight beside a Blender BSDF node, a Roughness of exactly 0 under
+Cook-Torrance). A run is clean when it draws no frame apart but those. (A
+twelfth, tree 328 of seed 13, a Max material blended with a Halcyon
+Shader, was the highlight's Soften drawn on another curve than the CPU's;
+it is fixed, section 6d, and that frame engages within 1e-4.)
 
 What a tree is made of (`--links P` sets how often a socket is linked):
 

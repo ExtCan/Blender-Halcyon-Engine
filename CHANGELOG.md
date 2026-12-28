@@ -29,20 +29,20 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
   are `tests/test_r255_realtime.py` (82 tests) and
-  `tests/test_r255_principled.py` (22 tests), registered in
+  `tests/test_r255_principled.py` (25 tests), registered in
   `tests/run_all.py`; `tests/fuzz_r255_trees.py` draws random node trees on
   both devices and is run by hand. The whole suite on this tree:
-  16,412 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,489 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,444 checks in all).
+  before (16,521 checks in all).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
   here), "What reading the fixes found" (the fixes were reviewed too), "A
-  shader node's own linked socket" (an item this entry first left under
-  "Not right yet", closed since), "What changes when you update" and "Not
-  right yet". The numbers were
+  shader node's own linked socket" and "Soften on Device: GPU" (two items
+  this entry first left under "Not right yet", closed since), "What changes
+  when you update" and "Not right yet". The numbers were
   measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
@@ -699,16 +699,117 @@ the write-up's section 6c has the measurements.
   Brilliance of exactly 0 is another picture on the driver where a face is
   turned away from a lamp; a Halcyon Shader mixed with a Max material
   engages up to 0.81 from the CPU's frame from one view; and a Roughness of
-  exactly 0 under Override Cook-Torrance is one pixel apart. Each is under
-  "Not right yet" with its numbers.
+  exactly 0 under Override Cook-Torrance is one pixel apart. The third is
+  closed in the next section; the other three are under "Not right yet"
+  with their numbers.
+
+#### Soften on Device: GPU (an item the generator found)
+
+This entry first went out with this under "Not right yet": a Halcyon Shader
+mixed with a Max material engages up to 0.81 from the CPU's frame from one
+view, older than this round and not looked into. It is closed here; the
+write-up's section 6d has the measurements.
+
+- **The cause is Soften, and it needs no blend.** Soften fades a highlight
+  where a lamp grazes the surface. On the CPU (`core/shading._soften`) the
+  highlight keeps 1 - Soften of itself where N.L is 0 and is whole again
+  from N.L = 1/3 up. The GLSL that every shading model's highlight ends in
+  (`gpu/glsl_shading.hal_soften`) multiplied it by smoothstep(0, Soften,
+  N.L): whole from N.L = Soften up, and nothing at the terminator. Two
+  curves under one name, both as they stand in the oldest commit this
+  repository holds (1.32.0). They agree at Soften 0 and wherever a
+  highlight lies at an N.L of 1/3 or more, and the test that holds each
+  GLSL model to its CPU function has always run at Soften 0.
+- **Why it looked like a blend, a vote and a view.** A Max material's
+  Soften is 0.1, Max's default, and a blend weighs it into the surface:
+  0.03 at Fac 0.3, 0.05 at Fac 0.5. ONE Halcyon Shader at Soften 0.03 and
+  at 0.05 is 0.681 and 0.810 from the CPU's frame on the same 41 pixels,
+  the Mix's numbers to the digit. Where the Halcyon Shader names the
+  shading model (the heavier side; the first on a tie) the highlight ends
+  in the shared Soften; where the Max material names it, Max's own Soften
+  runs, and that one was the CPU's all along. And from the demo scene's
+  default camera the Ball's highlights lie where N.L is 1/3 or more: on
+  the CPU device itself the frame at Soften 0.5 is the frame at Soften 0
+  there, bit for bit, where from the side the two are 0.46 apart on 41
+  pixels under Toon.
+- **What it reached.** Any Soften above 0 under a model that ends in the
+  shared Soften, at the Pixel rate, wherever a lamp grazes a highlight. One
+  Halcyon Shader at Soften 0.5 (Anisotropy 0.4, Metalness 0.3), the side
+  view of the demo scene at 64 x 48: under fourteen of the 59 shading
+  models it engaged apart from the CPU's frame -- Anisotropic 2.87 on 29
+  pixels, Toon 0.53 on 44, BI Cook-Torrance 0.45 on 37, BI Phong 0.25 on
+  36, Multi-Layer 0.24 on 29, Ward 0.23 on 27, GameCube GX 0.20 on 137,
+  Blinn and Oren-Nayar-Blinn 0.18 on 21, Phong 0.15 on 27, Blinn-Phong 0.14
+  on 10, Cook-Torrance 0.12 on 28, BI Blinn 0.07 on 23, Metal 0.0002 on
+  one. A see-through material's layers as well (Opacity 0.5 under Sorted
+  and A-Buffer 0.075 on 25, under Screen Door 0.151 on 27). Eight Pre-Made
+  templates set Soften on their Halcyon Shader, and six of them were
+  apart: Porcelain 0.051 on 3 pixels, Polished Marble 0.040 on 4, Shiny
+  Plastic 0.016 on 10, Candy Apple 0.002 on one, Car Paint and Varnished
+  Wood 0.001 on 2 (Chrome's and Gold's highlight is too tight to meet a
+  grazing lamp at that size). The Vertex and Face rates were right, and
+  with them the Console Emulation Shader's GameCube type, the one type of
+  that node with a Soften socket: there the CPU lights the corners with its
+  own Soften.
+- **The GLSL is the CPU's function now**, operation for operation: the same
+  bits on the simulator over 3,888 values of the amount, N.L and the
+  highlight, amounts below 0 and above 1 among them, and every model's
+  highlight at Soften 0.5 within 0.000001 of the CPU's down to a lamp below
+  the horizon (37 of the 56 GLSL models were 0.07 to 3.0 off in that
+  sweep).
+- **The CPU's own gate asked the batch.** `_soften` tested `np.any(amount
+  > 0)` over the batch and then faded every pixel of it. A Soften below 0
+  -- a linked socket: a texture, a mask -- has a fade above 1, so such a
+  pixel kept its highlight when its chunk, pool band or render region held
+  no pixel above 0 and had it BRIGHTENED when one did: the CPU device
+  against itself, 0.463 on 6 pixels of a strip two pixels wide between a
+  frame and a render region of the same frame. The GLSL asks each pixel, so
+  with the curve made one the two devices still parted there (0.463 on up
+  to 41 pixels). Soften applies where the pixel's own amount is above 0
+  now, on both devices, whatever the batch; at 0 the fade was exactly 1
+  already, and above 0 nothing changed.
+- **How it is held.** Three tests of `tests/test_r255_principled.py`
+  (`test_s1` to `test_s3`, 77 checks): the function against the CPU's,
+  value for value and through every model's dispatch; the blends above,
+  one Halcyon Shader under each model, the layers, the templates and a
+  linked Soften as frames from the side view; two views with the second on
+  the first view's plan, in both orders (a plan made where no Soften shows
+  drew the view that shows it 0.810 from the CPU's frame); and the CPU
+  against itself under a render region. On the tree as it stood 52 of them
+  fail (`engaged True, 8.10e-01 apart`). 1,082 frames of the CPU device --
+  every shading model at six Softens from two views, the corner rates, the
+  blends, every Max shader type, 85 templates -- are the same bits before
+  and after.
+- **Random trees.** The four runs of 700 trees, again: 12 frames engaged
+  apart before and 11 after, 2,784 and 2,785 within 0.0001, 2,804 refused
+  on both. The one that went is tree 328 of seed 13, Add Shader (BI
+  Material, Max Blend at 0.3 (Max Raytrace material, Halcyon Shader)),
+  0.087 on 30 pixels; every other frame is the same outcome at the same
+  distance. One frame in 5,600 because the generator's Halcyon Shaders are
+  drawn at Soften 0: only a Max material's 0.1 brought it in.
+- **Found on the way, older, and left.** Three things, each the same on the
+  tree as it stood: a linked socket that leaves the range the CPU holds its
+  field to is handed to the frame pass as it is (a Max material's Soften
+  fed 1.5 by a Value node is 1.01 from the CPU's frame on 117 pixels); a
+  blend that holds another blend with an empty socket at zero weight is
+  refused in a Python error's words; and the Soften slider of the material
+  panel's override does nothing on either device. Each is under "Not right
+  yet".
 
 #### What changes when you update
 
-- **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
-  stale one that is now fresh: with a still camera, a material edit that
-  swapped which small pieces are opaque (one Alpha Clip plate hidden, another
-  shown) could be served the G-buffer from before the edit, at rest and on a
-  repeated F12, on both devices. The cache's key reads the whole subset now.
+- **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for
+  two. A stale one that is now fresh: with a still camera, a material edit
+  that swapped which small pieces are opaque (one Alpha Clip plate hidden,
+  another shown) could be served the G-buffer from before the edit, at rest
+  and on a repeated F12, on both devices. The cache's key reads the whole
+  subset now. And a highlight under a LINKED Soften that goes below 0: on a
+  pixel where it does, the highlight was BRIGHTENED where a lamp grazes the
+  surface (at -0.5, by up to half as much again) whenever the pixel's
+  chunk, band or region also held a pixel with a Soften above 0, and left
+  alone when it held none. It is left alone now: below 0 is no Soften. A
+  Soften of 0 or more -- every unlinked socket at its default, every Max
+  material, every template -- is the picture it was, bit for bit.
 - **Pictures on Device: GPU, at F12 and at rest: two kinds of material change
   road.** A Principled material inside the fences above shades on the card
   where its frame shaded on the CPU; the simulator's frame is within 0.00001
@@ -756,6 +857,16 @@ the write-up's section 6c has the measurements.
   agreed on, and shades on the CPU by name. A see-through material drawn
   as layers (Sorted, A-Buffer) keeps the frame on the card and has its
   layers shaded on the CPU, by name.
+- **A softened highlight on Device: GPU** is the CPU device's. A material
+  with a Soften above 0 -- on a Halcyon Shader, or weighed in from a Max
+  material by a blend -- drew another highlight wherever a lamp grazed it
+  at the Pixel rate: whole down to N.L = Soften and faded to nothing from
+  there to the terminator, where the CPU keeps 1 - Soften of it at the
+  terminator and has it whole again by N.L = 1/3. It stays on the card and
+  takes the CPU's picture; nothing changes where no lamp grazes a
+  highlight, at Soften 0, or at the Vertex and Face rates. The Shiny
+  Plastic, Porcelain, Candy Apple, Car Paint, Polished Marble and Varnished
+  Wood templates are among them.
 - **The decal shading models on Device: GPU** follow Opacity, as on the CPU
   device, never the colour's alpha: a scene that relied on the texel-alpha
   look the GPU device drew under Decal (Nintendo DS), Decal by texel alpha
@@ -860,16 +971,34 @@ the write-up's section 6c has the measurements.
   Brilliance 0 on the demo Box, 2.23 apart on 19 pixels from one view (2.20
   on 47 at the Vertex rate; none at Brilliance 0.001). Older than this
   round; the item above reaches it with no Brilliance socket in sight.
-- **A Halcyon Shader mixed with a Max material on Device: GPU.** Mix Shader
-  (Halcyon Shader, Max Raytrace material) with nothing linked, the Halcyon
-  Shader first and at least as heavy: from one view of the demo scene 0.68
-  to 0.81 from the CPU's frame on 41 pixels under Toon (0.38 with a Max
-  Standard material), 0.005 to 0.008 under Blinn; from the other view, or
-  with the Max material first or the heavier, the same picture. Older than
-  this round, and not looked into.
 - **A Roughness of exactly 0 under Override Cook-Torrance** is 0.13 from the
   CPU's frame on one pixel of the demo Ball on Device: GPU (at 0.15 and
   above, the same picture). Older than this round.
+- **A linked socket that leaves its field's range on Device: GPU.** One
+  master shader carries its own linked sockets per pixel, and the pass is
+  handed the chain as it is, where the CPU holds the field to a range: a
+  Roughness to 0..1, a Glossiness to 0.5 and up, an IOR to 1 and up, and on
+  a Max material a Soften to 0..1 and a Glossiness to 0..100. Fed from
+  outside it -- a Value node is enough -- the frame engages apart: a
+  Halcyon Shader's Roughness at -1 under Minnaert 1.67 from the CPU's frame
+  on 135 pixels of the demo Ball, its Glossiness at 0.1 under Blinn-Phong
+  0.51 on 135, its IOR at 0.5 under Blinn 0.44 on 22; a Max Standard
+  material's Soften at 1.5 (Specular Level 80), 1.01 on 117. Inside the
+  range, the same picture; an unlinked socket bakes the CPU's own held
+  value. Older than this round, found while closing the Soften item, and
+  left.
+- **A refusal in a Python error's words.** A blend that holds, at zero
+  weight, another blend with an empty socket (Mix Shader at Fac 1 of (Mix
+  Shader at Fac 1 of (nothing, a Halcyon Shader), a Halcyon Shader)) is let
+  through by the blend rule, which does not read the side a held amount
+  drops, and then stops the emitter at the empty socket: the frame is the
+  CPU's, bit for bit, and the line that says why reads `float() argument
+  must be a string or a real number, not 'NoneType'`. Ten of 2,000 frames
+  of random trees with nothing linked. Older than this round.
+- **The material panel's Soften does nothing.** The override of the
+  Material panel draws a Soften slider that is not exported: an overridden
+  material has no Soften on either device. A Halcyon Shader's Soften socket
+  is the one that is read. Older than this round.
 - **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
   at any rate under a console shading model** (their combine runs on the
   same corner road).

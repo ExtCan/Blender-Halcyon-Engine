@@ -51,7 +51,11 @@ colour chain cannot carry shades on the CPU where it engaged and drew a
 different picture. Three checks of an older test pinned the probe's bake for
 two such blends; they are listed under "Pins changed". Section 6c, written
 after the two readings, adds a third kind: a material in which a linked
-socket feeds a field the pass bakes shades on the CPU.
+socket feeds a field the pass bakes shades on the CPU. Section 6d, written
+after that, changes one thing on each device: on Device: GPU a highlight
+under a Soften above 0 takes the CPU's picture where a lamp grazes it, and
+on Device: CPU a LINKED Soften below 0 is no Soften, where it brightened a
+highlight in some batches and not in others.
 
 ## 1. What was measured before anything was changed
 
@@ -1442,7 +1446,8 @@ once the answers are remembered (7.9 ms against 5.3 the first time).
   from a link: ten hold a master shader at zero weight beside a Blender
   BSDF node, one mixes a Max Raytrace material with a Halcyon Shader under
   an Add Shader with a BI Material (0.087 on 30 pixels), one is a single
-  pixel at Roughness 0 under Override Cook-Torrance (all below). The run
+  pixel at Roughness 0 under Override Cook-Torrance (below; the Max
+  material's is section 6d, and gone since). The run
   with nothing linked is the same outcome for every frame on both trees.
   The cost is in the table as well: 193 frames that were within 1e-4 are
   refused, in 104 trees; every one of those trees holds a link that can
@@ -1452,7 +1457,9 @@ once the answers are remembered (7.9 ms against 5.3 the first time).
   on purpose, to stand on the line).
 
 **Found by that generator, older than this section, and not changed.**
-Four things. None is about a linked socket; each is the same on 7c8c313.
+Four things, of which three stand here: the fourth, a Halcyon Shader mixed
+with a Max material, was Soften, and section 6d closes it. None is about a
+linked socket; each is the same on 7c8c313.
 
 - **A master shader at zero weight changes the CPU's picture of the node
   beside it.** `closure_to_surface` blends a master shader's fields by its
@@ -1481,17 +1488,269 @@ Four things. None is about a linked socket; each is the same on 7c8c313.
   it with no Brilliance socket in sight, which is how the generator met
   it: ten of the twelve frames it still counts as engaged apart. Not
   looked into further.
-- **A Halcyon Shader mixed with a Max material.** Mix Shader (Halcyon
-  Shader, Max Raytrace material), nothing linked, the Halcyon Shader first
-  and at least as heavy (Fac 0.5 or less): from the side view the driver's
-  frame is 0.68 to 0.81 from the CPU's on 41 pixels under Toon (0.385 with
-  a Max Standard material), 0.005 to 0.008 on 14 to 17 pixels under Blinn,
-  0.002 to 0.004 on 17 or 18 under Phong. From the front view, with the
-  Max material first, or at Fac 0.51 and above, 0.00000. Not looked into.
 - **A Roughness of exactly 0 under Override Cook-Torrance.** One Halcyon
   Shader, an image on its Diffuse Color, Roughness 0: one pixel of the
   Ball in the front view is 0.130 from the CPU's frame (0.260 at Specular
   Level 1); at 0.15, 0.25, 0.45 and 0.5, 0.00000. Not looked into.
+
+## 6d. The generator's Max material frame: Soften
+
+Section 6c left four things its generator found. This section closes one of
+them, written down there as it was met: "a Halcyon Shader mixed with a Max
+material ... not looked into". One author, no second reader; what stands
+in for one is said under "How it is held".
+
+**What was written down, on the tree as it stood** (bb58663). Mix Shader
+(Halcyon Shader, Max Raytrace material), nothing linked, on the Ball; the
+side view (the camera at -9, 0.2, 2) at 64 x 48. Every frame ENGAGED:
+
+| the Halcyon Shader's model | Fac 0.3 | Fac 0.5 | Fac 0.51 | the Max material first, 0.5 |
+|---|---|---|---|---|
+| Toon | 0.681 on 41 pixels | 0.810 on 41 | 0.000 | 0.000 |
+| Blinn | 0.0047 on 14 | 0.0079 on 17 | 0.000 | 0.000 |
+| Phong | 0.0025 on 17 | 0.0041 on 18 | 0.000 | 0.000 |
+
+With a Max Standard material in the Max Raytrace's place, under Toon: 0.462
+on 41 pixels at Fac 0.3 and 0.385 at 0.5. A Max Blend at 0.5 of the same
+two: the Mix's 0.810. The generator's own frame, tree 328 of seed 13, Add
+Shader (BI Material, Max Blend at 0.3 (Max Raytrace material, Halcyon
+Shader Phong)): 0.087 on 30. From the default camera each of them 0.000.
+
+The shape pointed at the lobe vote: what the CPU cannot blend between two
+master shaders it takes from the heavier side, the first on a tie
+(`closure_to_surface`), and the frames were apart exactly where the Halcyon
+Shader took the vote. The vote is not it. The probe bakes what the CPU's own
+collapse hands it, and every field of the bake is the CPU's.
+
+**The cause is Soften, and it needs no blend.** Soften fades a highlight
+where a lamp grazes the surface. Two functions carried the name, both as
+they stand in the oldest commit this repository holds (f10ba1e, 1.32.0):
+
+    core/shading._soften            spec x (1 - a + a x saturate(3 N.L))
+    gpu/glsl_shading.hal_soften     spec x smoothstep(0, a, N.L)
+
+| N.L | CPU, Soften 0.1 | GLSL, Soften 0.1 | CPU, Soften 0.5 | GLSL, Soften 0.5 |
+|---|---|---|---|---|
+| 0 | 0.900 | 0.000 | 0.500 | 0.000 |
+| 0.05 | 0.915 | 0.500 | 0.575 | 0.028 |
+| 0.1 | 0.930 | 1.000 | 0.650 | 0.104 |
+| 0.2 | 0.960 | 1.000 | 0.800 | 0.352 |
+| 1/3 | 1.000 | 1.000 | 1.000 | 0.741 |
+| 0.5 | 1.000 | 1.000 | 1.000 | 1.000 |
+
+They agree at Soften 0 (both hand the highlight back) and wherever N.L is
+at or above both 1/3 and the amount. Every model's GLSL dispatch but
+Strauss's, the two cel models' and Max's own ends in `hal_soften`
+(`hal_evaluate2`'s last lines), as `shading.evaluate` ends in `_soften`.
+The test that holds each GLSL model to its CPU function
+(`test_render.test_glsl_shading_models_match_cpu`, "every model agrees to
+0.000000" since the models were written in GLSL) sets Soften to 0, and so
+does the assembled-shader test beside it.
+
+**Why it read as a blend, a vote and a view.**
+
+- *A blend.* A Max material's Soften is 0.1, Max's default, and the CPU
+  blends a master shader's fields by its share of the weight: 0.03 at Fac
+  0.3, 0.05 at Fac 0.5. ONE Halcyon Shader under Toon at Soften 0.03 is
+  0.681 from the CPU's frame and at 0.05 0.810, the Mix's numbers to the
+  last digit on the Mix's 41 pixels.
+- *A vote.* Where the Halcyon Shader names the model (the heavier side, the
+  first on a tie) the highlight ends in the shared Soften. Where the Max
+  material names it, Max's own Soften runs (`max_soften`, the cosine folded
+  before the power), whose GLSL twin has been the CPU's line for line since
+  the Max shaders arrived.
+- *A view.* From the demo scene's default camera the Ball's highlights lie
+  where N.L is 1/3 or more. On the CPU device alone, one Halcyon Shader at
+  Soften 0.5 against the same at Soften 0: the same frame bit for bit from
+  the default camera under Phong, Blinn and Toon; from the side 0.041 on
+  24 pixels under Phong, 0.078 on 19 under Blinn, 0.463 on 41 under Toon.
+  A plan holds no camera, so one made from the default camera drew the
+  side view 0.810 from the CPU's frame as well.
+
+**What it reached, on the tree as it stood.** One Halcyon Shader at Soften
+0.5 (Anisotropy 0.4, Metalness 0.3), the side view, each of the 59 shading
+models in turn. Fourteen engaged apart:
+
+| model | from the CPU's frame |
+|---|---|
+| Anisotropic | 2.866 on 29 pixels |
+| Toon | 0.527 on 44 |
+| BI Cook-Torrance | 0.448 on 37 |
+| BI Phong | 0.254 on 36 |
+| Multi-Layer | 0.237 on 29 |
+| Ward | 0.229 on 27 |
+| GameCube GX | 0.200 on 137 |
+| Blinn, Oren-Nayar-Blinn | 0.177 on 21 |
+| Phong | 0.151 on 27 |
+| Blinn-Phong | 0.142 on 10 |
+| Cook-Torrance | 0.122 on 28 |
+| BI Blinn | 0.068 on 23 |
+| Metal | 0.0002 on 1 |
+
+The other 45 are the models with no highlight, the ones that return before
+the shared Soften, Max's eight, and every model whose rate is the Vertex or
+the Face rate, where the pass lights nothing and the corners are the CPU's
+(the Console Emulation Shader's GameCube type, the one type of that node
+with a Soften socket, is at the Vertex rate): 44 were 0.000, and the Super
+FX plot is refused by name for a reason of its own. Under Override Blinn
+0.177 on 21; under Phong with shadows off or traced, the same 0.151 on 27.
+A see-through material's layers light with the same dispatch: Opacity 0.5
+under Sorted and A-Buffer 0.075 on 25 pixels, under Screen Door 0.151 on
+27.
+
+Eight Pre-Made templates set Soften on their Halcyon Shader. That shader
+alone on the Ball, from the side:
+
+| template | model, Soften | from the CPU's frame |
+|---|---|---|
+| Porcelain | Blinn, 0.06 | 0.051 on 3 pixels |
+| Polished Marble | Blinn, 0.05 | 0.040 on 4 |
+| Shiny Plastic | Phong, 0.12 | 0.016 on 10 |
+| Candy Apple | Phong, 0.03 | 0.0022 on 1 |
+| Car Paint | Multi-Layer, 0.04 | 0.0010 on 2 |
+| Varnished Wood | Blinn-Phong, 0.05 | 0.0010 on 2 |
+| Chrome, Gold | Metal, 0.05 and 0.04 | 0.000 |
+
+The function alone, through every model's dispatch: a lamp from overhead
+down past the horizon, the eye near its mirror image, Soften 0.5. Of the 56
+models with a GLSL dispatch 37 were 0.07 (Metal) to 3.00 (Anisotropic) off
+the CPU's highlight; at Soften 0, none above 0.000001.
+
+**What changed.** `hal_soften` is `_soften`, operation for operation:
+
+    if (amount > 0.0) {
+        float s = hal_saturate(ndl * 3.0);
+        return spec * (1.0 - amount + amount * s);
+    }
+    return spec;
+
+On the simulator the two are the same bits over 3,888 values (twelve
+amounts from -2 to 3, N.L from -1 to 1, four highlights), and every
+model's highlight at Soften 0.5 is within 0.000001 of the CPU's in the
+sweep above.
+
+**The CPU's own gate asked the batch.** `_soften` opened on `np.any(amount
+> 0)` over the batch and then faded every pixel of it. At 0 the fade is
+exactly 1. Below 0 -- a linked socket: a texture, a mask, anything a
+Halcyon Shader's unclamped Soften socket is fed -- it is above 1, a
+brighter highlight. So such a pixel kept its highlight when its chunk, pool
+band or render region held no pixel above 0, and had it brightened when
+one did. One Toon Halcyon Shader whose Soften is a mask by y, -0.5 on one
+half of the Ball and 0.5 on the other, the CPU device against itself: a
+render region two pixels wide on the half below 0 (columns 34 and 35, rows
+9 to 33) against the same pixels of the whole frame, 0.463 apart on 6 of
+the 50. The GLSL asks each pixel, so with the curve made one the two
+devices still parted on that material, 0.463 on 30 to 41 pixels as the
+mask's threshold runs from y = 0 to 1. `_soften` asks the pixel now:
+Soften applies where the pixel's own amount is above 0, and nowhere else.
+A batch that is all above 0, all at 0 or all below takes the lines it
+took; in a mixed batch the pixels at 0 or above get the bits they got (the
+fade at 0 was 1.0), and the pixels below 0 get the highlight untouched,
+which is what they got in a batch of their own.
+
+**How it is held.** Three tests, `test_s1` to `test_s3` of
+`tests/test_r255_principled.py`, 77 checks:
+
+- *s1, the function.* `hal_soften` compiled by the front-end against
+  `_soften`, bit for bit, amount by amount and in one batch of every
+  amount; the curve itself (nothing at 0 and below, whole from 1/3, 1 -
+  Soften at the terminator, a straight line between); and every model's
+  dispatch against `shading.evaluate` at Soften 0.5 in the grazing sweep,
+  with a check that the sweep shows Soften (it moves the CPU's highlight
+  under 40 models).
+- *s2, frames, in the style of `test_q4`.* What the two views show of
+  Soften on the CPU alone; the table above and its Max-first and Fac 0.51
+  columns; the Max Standard, the Max Blend and tree 328; one Halcyon Shader
+  under each of thirteen models, at Soften 0.03, 1, 2 and -0.5, under
+  Override Blinn, with shadows off, at the Vertex rate; the three
+  see-through roads; the eight templates; a linked Soften (a chain per
+  pixel on one master shader); and two views with the second on the first
+  one's plan, in both orders, the plan hit counted.
+- *s3, the batch.* A pixel alone against the same pixel in a mixed batch;
+  the arithmetic as it stood, written out, for the amounts at 0 and above;
+  the strip of the frame against the frame with no Soften and against its
+  own render region, bit for bit; the material on the driver from both
+  views.
+
+On bb58663 52 of the 77 fail (s1 6 of 10, s2 41 of 56, s3 5 of 11), 44 of
+them as frames (`engaged True, 8.10e-01 apart`). The 25 that pass there
+say what was right all along, or that the test can see: the two compiles,
+that the views and the sweep show Soften at all, a Soften at 0 and below,
+the Max-first and Max-heavier columns, Chrome and Gold, the Vertex rate,
+the default camera, a batch of one sign.
+
+The library's text changed in that one function, and it is part of every
+pass that lights: the Khronos reference compiler (glslang 15.1.0, through
+`tests/glsl_strict.py`) takes all 567 distinct texts that tool plans, as
+strict GLSL 4.30.
+
+Random trees, the four runs of 6c on bb58663 and on this tree (before /
+after):
+
+| run | engaged apart | engaged within 1e-4 | refused, the CPU's frame bit for bit |
+|---|---|---|---|
+| seed 11, default settings, links 0.25 | 3 / 3 | 693 / 693 | 704 / 704 |
+| seed 12, settings drawn, links 0.25 | 3 / 3 | 653 / 653 | 744 / 744 |
+| seed 31, settings drawn, links 0.25 | 2 / 2 | 646 / 646 | 752 / 752 |
+| seed 13, settings drawn, nothing linked | 4 / 3 | 792 / 793 | 604 / 604 |
+| all | 12 / 11 | 2,784 / 2,785 | 2,804 / 2,804 |
+
+Line for line, outcome and distance: the one frame that differs is tree
+328 of seed 13 from the side (0.087 on 30 pixels before, 0.0000038 after).
+The eleven that stay are 6c's other eleven. One frame in 5,600, because the
+generator draws its Halcyon Shaders at Soften 0: a Max material's 0.1,
+weighed into a blend a Halcyon Shader leads, was the only way in. A fifth
+run, 1,000 trees of seed 11 with nothing linked at default settings, is the
+same on both trees line for line (1 apart, 1,165 within 1e-4, 834
+refused): it draws no such blend, and its one frame apart is tree 132, Mix
+Shader at Fac 0 of (Principled BSDF, Halcyon Shader Lambert) on the Box,
+1.750 on 19 pixels -- 6c's master shader at zero weight.
+
+**Found on the way, older than this section, and not changed.** Three
+things; each is the same on bb58663.
+
+- **A linked socket that leaves its field's range.** One master shader's
+  own linked sockets are a chain per pixel (`per_pixel_fields`), and
+  `assemble_frame` assigns the chain to the field as it is. The CPU holds
+  some of those fields to a range, in the collapse (`closure_to_surface`:
+  Roughness to 0..1, Glossiness to 0.5 and up, IOR to 1 and up, Opacity to
+  0..1) or in the node (a Max material clips its Soften to 0..1, its
+  Glossiness to 0..100, its IOR to 1 and up). Fed from outside the range,
+  the frame engages apart. A Value node is enough, since any link earns
+  the chain:
+
+  | one master shader, the socket fed by a Value node | side view | default camera |
+  |---|---|---|
+  | Halcyon Shader, Roughness -1, Minnaert | 1.642 on 44 pixels | 1.670 on 135 |
+  | Halcyon Shader, Glossiness 0.1, Blinn-Phong | 0.469 on 44 | 0.506 on 135 |
+  | Halcyon Shader, IOR 0.5, Blinn | 0.439 on 22 | 0.194 on 47 |
+  | Halcyon Shader, Roughness 2, Ward | 0.162 on 43 | 0.067 on 130 |
+  | Halcyon Shader, Roughness 2, Oren-Nayar | 0.088 on 44 | 0.149 on 135 |
+  | Max Standard (Specular Level 80), Soften 1.5 | 0.193 on 21 | 1.015 on 117 |
+  | Max Raytrace, Soften 1.5 | 0.004 on 7 | 0.856 on 38 |
+  | Max Standard, Glossiness -20 | 0.018 on 43 | 0.020 on 133 |
+
+  The same sockets unlinked at those values are 0.000: the probe bakes the
+  CPU's own held value. Inside the range, 0.000. What would close it is
+  the CPU's hold written around the chain, field by field and node by
+  node; it was not started here, since it is every per-pixel field's
+  question and not Soften's.
+- **A refusal in a Python error's words.** The blend rule does not read
+  the side a held amount drops (5c). Where that side is itself a blend
+  with an empty socket -- Mix Shader at Fac 1 of (Mix Shader at Fac 1 of
+  (nothing, a Halcyon Shader), a Halcyon Shader) -- the probe passes it and
+  the emitter stops at the empty socket (`Emitter.const` of None, from
+  `e_mix_shader`); the frame's catch-all refuses it with the exception's
+  text, `float() argument must be a string or a real number, not
+  'NoneType'`. The frame is the CPU's, bit for bit; the reason is not a
+  name. Five trees of the 1,000 above (206, 412, 546, 625, 837), ten
+  frames. Emitting zero there would be right for a side at zero weight and
+  would also take away what now stops a LIVE empty socket the rule missed,
+  so it was left as it is.
+- **The Material panel's Soften.** The override of the Material panel
+  draws a Soften slider (`properties.py`, `ui.py`); `export_material` does
+  not read it and `scene.Material` has no field for it, so an overridden
+  material has no Soften on either device.
 
 ## Neutrality
 
@@ -1528,6 +1787,20 @@ Four things. None is about a linked socket; each is the same on 7c8c313.
   this tree. It is NOT true that everything 7c8c313 drew right still shades
   on the card: 193 of the 4,200 frames of the linked runs were within 1e-4
   and are refused, each for a link that can vary by its kind.
+- Section 6d changes Device: GPU frames where a lamp grazes a highlight
+  under a Soften above 0 at the Pixel rate, toward the CPU's frame, and
+  moves no material from one device to the other: 5,599 of the 5,600
+  frames of the generator's four runs are the same outcome at the same
+  distance, to the digits it prints, on bb58663 and on this tree. On
+  Device: CPU it changes a pixel whose LINKED Soften is below 0 in a batch
+  that holds one above 0, and no other: 1,082 frames of the CPU device are
+  the same bits on bb58663 and on this tree -- one Halcyon Shader under
+  each of the 59 models at Soften 0, 0.03, 0.5, 1, 2 and -0.5 from two
+  views, the Vertex and Face rates, the Mix with either Max material and
+  the Max Blend at five amounts under three models, tree 328, both Max
+  materials under each of their eight shader types at three Softens, a
+  Soften linked to a mask at and above 0 and to the image, and the 85
+  Pre-Made templates that are one Halcyon Shader's inputs.
 
 ## Pins changed
 
@@ -1558,16 +1831,18 @@ upside down).
 record, the geometry door, the replay, refusals, the trial, the audit, the
 viewport, lifetime, the loop, per-object bounds, the switch, the shaders, a
 moving camera, verdicts, the CPU road) and S (what the two readings found).
-`tests/test_r255_principled.py`: 22 tests, 605 checks, sections P to R (the
+`tests/test_r255_principled.py`: 25 tests, 682 checks, sections P to S (the
 Principled BSDF and its fences, the blends that refuse and the ones that
 still engage and, in q12 to q16, a shader node's own linked socket, a
-Principled scene and a two-sided one on the real-time road). Section 6c
-changed no pin: what the sixteen fragments do see is refused in the words
-it was. Both registered in `tests/run_all.py`. Where glslangValidator is on
-the machine `test_l6`, `test_l7` and `test_p4` compile what they generate
-with it, and the stand-in's shader door asks it; where it is not, they say
-so in a note and hold the five fixed texts by digest. The full suite on
-this tree: the count and the result are in the CHANGELOG entry.
+Principled scene and a two-sided one on the real-time road, and in s1 to
+s3 the highlight's Soften). Section 6c changed no pin: what the sixteen
+fragments do see is refused in the words it was. Section 6d changed none
+either; `tests/test_render.py` gains a comment where its model sweep sets
+Soften to 0. Both registered in `tests/run_all.py`. Where glslangValidator
+is on the machine `test_l6`, `test_l7` and `test_p4` compile what they
+generate with it, and the stand-in's shader door asks it; where it is not,
+they say so in a note and hold the five fixed texts by digest. The full
+suite on this tree: the count and the result are in the CHANGELOG entry.
 
 ## Not proven, and what is left
 
@@ -1662,10 +1937,20 @@ this tree: the count and the result are in the CHANGELOG entry.
 - **Section 6c had one author and no second reader.** What stands in for
   one: 42 mutants, the differential over 1,357 sockets, and 5,600 frames of
   random trees on both trees.
-- **Four things the generator found and nobody fixed** (6c): a master
-  shader at zero weight on the CPU, a Brilliance of exactly 0, a Halcyon
-  Shader mixed with a Max material, a Roughness of exactly 0 under
-  Cook-Torrance.
+- **Three things the generator found and nobody fixed** (6c): a master
+  shader at zero weight on the CPU, a Brilliance of exactly 0, a Roughness
+  of exactly 0 under Cook-Torrance. (The fourth, a Halcyon Shader mixed
+  with a Max material, is 6d.)
+- **Three things 6d found and left**: a linked socket that leaves the
+  range the CPU holds its field to, a refusal in a Python error's words,
+  and the Material panel's Soften, which nothing reads.
+- **Section 6d had one author and no second reader.** What stands in for
+  one: the function held bit for bit, its text taken by the reference
+  compiler in every pass, 1,082 CPU frames the same bits on both trees,
+  and the generator's 7,600 frames line for line. No driver has drawn it:
+  a compiler that fuses `amount * s` into the add can leave a softened
+  highlight one last bit from the simulator's, as with every other line of
+  the dispatch.
 - **Alpha Threshold at the corner rates.** The CPU's albedo pass applies
   `_alpha_law` without the threshold cutoff that its pixel road applies
   before the law, so at the Vertex and Face rates the threshold does
@@ -1756,4 +2041,7 @@ stage list), `core/settings.py`, `core/signal_era.py`, `presets/library.py`,
 `_unhidden_context`, `_unhidden_surface`, `_first_moved`, `_corner_reads`,
 `_baked_names`, `_socket_block`, `_socket_verdict`, and the probe's call of
 them), `tests/test_r255_principled.py` (q12 to q16),
-`tests/fuzz_r255_trees.py` (new).
+`tests/fuzz_r255_trees.py` (new). Section 6d: `gpu/glsl_shading.py`
+(`hal_soften`), `core/shading.py` (`_soften`),
+`tests/test_r255_principled.py` (s1 to s3), `tests/test_render.py` (a
+comment), `tests/fuzz_r255_trees.py` (its docstring).
