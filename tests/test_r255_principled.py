@@ -58,6 +58,13 @@ pass carries it per pixel, and at the Vertex and Face rates, where the
 pass is handed its alpha and no more. tests/fuzz_r255_trees.py draws the
 trees nobody thought of.
 
+That generator met things older than the round, and one of them is held
+by test s1, which fails on the tree it ran on:
+
+    (S) a dial at exactly 0      a Brilliance of 0 lit the faces turned
+                                 away from a lamp, on the CPU by what else
+                                 was in the batch
+
     python -m halcyon.tests.test_r255_principled
 """
 import re
@@ -3096,6 +3103,269 @@ def test_r2_a_move_across_a_flip_of_the_vote_is_handed_back():
     finally:
         RTM.SLOW_FRAME_MS, RTM.STEP_BUDGET_MS, RTM.SETTLE_BUDGET_MS = keep
         GS._PLAN_CACHE.clear()
+
+
+# ------------------------------------------------- (S) a dial at exactly 0
+
+
+#: the view from which every pixel of the demo Box (47 at 64 x 48) is on
+#: its -x face, turned away from both lamps (N.L -0.70 and -0.64)
+_SIDE = (-9.0, 0.2, 2.0)
+
+
+def _object_pixels(obj, prep=None):
+    """The pixels of one object of the demo scene (0 the floor, 1 the Ball,
+    2 the Box) at W x H, as a mask."""
+    st = RenderSettings()
+    st.resolution_x, st.resolution_y = W, H
+    sc = demo_scene(st, with_texture=True)
+    if prep is not None:
+        prep(sc, st)
+    _view, _p, vp, _eye = R.camera_matrices(sc.camera, W, H)
+    g = raster.GBuffer(W, H)
+    raster.rasterize(sc.mesh.verts, sc.mesh.tris, vp, W, H, gbuf=g,
+                     depth_bits=st.depth_precision)
+    return (g.tri >= 0) & (sc.mesh.obj_index[np.maximum(g.tri, 0)] == obj)
+
+
+def _the_ball_wears_the_boxs_material(sc, st):
+    """The side view, with the Ball's triangles given the Box's material:
+    the Pixel rate shades one material in one batch, so the Box's far face
+    shares its batch with the Ball's lit pixels."""
+    _from(_SIDE)(sc, st)
+    sc.mesh.mat_index = np.where(sc.mesh.obj_index == 1, 2,
+                                 sc.mesh.mat_index).astype(np.int32)
+
+
+def _glsl(src, uniforms, n):
+    """`src` run by the GLSL front-end on `n` lanes: its Color, or the
+    compiler's refusal."""
+    from ..shaders.compiler import try_compile
+    prog, err = try_compile(src, 'GLSL')
+    if prog is None:
+        return None, str(err)
+    return prog.run(uniforms, {}, n)[0]['Color'], None
+
+
+def _pass_texts(graph, **kw):
+    """The fragment texts the driver road compiles for one frame of
+    `graph` (the material passes and whatever else the frame draws)."""
+    texts = []
+    real_cd = fakedevice.Device.compile_dynamic
+
+    def keep(self, name, fragment, spec):
+        texts.append(str(fragment))
+        return real_cd(self, name, fragment, spec)
+
+    fakedevice.Device.compile_dynamic = keep
+    try:
+        _pair(graph, **kw)
+    finally:
+        fakedevice.Device.compile_dynamic = real_cd
+    return texts
+
+
+def _reference_takes(what, texts):
+    """Where the Khronos reference compiler is installed, it compiles
+    each of `texts`; where it is not, a note says so."""
+    if fakedevice.glsl_reference_compiler() is None:
+        note(f'no GLSL reference compiler on this machine: {what} held by '
+             'the front-end alone')
+        return
+    errs = [fakedevice.reference_compile({'frag': '#version 430\n' + t})
+            for t in texts]
+    check(f'the reference compiler takes {what}',
+          bool(texts) and not any(errs), str([e for e in errs if e])[:200])
+
+
+def _reference_takes_both(what, body):
+    """Where the reference compiler is installed, it compiles the
+    fragment `body` under OpenGL 4.30 and under Vulkan 4.50 rules (the two
+    backends Blender hands a text to); where it is not, a note says so."""
+    if fakedevice.glsl_reference_compiler() is None:
+        note(f'no GLSL reference compiler on this machine: {what} held by '
+             'the front-end alone')
+        return
+    errs = {rules: fakedevice.reference_compile(
+        {'frag': head + body}, vulkan)
+        for rules, head, vulkan in (('OpenGL 4.30', '#version 430\n', False),
+                                    ('Vulkan 4.50', '#version 450\n', True))}
+    check(f'the reference compiler takes {what} under OpenGL 4.30 and '
+          'under Vulkan 4.50 rules', not any(errs.values()),
+          str({k: v for k, v in errs.items() if v})[:200])
+
+
+def test_s1_a_brilliance_of_zero_leaves_the_far_side_of_a_lamp_unlit():
+    """Brilliance is POV-Ray's finish dial: the diffuse term raised to a
+    power. Both devices took the power of max(diffuse, 0) at every sample,
+    and 0 to the power of 0 is 1: at a Brilliance of exactly 0 a face
+    turned AWAY from a lamp was lit by it at full diffuse, wherever the
+    lamp's shadow let it be. On the CPU that held only for a batch in
+    which the lamp reached some OTHER sample: light_surface skips a lamp
+    that no sample of a batch faces, an old shortcut that is exact for
+    every Brilliance above 0, where the far side is 0 anyway. So the
+    CPU's picture of such a face hung on what shared its batch -- another
+    pixel of its material at the Pixel rate, the triangles in view at the
+    corner rates -- and the frame pass, which has no batches, drew the lit
+    one. One Halcyon Shader at Brilliance 0 on the demo Box from the side,
+    47 pixels on a face turned away from both lamps: the driver's frame
+    2.234 from the CPU's on 19 of them (the ones the shadow maps leak on;
+    all 47 with shadows off), 2.196 on 47 at the Vertex rate, where the
+    GPU device lights the corners of every triangle of the material and
+    the CPU device those in view; and on the CPU device alone 2.234 on 19
+    between that Box and the same Box sharing its material with the Ball.
+    Below 0 it was 63.9 apart, and not a number on either device.
+
+    The far side of a lamp stays unlit at any Brilliance now, on both
+    devices: where it was for every Brilliance above 0, where POV-Ray
+    leaves it (it returns before it takes the power), and where the pass
+    no longer asks GLSL's pow for 0 to the power of 0."""
+    from ..core import shading as SH
+    side = _from(_SIDE)
+
+    def shader(**sockets):
+        return _tree(_real('HALCYON_ShaderNode', 'pb', {'model': 'PHONG'},
+                           None, **sockets))
+
+    zero = {2: shader(Brilliance=0.0)}
+    # ---- the frames that were apart
+    _agrees('Brilliance 0 on a face turned away from both lamps', zero,
+            prep=side)
+    _agrees('... with shadows off', zero, prep=side, shadows=False)
+    _agrees('... with ray-traced shadows', zero, prep=side,
+            shadow_default='RAY')
+    # (the Face rate agreed with shadows on: the face's centre is in the
+    # maps' shadow. The Vertex rate did not with ray-traced ones: a shadow
+    # ray from a corner of the Box slips past it)
+    for label, kw in (('the Vertex rate', {'shading_rate': 'VERTEX'}),
+                      ('the Vertex rate with ray-traced shadows',
+                       {'shading_rate': 'VERTEX', 'shadow_default': 'RAY'}),
+                      ('the Face rate', {'shading_rate': 'FACE'}),
+                      ('the Face rate with shadows off',
+                       {'shading_rate': 'FACE', 'shadows': False}),
+                      ('Override Gouraud', {'force_model': 'GOURAUD'}),
+                      ('the PlayStation combine',
+                       {'force_model': 'PS1_MODULATE'})):
+        _agrees(f'... at {label}', zero, prep=side, **kw)
+    _agrees('Brilliance 0 where the lamps reach some of the material and '
+            'not the rest (the Ball)', shader(Brilliance=0.0))
+    _agrees('... from the side', shader(Brilliance=0.0), prep=side)
+    # (the generator met it with no Brilliance socket in sight: a master
+    # shader a blend holds at zero weight comes out with every field 0)
+    idle, kept = _master('pa'), _diffuse('pd')
+    unseen = {2: _tree(_mix(idle, kept, 1.0), idle, kept)}
+    _agrees('a Brilliance of 0 that no socket set (Mix Shader at Fac 1 of '
+            'a Halcyon Shader and a Diffuse BSDF), the same face', unseen,
+            prep=side)
+    _agrees('... at the Vertex rate', unseen, prep=side,
+            shading_rate='VERTEX')
+    # ---- below 0, where 0 to the power was infinite
+    below = {2: shader(Brilliance=-1.0)}
+    # (quiet: the front-end runs both sides of a `?:` on every lane, so its
+    # NumPy is asked for the power the statement does not select)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        _agrees('a Brilliance below 0 on that face', below, prep=side)
+        _agrees('... at the Vertex rate', below, prep=side,
+                shading_rate='VERTEX')
+        cpu, gpu, _v = _pair(shader(Brilliance=-1.0), prep=side)
+    check('... and no pixel of the Ball is not a number, on either device',
+          bool(np.isfinite(cpu).all() and np.isfinite(gpu).all()),
+          f'{int((~np.isfinite(cpu)).sum())} values on the CPU, '
+          f'{int((~np.isfinite(gpu)).sum())} on the driver')
+    # ---- the CPU device's own picture does not hang on the batch
+    box = _object_pixels(2, side)
+    check('the Box is 47 pixels from the side', int(box.sum()) == 47,
+          str(int(box.sum())))
+    for label, b, kw in (
+            ('Brilliance 0', 0.0, {}),
+            ('... with shadows off', 0.0, {'shadows': False}),
+            ('... at the Vertex rate', 0.0, {'shading_rate': 'VERTEX'}),
+            ('Brilliance -1', -1.0, {}),
+            ('Brilliance 0.5 (it never did)', 0.5, {})):
+        with np.errstate(divide='ignore', invalid='ignore'):
+            alone, _v = _render({2: shader(Brilliance=b)}, 'CPU', prep=side,
+                                **kw)
+            shared, _v = _render({2: shader(Brilliance=b)}, 'CPU',
+                                 prep=_the_ball_wears_the_boxs_material, **kw)
+            d = np.abs(alone - shared).max(axis=2)[box]
+        check(f'{label}: on Device: CPU the Box\'s far face is the same '
+              'bits whether or not the Ball shares its material',
+              np.array_equal(alone[box], shared[box]),
+              f'{float(np.nanmax(d)):.3f} apart on '
+              f'{int((~(d <= 0.0)).sum())} of 47 pixels')
+    # ---- 0 is the end of the dial, not a step in it
+    ball = _object_pixels(1, side)
+    for label, kw in (('', {}), (' with shadows off', {'shadows': False})):
+        at0, _v = _render({1: shader(Brilliance=0.0)}, 'CPU', prep=side,
+                          **kw)
+        near, _v = _render({1: shader(Brilliance=0.001)}, 'CPU', prep=side,
+                           **kw)
+        d = np.abs(at0 - near).max(axis=2)
+        check(f'the Ball from the side{label}: Brilliance 0 is within 0.05 '
+              'of Brilliance 0.001 everywhere, on Device: CPU',
+              float(d.max()) <= 0.05,
+              f'{float(d.max()):.3f} apart, {int((d > 0.05).sum())} of '
+              f'{int(ball.sum())} pixels past 0.05')
+    # ---- the function, and the statement the pass is handed
+    d0 = np.concatenate([np.linspace(-0.2, 1.0, 61),
+                         [0.0, -0.0, 1e-30]]).astype(np.float32)
+    n = int(d0.size)
+    lit = d0 > 0.0
+    # (the power as it always was taken: of arrays, the exponent too --
+    # NumPy takes a scalar exponent of 2, 0.5 or -1 another way)
+    with np.errstate(all='ignore'):
+        got = {b: SH.apply_brilliance(d0, np.full(n, b, np.float32))
+               for b in (0.0, -1.0, 0.001, 0.5, 2.0)}
+        ref = {b: np.power(np.maximum(d0, np.float32(0.0)),
+                           np.full(n, b, np.float32)) for b in got}
+    check('apply_brilliance at 0: 1 where the lamp reaches, 0 where it '
+          'does not',
+          np.array_equal(got[0.0], lit.astype(np.float32)),
+          str(got[0.0][~lit][:4]))
+    check('... below 0: the reciprocal power where it reaches, 0 where it '
+          'does not, every value a number',
+          bool(np.isfinite(got[-1.0]).all())
+          and np.array_equal(got[-1.0][lit], ref[-1.0][lit])
+          and not got[-1.0][~lit].any())
+    check('... above 0: the bits it had (the power of max(d, 0))',
+          all(np.array_equal(got[b], ref[b]) for b in (0.001, 0.5, 2.0)))
+    check('... and at 1 the input itself, untouched',
+          SH.apply_brilliance(d0, np.ones(n, np.float32)) is d0)
+    lines = GM._console_finish_lines('SUN', {'brilliance': 0.0}, {}, 3)
+    check('the pass takes the power where the lamp reaches and nowhere '
+          'else (GLSL leaves 0 to the power of 0 undefined)',
+          len(lines) == 1 and '(ds.x > 0.0) ? pow(ds.x, s.brilliance) : 0.0'
+          in lines[0] and 'pow(max(' not in lines[0], str(lines))
+    src = ('struct HalS { float brilliance; };\n'
+           'uniform float x; uniform float b; out vec4 Color;\n'
+           'void main() {\n    HalS s;\n    s.brilliance = b;\n'
+           '    vec4 ds = vec4(x, 0.0, 0.0, 0.0);\n' + '\n'.join(lines)
+           + '\n    Color = vec4(ds.x, 0.0, 0.0, 1.0);\n}\n')
+    wrong = []
+    for b in (0.0, -1.0, 0.001, 0.5, 1.0, 2.0):
+        bb = np.full(n, b, np.float32)
+        with np.errstate(all='ignore'):
+            col, err = _glsl(src, {'x': d0, 'b': bb}, n)
+            want = SH.apply_brilliance(d0, bb)
+        if col is None or not np.array_equal(col[:, 0], want):
+            wrong.append(f'{b}: ' + str(
+                err or float(np.abs(col[:, 0] - want).max())))
+    check('that statement, run by the GLSL front-end, is apply_brilliance '
+          'bit for bit at Brilliance 0, -1, 0.001, 0.5, 1 and 2', not wrong,
+          '; '.join(wrong))
+    held = [t for t in _pass_texts(zero, prep=side) if lines[0] in t]
+    check('the Box\'s pass at Brilliance 0 holds that statement, once for '
+          'each lamp', len(held) == 1 and held[0].count(lines[0]) == 2,
+          f'{len(held)} passes, {[t.count(lines[0]) for t in held]}')
+    _reference_takes('the pass that holds it', held)
+    _reference_takes_both(
+        'the statement',
+        'struct HalS { float brilliance; };\n'
+        'layout(location = 0) in vec2 v;\n'
+        'layout(location = 0) out vec4 Color;\n'
+        'void main() {\n    HalS s;\n    s.brilliance = v.y;\n'
+        '    vec4 ds = vec4(v.x, 0.0, 0.0, 0.0);\n' + lines[0]
+        + '\n    Color = vec4(ds.x, 0.0, 0.0, 1.0);\n}\n')
 
 
 # ---------------------------------------------------------------------- main

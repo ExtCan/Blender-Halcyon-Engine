@@ -636,7 +636,7 @@ def test_pov_brilliance():
           np.array_equal(a, b))
     p, why, _a = _plan(_pov_scene(st_m, **{'Brilliance': 2.0}), st_m)
     check('...and its GPU pass emits no brilliance pow (inert there too)',
-          p is not None and not any('pow(max(ds.x, 0.0), s.brilliance)' in s
+          p is not None and not any('pow(ds.x, s.brilliance)' in s
                                     for _m, _n, s, b_ in p), str(why))
     # the twins
     cpu, sim, d, nbad, passes, atl, why = _twin(
@@ -644,11 +644,15 @@ def test_pov_brilliance():
     check('Brilliance 2: the simulator twin holds the deferred bar (the '
           'master-shader road\'s own 6e-6) and the pass carries the pow on '
           'the diffuse scalar', sim is not None and d < 6e-3 and nbad == 0
-          and any('pow(max(ds.x, 0.0), s.brilliance)' in s
+          and any('pow(ds.x, s.brilliance)' in s
                   for _m, _n, s, b_ in passes), f'd {d} {why}')
+    # (R255: the statement takes the power where the lamp reaches and
+    # leaves 0 elsewhere -- tests/test_r255_principled.py, test_s1, runs
+    # the emitted line itself at Brilliance 0 and below)
     got, err = _sim_probe(
         'uniform float x; uniform float b; out vec4 Color;\n'
-        'void main() { float y = (b == 1.0) ? x : pow(max(x, 0.0), b);\n'
+        'void main() { float y = (b == 1.0) ? x : '
+        '((x > 0.0) ? pow(x, b) : 0.0);\n'
         '    Color = vec4(y, 0.0, 0.0, 1.0); }',
         {'x': d0, 'b': b2}, 64)
     check('the brilliance statement through the GLSL simulator is bitwise '

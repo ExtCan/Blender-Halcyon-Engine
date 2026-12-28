@@ -473,7 +473,9 @@ SOCKET_DOCS = {
                   "power before the model's own diffuse law -- above 1 the lit "
                   "region hugs the light and darkens on the flanks (POV's "
                   "metallic diffuse), below 1 it flattens toward a wrapped "
-                  "look. 1.0 is exact Lambert and costs nothing. Inert on the "
+                  "look, and at 0 the side the lamp reaches is lit evenly. "
+                  "At no value does it light a face the lamp does not reach. "
+                  "1.0 is exact Lambert and costs nothing. Inert on the "
                   "3ds Max shaders, whose diffuse laws carry their own colour",
     'Crand': "POV-Ray's crand: a random darkening of the direct diffuse term "
              "per lamp and per pixel -- sandpaper on the lit side only, "

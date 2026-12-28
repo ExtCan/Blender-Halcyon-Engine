@@ -4280,9 +4280,15 @@ def _console_finish_lines(kind, bake, consts, model_i, light_i=0):
     if float(bake.get('brilliance', 1.0)) != 1.0:
         # F019: POV's `if (Brilliance != 1.0) intensity = pow(fabs(cos),
         # Brilliance)` on the model's diffuse scalar (SH.apply_brilliance);
-        # a per-material texel, the same np.power in the simulator
+        # a per-material texel, the same np.power in the simulator. The
+        # power is taken where the lamp reaches (ds.x > 0) and a sample
+        # it does not reach stays 0, as SH.apply_brilliance leaves it:
+        # `pow(max(ds.x, 0.0), b)` asked for 0 to the power of 0 on every
+        # face turned away from the lamp at Brilliance 0 -- 1 in the
+        # simulator (a lit far side, where the CPU's batch could say
+        # dark) and undefined in GLSL, as is 0 to a negative power
         lines.append('    ds.x = (s.brilliance == 1.0) ? ds.x : '
-                     'pow(max(ds.x, 0.0), s.brilliance);')
+                     '((ds.x > 0.0) ? pow(ds.x, s.brilliance) : 0.0);')
     if float(bake.get('crand', 0.0)) > 0.0:
         # F020: POV's `intensity -= rand * Crand` per lamp, from the
         # integer hash of the pixel and a salt (977 + 131 lamp + 7919

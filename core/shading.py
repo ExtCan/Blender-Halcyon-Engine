@@ -2297,12 +2297,31 @@ def quantize_lit(out, levels):
 def apply_brilliance(dif, brilliance):
     """POV-Ray's finish brilliance (trace.cpp ComputeDiffuseColour):
     `if (Brilliance != 1.0) intensity = pow(fabs(cos), Brilliance)` --
-    the diffuse cosine raised to the power, skipped exactly at 1.0."""
+    the diffuse cosine raised to the power, skipped exactly at 1.0.
+
+    A sample the lamp does not reach -- a diffuse of 0 or less -- stays 0
+    whatever the power. POV-Ray leaves the far side of a surface before
+    it takes this power (ComputeOneDiffuseLight returns where the cosine
+    is under its epsilon, but for a double_illuminate object or a finish
+    with a back-side diffuse, neither of which Halcyon has), and 0 is
+    where every Brilliance above 0 put that sample already. It was
+    `power(max(d, 0), b)` for every sample: 0 ** 0 is 1, so a Brilliance
+    of exactly 0 lit a face turned away from the lamp at full diffuse
+    (0 ** -1 is infinite, so a negative one did worse) -- on the CPU only
+    where the batch also held a sample the lamp did reach, because
+    light_surface skips a lamp that no sample of a batch faces, and the
+    frame pass has no batches: the two devices drew two pictures of that
+    face. The power is taken of the lit samples alone now, the same bits
+    there, and the GLSL twin (gpu/material._console_finish_lines) is the
+    same branch, so the pass never asks its `pow` for 0 to the power of 0
+    either, which GLSL leaves undefined."""
     b = np.asarray(brilliance, np.float32)
     if not np.any(b != 1.0):
         return dif
     d = np.asarray(dif, np.float32)
-    p = np.power(np.maximum(d, np.float32(0.0)), b)
+    lit = d > np.float32(0.0)
+    p = np.power(np.where(lit, d, np.float32(1.0)), b)
+    p = np.where(lit, p, np.float32(0.0))
     return np.where(b == 1.0, d, p).astype(np.float32)
 
 
