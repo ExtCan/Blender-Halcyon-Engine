@@ -29,12 +29,13 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
   are `tests/test_r255_realtime.py` (89 tests),
-  `tests/test_r255_principled.py` (20 tests) and
-  `tests/test_r255_alpha_threshold.py` (11 tests), registered in
+  `tests/test_r255_principled.py` (20 tests),
+  `tests/test_r255_alpha_threshold.py` (11 tests) and
+  `tests/test_r255_discard.py` (18 tests), registered in
   `tests/run_all.py`. The whole suite on this tree:
-  16,510 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,666 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,542 checks in all; fifteen of them are the GLSL reference
+  before (16,698 checks in all; fifteen of them are the GLSL reference
   compiler's, and are notes on a machine without one).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
@@ -43,8 +44,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   here), "What reading the fixes found" (the fixes were reviewed too),
   "What a third reading found", "What the first field tests found", "The
   Alpha Threshold at every shading rate" (the one question the readings
-  left open, answered), "What changes when you update" and "Not right
-  yet". The numbers were measured on
+  left open, answered), "A Coded Shader's discard reaches the frame" (a
+  defect found on the way and first left, fixed), "What changes when you
+  update" and "Not right yet". The numbers were measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
   the strict GLSL front-end and its simulator behind `tests/fakedevice` --
@@ -791,10 +793,150 @@ seventeen mutants of the change fails one of them).
   the signature (for the two alpha modes that read it), with the
   see-through flag the gate above asks.
 
+#### A Coded Shader's `discard` reaches the frame (both devices)
+
+Measuring the Alpha Threshold turned up a defect as old as the Coded Shader
+node, filed under "Not right yet" and left: a `discard` compiled and cut
+nothing, in any transparency mode, at any shading rate, on either device.
+It cuts now. `tests/test_r255_discard.py` holds it (18 tests, 156 checks;
+every test but the one that pins what was decided to leave fails on the
+tree before this, and each of 41 mutants of the change fails one of them).
+
+- **What was wrong.** The compiler has always returned the mask of the
+  fragments that left a program at a `discard`, and the node has always
+  handed it on, under a key of its result. Its two readers -- the CPU's
+  shading, which cuts the alpha, and the GPU's frame probe, which refuses
+  the material -- looked for that key in the node evaluator's cache, and
+  the cache holds a node's outputs by (node, output) and nothing else.
+  Neither ever found a mask. Under `if (vUV.x > 0.5) discard;` 142 of the
+  demo Ball's 152 fragments discard in the program, and the frame kept
+  every one.
+- **The mask.** One per batch, a bool per fragment
+  (`core/nodeeval.GraphEvaluator.discard`), OR-ed over every Coded Shader
+  as it is evaluated; none at all when no program that can discard ran. A
+  program says whether it can (`Program.discards`: a `discard` its entry
+  point reaches, in itself or in a function it calls, read from its tree
+  and not from a run), and only such a program hands a mask on.
+- **Every program the surface reaches runs for the fragment.** The
+  evaluator reads a node when something asks for it, and several things ask
+  only where the batch gives them a reason: a Bump takes its Height from
+  the whole-material field when one was built (a material too covered for
+  one chunk) and from the chain when not; the master shader reads its
+  Vertex Color where some fragment's mix is above zero. A discard behind
+  one of those would have cut a fragment at one chunk size and kept it at
+  another. So every Coded Shader that can discard and that the Surface or
+  the Displacement is fed from is run for the batch, read or not
+  (`settle_discards`), inside node groups too. The cut is the same
+  whatever the chunk, the band or the worker.
+- **What a discarded fragment is.** Not an opacity: whether the fragment
+  is there. One statement (`core/render.ShadeJob._alpha_discard`), last in
+  the alpha chain, with three callers: the pixel road, the corner road's
+  albedo pass -- which returns before the pixel road's last steps, so that
+  at the Vertex and Face rates, and under every console shading model, a
+  discard would still have cut nothing with its mask in hand -- and the
+  material's shadeless path. Nothing hands a discarded fragment an alpha
+  back: the Edge Opacity blend gives an Opacity of 0 an alpha at the
+  silhouette (45 of the 142 pixels at Edge Opacity 0.95, Fresnel Power 1)
+  and a Shadows Only catcher writes its lamps' shadow there (34 of them),
+  and a discarded fragment gets neither. And Transparency: Opaque, which
+  ignores every opacity, does not ignore it, as it does not ignore Cast
+  Only, an Env hole, or an Alpha Clip material at a constant alpha under
+  its threshold.
+- **Under Screen Door and Opaque the frame's alpha is cut.** There the
+  material stays in the depth-buffered pass, where a fragment owns its
+  pixel before it is shaded: the 142 pixels have no alpha (as a fragment
+  the Alpha Threshold or the stipple dropped has none), at the Pixel,
+  Vertex and Face rates, for a Gouraud and a Flat material, under PS1
+  Modulate, the DS decal and the N64 blend -- the Pixel rate's alpha plane
+  bit for bit. The three decal shading models are handed no alpha by a
+  discarded fragment. The colour under the cut is still written, as it is
+  under a pixel the stipple dropped, and it is the colour of what the
+  program had written when the fragment left it: a `discard` ahead of
+  `Color = ...` leaves black there, one after it the surface's colour.
+- **Under Sorted Blend and A-Buffer the cut is a hole.** Left in the opaque
+  pass, a discarded fragment would still own its pixel and its depth: the
+  frame's alpha would say it is gone, and what stands behind it would
+  never be drawn. A material that can discard is see-through for the split
+  (`core/scene.material_see_through`; its alpha is used, which is the rule
+  the exporter classifies by), and one whose only cut is its discard is
+  resolved in the punch-through z-pass (`clip_road`, a plan of kind
+  `discard` that lifts no alpha chain): each fragment is asked there, the
+  ones that stay join the depth-buffered pass and shade once, and the
+  pixel of one that does not is whatever is behind it. On the Ball, 117
+  pixels still show it (10 of its near side, and the inside of its far
+  half through the cut) and 35 show the floor and the sky. No layer is
+  paid for such a material, and the console names it (`punch-through:
+  'Ball' is cut by a Coded Shader's discard alone`). A program with a
+  discard that no fragment meets draws the frame of the program without
+  one, bit for bit.
+- **The z-pass promotes no discarded fragment**, of any material on that
+  road: an Alpha Clip material with alpha of its own as well. The pass
+  read the alpha chain alone, and a discard need not sit on it -- `if (...)
+  discard;` in the program that colours the material is the ordinary case
+  -- so the fragment would have been promoted, and shaded as having no
+  alpha. A material a program can discard is asked for its whole surface
+  there, and the memo of the pass holds what that reads: everything behind
+  the output node (the Displacement's chain included) and the material's
+  programs, so a discard's condition edited under a still camera is a new
+  resolve. The third reading's key asks which nodes a resolve runs before
+  it keys the frame's lamps; for such a material that is every node behind
+  the output, so a lamp dimmed under a Light Meter that feeds the program
+  is a new resolve too.
+- **A discarded layer fragment draws nothing.** A see-through material that
+  blends (an Opacity of 0.5) shades its layers per pixel on the pixel road,
+  and the statement is theirs too.
+- **The same hard edge the workaround gave.** While this was broken the
+  README's advice was to hand the cut to Opacity (`out float Mask;`) under
+  Alpha Clip. A discard draws that frame, bit for bit: under Screen Door
+  at every rate and shading model above; under Sorted Blend and A-Buffer
+  through the z-pass; with an Opacity of its own, as that Opacity times
+  the cut (0.8 under Alpha Clip, 0.5 blended); under affine texturing,
+  where the z-pass refuses every material by name and the cut takes the
+  blend road; and for the card a discard is written for, `if
+  (texture(leaf, vUV).a < 0.5) discard;`, whose cut is the image's texel
+  for texel (a repainted image is a new resolve of the z-pass).
+- **Rays and shadows are left as they were, by their own rule.** A shadow
+  is cast by the caster's triangles (no shadow map and no shadow ray runs
+  a caster's graph), and a ray's hit is read for its colour alone. So a
+  discarded fragment still casts, and still shows in a mirror, as an Alpha
+  Clip leaf and a Screen Door surface do: decided as "what every cut-out
+  is on those roads", pinned, and listed under "Not right yet".
+- **Device: GPU refuses such a material, by name.** No frame pass and no
+  layer pass carries a discard, so a material a program can discard shades
+  on the CPU: `the material discards fragments`, the refusal that could
+  not fire. It is the program's answer and not the probe's sample -- a
+  discard no fragment of the frame meets refuses too, since sixteen probed
+  fragments cannot rule out one the others meet -- and it is in the plan's
+  signature, so a program swapped under a still graph is a new plan. Until
+  now the emitter's own refusal stopped such a material only where the
+  pass would have inlined its source: a program behind a socket the pass
+  bakes (an Ambient, a Reflection) shaded on the card. A hit pass is not
+  asked, since a ray reads colour.
+- **How it was checked.** Beside the tests, a matrix on both devices on
+  the tree before this and after: seven programs on the Ball (a colour with
+  no discard, with a discard no fragment meets, with the cut; on Diffuse
+  Color and behind a baked Ambient), four transparency modes, eight rate
+  and model rows, the material as it is, as Alpha Clip and blended -- 672
+  cases, 1,344 frames a tree. The 288 cases whose program cuts moved on
+  both devices, and on the CPU device no other did; the 192 of a program
+  with no discard are the same bits on both devices; the two devices are
+  within 0.0000065 of each other in every case, before (on the uncut
+  picture) and after. The tables are in `docs-dev/r255/realtime.md`, 6e.
+- **The punch-through report is the frame's own.** Found while testing
+  this change and older than 1.93: the console's `punch-through:` lines are
+  printed from the record of the last frame that ran the pass
+  (`render.LAST_CLIP`), and nothing asked whether that frame was this one,
+  so an Opaque or Screen Door frame after a Sorted Blend one repeated the
+  earlier frame's counts. A frame prints them only when it ran the pass
+  itself. The record is left as it was: emptying it for every frame would
+  give one more kind of render the chance to empty it under another's
+  (the third reading's item on two renders at once, above).
+
 #### What changes when you update
 
-- **Pictures on Device: CPU: one kind changes, in a scene that sets an
-  Alpha Threshold** (the default is 0, off, and no shipped preset sets one).
+- **Pictures on Device: CPU: two kinds change. The first, in a scene that
+  sets an Alpha Threshold** (the default is 0, off, and no shipped preset
+  sets one).
   A material whose Opacity is under the threshold, shading at the Vertex or
   Face rate or under a console shading model at any rate, took no notice of
   the threshold and is cut by it now, as it always was at the Pixel rate.
@@ -808,6 +950,22 @@ seventeen mutants of the change fails one of them).
   set the Alpha Threshold under the material's Opacity, or to 0. Device:
   GPU dropped such a material at those rates on 1.92.0 wherever its frame
   shaded on the card, and drops it again.
+- **The second: a material whose Coded Shader discards, on both devices.**
+  The fragments its program discards were drawn, and are cut. Under Screen
+  Door and Opaque the frame's alpha is 0 on those pixels and their colour is
+  as it was (but under the three decal shading models, which read that
+  alpha). Under Sorted Blend and A-Buffer such a material is see-through:
+  the pixel of a discarded fragment shows what is behind it, the frame's
+  alpha there is whatever that is, and a material with no other cut is
+  resolved in the punch-through z-pass, each fragment asked there for its
+  discard. Where that pass refuses a material (affine texturing, by name) it
+  is drawn as layers, under Max Transparent Layers and Sorted Blend's
+  polygon order like every see-through surface; A-Buffer orders its
+  fragments exactly. A program with no `discard` its entry point reaches
+  moves nothing, bit for bit; one whose discard no fragment meets draws the
+  same frame by the other road. Shadows and reflections are those of the
+  uncut surface, as before. To keep the old picture, take the `discard` out
+  of the program (`#if 0` around it will do).
 - **Other pictures on Device: CPU: none**, at F12 or in the viewport -- but
   for a stale one that is now fresh: with a still camera, a material edit
   that swapped which small pieces are opaque (one Alpha Clip plate hidden,
@@ -836,6 +994,13 @@ seventeen mutants of the change fails one of them).
   but constant in fact (an image whose alpha is 1 everywhere) -- a Value
   node is read as the constant it is. One Halcyon Shader with the mask on
   its own sockets shades on the card.
+- **A material whose Coded Shader can discard shades on the CPU on
+  Device: GPU**, and takes the frame's shading with it, like every
+  material the frame pass refuses. Most already did: the pass refused a
+  source with the word in it wherever it would have inlined that source.
+  What changes road is a program behind a socket the pass bakes (an
+  Ambient, a Reflection, a Rim Amount), which shaded on the card with no
+  cut, and the words on the console (`the material discards fragments`).
 - **The decal shading models on Device: GPU** follow Opacity, as on the CPU
   device, never the colour's alpha: a scene that relied on the texel-alpha
   look the GPU device drew under Decal (Nintendo DS), Decal by texel alpha
@@ -870,7 +1035,9 @@ seventeen mutants of the change fails one of them).
   image changed under a still camera, and on Device: GPU a material's
   Clip Threshold moved under Screen Door. Each of these could keep the
   picture from before the change.
-- **The console** names, once each, why a frame navigates on drafts.
+- **The console** names, once each, why a frame navigates on drafts, names
+  a material that is cut by its discard alone, and no longer repeats an
+  earlier frame's punch-through counts on a frame that ran no such pass.
 - **Device GPU plans a frame again when a texture's size or the Texture
   Size Limit changes** (the third reading): the frame it drew before was
   wrong where a sampler bakes the size.
@@ -964,12 +1131,35 @@ seventeen mutants of the change fails one of them).
   the Vertex rate, where neither device applies it: the item above). Found
   while measuring that item, and left: the pass's Screen Door chain needs
   the Fresnel term its layer chain has, or the material a refusal by name.
-- **A Coded Shader's `discard` does not reach the frame.** The compiler
-  returns the discard mask and the node hands it on, but the shading looks
-  for it under a key the node evaluator never writes, so no alpha is cut:
-  142 of the demo Ball's 152 fragments discard in the program and the
-  frame keeps every one. As old as the node, found building a probe for
-  the items above, and left.
+- **A cut-out casts and mirrors whole.** Shadows are cast by triangle (a
+  shadow map and a shadow ray run no caster's graph) and a ray's hit is
+  read for its colour alone, so the fragments a Coded Shader discards
+  still cast a shadow and still show in a ray-traced reflection, as an
+  Alpha Clip leaf's cut-away texels and a Screen Door surface's dropped
+  pixels do. Under Sorted Blend the camera sees through a hole that the
+  floor's shadow and a mirror do not have. Older than the discard; decided
+  for it as what every cut-out is on those two roads, pinned
+  (`test_d1`), and left: an alpha-tested caster needs the bake and the
+  any-hit to evaluate a graph per texel and per hit.
+- **No pass on Device: GPU carries a discard.** A material whose Coded
+  Shader can discard shades on the CPU there, by name, and the frame's
+  shading with it -- no real-time navigation for that scene. The cut-out
+  that does shade on the card, under Sorted Blend and A-Buffer, is an
+  Opacity under Alpha Clip (link the program's own mask to it).
+- **A discard that reads a screen derivative is cut by the batch it runs
+  in.** `dFdx`, `dFdy` and `fwidth` difference the fragments of a batch as
+  the pixels of one surface, and the punch-through z-pass asks every
+  fragment the raster offers -- both faces of the Ball at one pixel --
+  where the shading asks the ones that won. Under `if (fwidth(vUV.x) >
+  0.02) discard;` and Sorted Blend, 5 of the 23 pixels the z-pass kept are
+  discarded again by the shading and have no alpha. The same 5 with that
+  condition handed to Opacity under Alpha Clip, before this round and
+  after: it is the z-pass's batch, not the discard's. Under Screen Door
+  and Opaque a fragment is asked once, by the shading, and there is no
+  such pixel.
+- **HLSL's `clip()` compiles to nothing.** Found beside the discard: the
+  dialect takes the call and returns its argument. `if (x < 0.0) discard;`
+  is the spelling that cuts.
 - **A decal shading model can land one 8-bit step from the CPU device**
   (0.004) where a blended colour sits exactly on a half step of the 8-bit
   texel: the two devices round that tie their own way. Two of 1,080
