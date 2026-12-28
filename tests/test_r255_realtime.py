@@ -54,9 +54,11 @@ an orbit. Each test below fails on the tree before this round:
 
     python -m halcyon.tests.test_r255_realtime
 """
+import contextlib
 import copy
 import dataclasses
 import hashlib
+import io
 import itertools
 import os
 import re
@@ -390,9 +392,108 @@ def test_b1_the_hardware_gbuffer_is_the_cpus():
               str(RTM._session()['flip']))
         ok, info = kit.draw(None, out, read_ids=True)
         share, gap = RTM._ids_share(info['ids'], cpu) if ok else (1.0, 1.0)
+        # R255 (third review): the limit on the barycentrics was 1e-6,
+        # which is what one machine's float32 products give. The frame's
+        # raster and the stand-in's ids pass project the same vertices
+        # in two calls of different shapes (an indexed vertex buffer, a
+        # batch of three vertices a triangle), and a BLAS that rounds
+        # the last bit by where a row sits in its array (the macOS
+        # runners') gave 9.3e-5 here with every triangle the same. The
+        # claim is that the two G-buffers are one G-buffer, not that two
+        # matrix products are the same bits: a wrong interpolation is a
+        # gap of tenths (the screen-linear set against this one: 0.3)
         check('triangle for triangle, barycentric for barycentric',
-              ok and share == 0.0 and gap <= 1e-6,
+              ok and share == 0.0 and gap <= 1e-3,
               f'share {share}, gap {gap}')
+        if ok:
+            # R255 (third review): ... and a pixel centre on the edge two
+            # triangles of one surface share is either triangle's. The
+            # floor's pixels beside its diagonal, handed to the other
+            # floor triangle with the barycentrics that name the same
+            # point: the measure that counts triangles calls them
+            # different, the one that is given the mesh does not -- and
+            # a picture turned over is as wrong under either
+            mesh = sc.mesh
+            tris = np.asarray(mesh.tris)
+            verts = np.asarray(mesh.verts, np.float64)
+            ids = np.round(np.asarray(cpu)[:, :, 3]).astype(np.int64)
+            counts = np.bincount(ids[ids >= 0], minlength=tris.shape[0])
+            order = np.argsort(-counts)
+            ta = int(order[0])
+            tb = next(int(t) for t in order[1:]
+                      if len(set(tris[ta]) & set(tris[int(t)])) == 2)
+            mask = ids == ta
+            pts = (verts[tris[ta]][None, :, :] * np.asarray(
+                cpu, np.float64)[mask][:, :3, None]).sum(axis=1)
+            vb = verts[tris[tb]]
+            sol = np.linalg.lstsq(
+                np.stack([vb[1] - vb[0], vb[2] - vb[0]], axis=1),
+                (pts - vb[0]).T, rcond=None)[0]
+            bb = np.stack([1.0 - sol[0] - sol[1], sol[0], sol[1]], axis=1)
+            near = bb.min(axis=1) > -0.02
+            tied = np.array(info['ids'], np.float32)
+            sel = np.zeros(mask.shape, bool)
+            sel[mask] = near
+            tied[sel, :3] = bb[near].astype(np.float32)
+            tied[sel, 3] = float(tb)
+            by_id = RTM._ids_share(tied, cpu)[0]
+            by_point = RTM._ids_share(tied, cpu, mesh)[0]
+            check('pixels beside a shared edge handed to the neighbouring '
+                  'triangle: other triangles, the same surface points',
+                  int(sel.sum()) >= 10 and by_id > 0.0 and by_point == 0.0,
+                  f'{int(sel.sum())} px; by triangle {by_id:.4f}, by point '
+                  f'{by_point:.4f}')
+            turned = np.array(info['ids'], np.float32)[::-1]
+            check('... and a G-buffer turned over differs by either measure',
+                  RTM._ids_share(turned, cpu)[0] > 0.5
+                  and RTM._ids_share(turned, cpu, mesh)[0] > 0.5,
+                  f'{RTM._ids_share(turned, cpu, mesh)[0]:.3f}')
+            # R255 (field): a driver samples a triangle a fraction of a
+            # pixel from where the CPU does (its vertices sit on a
+            # sub-pixel grid). The same frame rastered with its sample
+            # point moved by 0.4 of a pixel stands in for that: across
+            # the Ball's small triangles the barycentrics move by far
+            # more than the 0.02 every pixel was held to -- the user's
+            # scene read "differs on 0.4% of pixels (barycentric gap
+            # 0.307)" and was refused -- while the surface point moves
+            # by less than a pixel's width. Six pixels away is another
+            # picture, by any measure
+            from ..gpu import gbuffer as GB
+            vp = np.asarray(kit.job.vp, np.float32)
+
+            def moved(px):
+                gb = raster.rasterize(
+                    np.asarray(mesh.verts, np.float32), tris, vp, W, H,
+                    cull='BACK',
+                    opts=raster.RasterOpts(pixel_shift=float(px)))
+                return GB.pack_ids(gb)
+
+            near, far = moved(0.4), moved(6.0)
+            s_id, g_id = RTM._ids_share(near, cpu)
+            s_pt, _g = RTM._ids_share(near, cpu, mesh, vp)
+            check('a sample point 0.4 of a pixel away: barycentrics tenths '
+                  'apart, the same surface points',
+                  g_id > 0.05 and s_pt <= s_id and s_pt <= RTM.IDS_SHARE,
+                  f'by triangle {s_id:.4f} (gap {g_id:.3f}), by point '
+                  f'{s_pt:.4f}')
+            s_far = RTM._ids_share(far, cpu, mesh, vp)[0]
+            check('... six pixels away: other surface points',
+                  s_far > 5.0 * RTM.IDS_SHARE, f'{s_far:.3f}')
+            # ... and the trial itself, handed each as the driver's answer
+            drew, flip = kit.draw, RTM._session()['flip']
+            try:
+                kit.draw = lambda *a, **k: (True, {'ids': near})
+                took = RTM._calibrate(kit, out)
+                kit.draw = lambda *a, **k: (True, {'ids': far})
+                RTM._session()['flip'] = flip
+                left = RTM._calibrate(kit, out)
+            finally:
+                kit.draw = drew
+                RTM._session()['flip'] = flip
+            check('the trial takes the first (it refused the user\'s scene '
+                  'for a barycentric gap of 0.307) and refuses the second',
+                  took is None and left is not None
+                  and left[0] == 'differs', f'{took} / {left}')
         check('one batch, three vertices a triangle, culled as the frame is',
               dev.mesh['batches'] == 1
               and dev.mesh['draws'][-1] == (
@@ -436,6 +537,29 @@ def _wire_in_pixels(sc):
 MATRIX.append(('a Wireframe node in pixels', {}, _wire_in_pixels))
 
 
+
+#: pixels of an 80 x 60 frame that may differ between a replayed frame and
+#: the standard road's at the same camera (see _same_but_ties)
+TIE_PX = 2
+
+
+def _same_but_ties(ok, got, ref):
+    """(the same picture, what to print). R255 (third review): the test
+    asked for the same bits at every pixel, and on the machine it was
+    written on that is what the stand-in gives. The stand-in's ids pass
+    and the frame's raster project the same vertices in two calls of
+    different shapes, and on a machine whose float32 products round the
+    last bit by where a row sits in its array (the macOS runners') a
+    vertex that sits on a rounding boundary of the vertex snap lands one
+    grid step away in one of the two: one pixel of the vertex-snap look
+    differed there, with every other look and pixel the same bits. Up to
+    TIE_PX pixels may differ; a draw replayed wrong differs by hundreds."""
+    if not ok or got is None:
+        return False, ''
+    n = int((np.abs(got[:, :, :3] - ref[:, :, :3]).max(axis=2) > 0).sum())
+    return n <= TIE_PX, ('' if n == 0 else '%d px differ' % n)
+
+
 def test_c1_the_replay_is_the_standard_road_at_another_camera():
     for row in MATRIX:
         label, kw = row[:2]
@@ -452,10 +576,7 @@ def test_c1_the_replay_is_the_standard_road_at_another_camera():
                 ok, info = kit.draw(_cam_copy(sc, CAM_B), out)
                 got = device.read_target(out) if ok else None
                 ref_b, _r, _f = _frame(sc, st, CAM_B)
-                same = ok and np.array_equal(got[:, :, :3], ref_b[:, :, :3])
-                diff = '' if same or not ok else '%d px differ' % int(
-                    (np.abs(got[:, :, :3] - ref_b[:, :, :3]).max(axis=2)
-                     > 0).sum())
+                same, diff = _same_but_ties(ok, got, ref_b)
                 check(f'{label}: the moving frame is the frame at rest there',
                       same, diff if ok else str(info)[:200])
                 check(f'{label}: ... a different picture from the refine',
@@ -471,10 +592,7 @@ def test_c1_the_replay_is_the_standard_road_at_another_camera():
                 ok, info = kit.draw(_cam_copy(sc, CAM_FAR), out)
                 got = device.read_target(out) if ok else None
                 ref_f, _r, _f = _frame(sc, st, CAM_FAR)
-                same = ok and np.array_equal(got[:, :, :3], ref_f[:, :, :3])
-                diff = '' if same or not ok else '%d px differ' % int(
-                    (np.abs(got[:, :, :3] - ref_f[:, :, :3]).max(axis=2)
-                     > 0).sum())
+                same, diff = _same_but_ties(ok, got, ref_f)
                 check(f'{label}: from the far side of the scene too', same,
                       diff if ok else str(info)[:200])
                 kit.release()
@@ -3843,8 +3961,13 @@ def test_o3_a_scene_of_many_images_prepares_each_once():
               n_second == 0, f'{n_second} prepared again')
         check('... and hands back the very same textures',
               all(second[k] is first[k] for k in first))
-        # another scene's images push the stale ones out, oldest first,
-        # and never the frame in hand's
+        # another scene's frame never costs the frame in hand a texture.
+        # (R255, third review: nor the scene it came between, while that
+        # scene is held -- it will ask again. This row read "beside no
+        # more than 32 stale ones", which is what cost a scene of 49
+        # images 17 textures after every material thumbnail; what a
+        # scene that is GONE leaves behind is the bound now, and
+        # test_o13 holds the rule.)
         sc2 = demo_scene(st)
         for i in range(40):
             sc2.images[f'other{i:02d}'] = ImageBuffer(
@@ -3856,10 +3979,17 @@ def test_o3_a_scene_of_many_images_prepares_each_once():
         check('the frame in hand keeps all of its own',
               len(mine) == 40 and all(f'other{i:02d}' in third
                                       for i in range(40)))
-        check('... beside no more than %d stale ones' % R.TEX_CACHE_STALE,
-              len(keys) - len([k for k in keys
-                               if k[0] in sc2.images]) <= R.TEX_CACHE_STALE,
-              f'{len(keys)} entries')
+        n0 = len(made)
+        R.prepare_textures(sc, st)
+        check('... and the scene it came between, still held, has lost '
+              'none of its', len(made) == n0, f'{len(made) - n0} prepared '
+              'again')
+        del sc
+        R.prepare_textures(sc2, st)
+        keys = [k for k in R._TEX_CACHE if not isinstance(k, str)]
+        check('... which go when that scene does',
+              len(keys) == len(sc2.images), f'{len(keys)} entries for a '
+              f'frame of {len(sc2.images)} images')
         n0 = len(made)
         R.prepare_textures(sc2, st)
         check('and its next frame prepares nothing', len(made) == n0)
@@ -4250,6 +4380,254 @@ def test_o8_a_cached_texture_is_of_the_very_array_it_was_made_from():
         R.clear_caches()
 
 
+def test_o13_a_cached_texture_stays_while_somebody_can_ask_for_it():
+    """R255 (third review). What the texture cache keeps beside the
+    frame's own textures was decided by two rules that asked the wrong
+    question. "A newer array of the image supersedes the older ones"
+    took the textures of ANOTHER live scene that holds its own array
+    under the same image name: two such scenes made each other's
+    texture again at every preparation, for ever (20 of 20, 88 ms each
+    for a 1024-pixel image under sRGB decoding and mips). And "the 32
+    most recently used" counted every texture the frame does not use:
+    one frame of any other render -- a material thumbnail -- cost a
+    scene of 49 images 17 of its textures. The question is whether
+    anybody can ask for the texture again, and only who holds its very
+    array can."""
+    import gc
+    import weakref
+    from ..core import mathx as MX
+    from ..core.scene import ImageBuffer
+
+    class Sc:
+        def __init__(self, images):
+            self.images = images
+
+    def held(n, fill=None, size=16):
+        """A scene that holds `n` images of its own arrays."""
+        return Sc({f'img{i:02d}': ImageBuffer(
+            name=f'img{i:02d}', pixels=np.full(
+                (size, size, 4), (i + 1) / 64.0 if fill is None else fill,
+                np.float32)) for i in range(n)})
+
+    plain = RenderSettings()            # the prepared texture IS the array
+    small = RenderSettings()
+    small.tex_max_size = 8              # ... a converted copy of it
+    roads = (('at the default settings', plain),
+             ('under a size limit', small))
+    made = []
+    real = R.Texture
+
+    class Counting(real):
+        def __init__(self, *a, **k):
+            made.append(k.get('name', ''))
+            super().__init__(*a, **k)
+
+    def frame(scene, st):
+        n0 = len(made)
+        out = R.prepare_textures(scene, st)
+        return out, len(made) - n0
+
+    R.Texture = Counting
+    try:
+        counted = MX._REFS_OF_ONE_NAME
+        check('this interpreter counts references (the rule for a texture '
+              'that is its own array reads them)', counted is not None,
+              str(counted))
+        for label, st in roads:
+            # ---- two live scenes, one image name, an array each
+            R.clear_caches()
+            a = Sc({'movie': ImageBuffer(name='movie', pixels=np.full(
+                (16, 16, 4), 0.25, np.float32))})
+            b = Sc({'movie': ImageBuffer(name='movie', pixels=np.full(
+                (16, 16, 4), 0.75, np.float32))})
+            ta = frame(a, st)[0]['movie']
+            tb = frame(b, st)[0]['movie']
+            again = 0
+            same = True
+            for _round in range(5):
+                na, n1 = frame(a, st)
+                nb, n2 = frame(b, st)
+                again += n1 + n2
+                same = same and na['movie'] is ta and nb['movie'] is tb
+            check(f'{label}: two live scenes with their own array under one '
+                  'image name each keep their texture',
+                  again == 0 and same and ta is not tb
+                  and abs(float(ta.pixels.mean()) - 0.25) < 0.2
+                  and abs(float(tb.pixels.mean()) - 0.75) < 0.2,
+                  f'{again} of 10 warm preparations made the texture again')
+            # ---- another render's frame between two frames of a scene
+            # that holds more images than the bound counts
+            R.clear_caches()
+            view = held(49)
+            thumb = held(1, fill=0.5)
+            thumb.images = {'preview_only': thumb.images['img00']}
+            seq = [frame(view, st)[1], frame(view, st)[1]]
+            for _round in range(3):
+                seq.append(frame(thumb, st)[1])
+                seq.append(frame(view, st)[1])
+            check(f"{label}: another render's frame costs a scene of 49 "
+                  'images none of its textures',
+                  seq[0] >= 49 and seq[1:] == [0, 1, 0, 0, 0, 0, 0],
+                  f'textures made per frame: {seq}')
+            # ---- and what that keeps is bounded by who holds the arrays:
+            # the scene is dropped, and at the next frame of anything its
+            # textures are gone and its arrays are free
+            arrays = [weakref.ref(buf.pixels) for buf in view.images.values()]
+            del view
+            gc.collect()
+            frame(thumb, st)
+            gc.collect()
+            left = [k for k in R._TEX_CACHE if not isinstance(k, str)
+                    and str(k[0]).startswith('img')]
+            check(f'{label}: a scene that is gone leaves no texture and no '
+                  'array behind', not left
+                  and not any(r() is not None for r in arrays),
+                  f'{len(left)} textures, '
+                  f'{sum(r() is not None for r in arrays)} arrays alive')
+            # ---- a movie texture: a new array under the name on every
+            # frame, the scene before it dropped. No earlier frame stays
+            R.clear_caches()
+            refs = []
+            alive = []
+            scene = None
+            for f in range(45):
+                arr = np.full((16, 16, 4), f / 64.0, np.float32)
+                refs.append(weakref.ref(arr))
+                scene = Sc({'movie': ImageBuffer(name='movie', pixels=arr)})
+                del arr
+                frame(scene, st)
+                gc.collect()
+                alive.append(sum(r() is not None for r in refs) - 1)
+            n_movie = len([k for k in R._TEX_CACHE if not isinstance(k, str)])
+            check(f'{label}: a movie texture keeps no earlier frame alive',
+                  max(alive) == 0 and n_movie == 1,
+                  f'most {max(alive)} earlier arrays alive, {n_movie} '
+                  'entries after 45 frames')
+            del scene
+        # ---- a texture that is its own array holds it three ways -- its
+        # pixels, the first level of its mip chain, the array beside its
+        # digest -- and none of them is somebody else
+        for label, mips, digest, sat in (
+                ('with a mip chain', True, False, False),
+                ('with its digest taken', False, True, False),
+                ('with both, and a summed-area table', True, True, True)):
+            st = RenderSettings()
+            st.tex_mipmap = mips
+            if sat:
+                st.tex_filter = 'SUMMED_AREA'
+            R.clear_caches()
+            view = held(40)
+            got = frame(view, st)[0]
+            own = all(got[name].pixels is buf.pixels
+                      for name, buf in view.images.items())
+            if digest:
+                for name in view.images:
+                    MX.held_digest(got[name], got[name].pixels)
+            arrays = [weakref.ref(buf.pixels) for buf in view.images.values()]
+            other = held(1, fill=0.5)
+            other.images = {'preview_only': other.images['img00']}
+            n_between = frame(other, st)[1] + frame(view, st)[1]
+            del view, got
+            gc.collect()
+            frame(other, st)
+            gc.collect()
+            check(f'a texture that is its own array, {label}: kept while its '
+                  'scene lives, gone with it',
+                  own and n_between == 1
+                  and not any(r() is not None for r in arrays),
+                  f'{n_between - 1} made again with the scene alive; '
+                  f'{sum(r() is not None for r in arrays)} of 40 arrays '
+                  'alive after it')
+        # ---- under OTHER settings than an array's newest the 32 still
+        # bound what stays: a dial turned twice with the scene alive
+        # leaves the 32 most recently used textures of the older two
+        for label, st in roads:
+            st2, st3 = RenderSettings(), RenderSettings()
+            if st is plain:
+                st.tex_wrap_default = 'REPEAT'
+                st2.tex_wrap_default = 'EXTEND'
+                st3.tex_wrap_default = 'CLIP'
+            else:
+                st2.tex_max_size = 4
+                st3.tex_max_size = 2
+
+            def of(st_):
+                return len([k for k in R._TEX_CACHE if not isinstance(k, str)
+                            and k[3][1:3] == (st_.tex_wrap_default,
+                                              st_.tex_max_size)])
+            R.clear_caches()
+            view = held(49)
+            frame(view, st)
+            n_new = frame(view, st2)[1]
+            after_one = (of(st), of(st2))
+            frame(view, st3)
+            check(f'{label}: a dial turned with the scene alive leaves no '
+                  f'more than {R.TEX_CACHE_STALE} textures of the older '
+                  'settings, the most recently used',
+                  n_new == 49 and after_one == (R.TEX_CACHE_STALE, 49)
+                  and (of(st), of(st2), of(st3)) == (0, R.TEX_CACHE_STALE,
+                                                     49),
+                  f'after one turn {after_one}, after two '
+                  f'{(of(st), of(st2), of(st3))} of the first, second and '
+                  'third setting')
+            del view
+        # ---- where there is no count to be had the second review's
+        # rule stands for a texture that is its own array: a newer array
+        # of the image supersedes it, and what no frame uses is counted
+        MX._REFS_OF_ONE_NAME = None
+        try:
+            R.clear_caches()
+            refs = []
+            alive = []
+            for f in range(45):
+                arr = np.full((16, 16, 4), f / 64.0, np.float32)
+                refs.append(weakref.ref(arr))
+                scene = Sc({'movie': ImageBuffer(name='movie', pixels=arr)})
+                del arr
+                frame(scene, plain)
+                gc.collect()
+                alive.append(sum(r() is not None for r in refs) - 1)
+            R.clear_caches()
+            view = held(49)
+            frame(view, plain)
+            other = held(1, fill=0.5)
+            other.images = {'preview_only': other.images['img00']}
+            frame(other, plain)
+            n_kept = len([k for k in R._TEX_CACHE if not isinstance(k, str)
+                          and str(k[0]).startswith('img')])
+        finally:
+            MX._REFS_OF_ONE_NAME = counted
+        check('with no reference count: a movie texture is still superseded '
+              'by name, and what no frame uses is still counted',
+              max(alive) == 0 and n_kept == R.TEX_CACHE_STALE,
+              f'most {max(alive)} earlier frames alive; {n_kept} of 49 kept')
+        # ---- the question itself
+        px = np.full((16, 16, 4), 0.5, np.float32)
+        tex = real(px, name='t')
+        tex.build_mips()
+        MX.held_digest(tex, tex.pixels)
+        tie = weakref.ref(px)
+        mine = R._tex_can_be_asked(tex, tie, False)
+        del px
+        check("... is answered from the array's holders: its texture's own "
+              'three are nobody',
+              mine is True and R._tex_can_be_asked(tex, tie, False) is False
+              and R._tex_can_be_asked(tex, None, True) is None
+              and R._tex_can_be_asked(
+                  tex, (lambda _p=tex.pixels: _p), False) is None
+              and R._tex_can_be_asked(
+                  tex, (lambda _p=tex.pixels: _p), True) is False
+              and R._tex_can_be_asked(tex, (lambda: None), False) is False
+              and R._tex_can_be_asked(
+                  real(np.zeros((2, 2, 4), np.float32)), tie, False) is True
+              and R._tex_can_be_asked(
+                  real(np.zeros((2, 2, 4), np.float32)),
+                  (lambda _p=tex.pixels: _p), False) is None)
+    finally:
+        R.Texture = real
+        R.clear_caches()
+
+
 class _PixelImage:
     """What compat.image_pixels reads of a bpy Image: an unchanged file
     on disk unless told otherwise. `reads` (shared) names every read out
@@ -4359,8 +4737,15 @@ def test_o9_a_second_export_reads_no_image_out_of_blender_again():
         export([])                      # another scene, no image
         check('... and still while the export after it runs (it may be '
               'the same scene)', len(compat._PIXEL_CACHE) == 40)
+        # (R255, third review: and through one more. The export between
+        # two of a scene may be a material thumbnail's, and that cost the
+        # scene two images every time; the window is two exports now)
         export([])
-        check('once another export has not read them, exactly the budget '
+        check('... and while the one after that runs (one other export '
+              'between two of a scene costs it nothing)',
+              len(compat._PIXEL_CACHE) == 40)
+        export([])
+        check('once two exports have not read them, exactly the budget '
               'is kept: thirty images, the ten read longest ago gone',
               names() == [f'img{i:02d}' for i in range(10, 40)]
               and held() == 30 * one
@@ -4377,6 +4762,7 @@ def test_o9_a_second_export_reads_no_image_out_of_blender_again():
         export(big[:2] + small + big[2:])
         export([])
         export([])
+        export([])
         check('three large images among twenty-eight small ones: the two '
               'large ones read first leave, and no small one',
               names() == sorted(['big2'] + [im.name_full for im in small])
@@ -4390,6 +4776,7 @@ def test_o9_a_second_export_reads_no_image_out_of_blender_again():
         export(images)
         export([])
         export([])
+        export([])
         check('past a budget of nothing the cache holds %d images, as it did'
               % compat._PIXEL_LIMIT,
               names() == [f'img{i:02d}' for i in range(16, 40)]
@@ -4401,6 +4788,7 @@ def test_o9_a_second_export_reads_no_image_out_of_blender_again():
             compat.image_pixels(im)
         compat.image_pixels(images[0])          # touched
         export([images[30]])                    # one more
+        export([])
         export([])                              # ... and the eldest goes
         del reads[:]
         compat.image_pixels(images[0])
@@ -4584,6 +4972,225 @@ def test_o12_the_pixel_cache_sees_a_generated_image_made_again():
               not r, str(r))
     finally:
         compat.clear_image_cache()
+
+
+def test_o14_the_pixel_cache_sees_a_packed_image_saved_again():
+    """R255 (third review). The hole test_o12 closed for a Generated
+    image stood open for a PACKED one: it has no file whose stamp could
+    move, so painted and then saved (packed again) between two exports
+    -- no export saw it dirty -- it kept every field of the cache key,
+    and the exporter was handed the array from before the stroke until
+    Blender was restarted.
+
+    Like test_o12 this stands on how Blender marks such an image (a
+    saved packed image is clean, and nothing but its packed file has
+    moved), which this suite's stand-in assumes and cannot confirm:
+    there is no Blender here."""
+    from .. import compat
+    reads = []
+
+    def packed(name, size, fill=0.5):
+        im = _PixelImage(name, reads, fill=fill)
+        im.alpha_mode = 'STRAIGHT'
+        im.packed_file = NS(size=size)
+        im.packed_files = [NS(packed_file=im.packed_file)]
+        return im
+
+    def export(ims):
+        compat.image_export_begins()
+        del reads[:]
+        got = [compat.image_pixels(im) for im in ims]
+        return list(reads), got
+
+    try:
+        for n in (10, 40):              # under the old queue of 24, and over
+            compat.clear_image_cache()
+            ims = [packed(f'img{i:02d}', 1000 + i) for i in range(n - 1)]
+            painted = packed('Painted', 1234, fill=0.25)
+            ims.append(painted)
+            export(ims)
+            r, _g = export(ims)
+            check(f'a packed image among {n}: read once while nothing '
+                  'about it changes', not r, str(r))
+            # the Image Editor: a stroke, then Image > Save. The image is
+            # packed again (another file, another length) and is clean
+            painted.fill = 0.75
+            painted.packed_file = NS(size=1301)
+            painted.packed_files = [NS(packed_file=painted.packed_file)]
+            r, got = export(ims)
+            check(f'... painted and saved between two exports: the next '
+                  f'one holds the new pixels ({n} images)',
+                  r == ['Painted'] and float(got[-1][0, 0, 0]) == 0.75,
+                  f'{r} {float(got[-1][0, 0, 0]):.2f}')
+            r, _g = export(ims)
+            check('... and is read once for that', not r, str(r))
+        check('... and one generation of it is kept',
+              sum(1 for k in compat._PIXEL_CACHE if k[0] == 'Painted') == 1)
+        # a second packed file of the image (a tile, a view) packed anew
+        painted.fill = 0.5
+        painted.packed_files = [NS(packed_file=painted.packed_file),
+                                NS(packed_file=NS(size=77))]
+        r, got = export(ims)
+        check('one more packed file of the image: read again',
+              r == ['Painted'] and float(got[-1][0, 0, 0]) == 0.5, str(r))
+        painted.fill = 0.125
+        painted.packed_files = [NS(packed_file=painted.packed_file),
+                                NS(packed_file=NS(size=78))]
+        r, got = export(ims)
+        check('... and when that one is another length',
+              r == ['Painted'] and float(got[-1][0, 0, 0]) == 0.125, str(r))
+        # asked for defensively: a packed file that tells nothing, and
+        # an image that is not packed
+        mute = _PixelImage('Mute', reads)
+        mute.packed_file = object()
+        loose = _PixelImage('Loose', reads)
+        loose.alpha_mode = 'STRAIGHT'
+        export([mute, loose])
+        r, _g = export([mute, loose])
+        check('a packed file with no size to tell is cached as it was',
+              not r and compat._packed_stamp(mute) == ('packed', None), str(r))
+        check('an image that is not packed is keyed as it was',
+              compat._packed_stamp(loose) is None
+              and compat._pixel_made_of(loose, 'FILE') == 'STRAIGHT',
+              repr(compat._pixel_made_of(loose, 'FILE')))
+    finally:
+        compat.clear_image_cache()
+
+
+def test_o15_another_export_between_two_costs_a_scene_no_image():
+    """R255 (third review). The pixel cache's bound spared "what the
+    export that just ended read", and the documents said that it never
+    costs the scene in hand an image. Every export counts, a material
+    thumbnail's among them: after one, the viewport's own images --
+    read one export earlier -- were open to the bound, and a scene one
+    image past the budget read two of its 49 out of Blender again
+    after every thumbnail (two new arrays, two textures prepared
+    again). The reason given for the rule was that the exported scene
+    holds those very arrays, so that dropping them frees nothing: that
+    is asked of the arrays now, and the window is two exports."""
+    import gc
+    import weakref
+    from .. import compat
+    from ..core import mathx as MX
+    from ..core.scene import ImageBuffer
+    reads = []
+    images = [_PixelImage(f'img{i:02d}', reads) for i in range(40)]
+    thumb = [_PixelImage('preview_only', reads)]
+    one = 8 * 8 * 4 * 4                 # bytes of one 8 x 8 image
+
+    class Sc:
+        def __init__(self, images):
+            self.images = images
+
+    def export(ims):
+        """An export of a scene: (how many images were read out of
+        Blender, the scene -- which holds the arrays while it lives)."""
+        compat.image_export_begins()
+        del reads[:]
+        sc = Sc({im.name_full: ImageBuffer(name=im.name_full,
+                                           pixels=compat.image_pixels(im))
+                 for im in ims})
+        return len(reads), sc
+
+    def held():
+        return sum(v.nbytes for v in compat._PIXEL_CACHE.values())
+
+    keep = compat._PIXEL_BYTES
+    counted = MX._REFS_OF_ONE_NAME
+    try:
+        compat._PIXEL_BYTES = 30 * one  # forty images in a budget of thirty
+        # ---- a scene nobody keeps between its exports (an F12, a
+        # script): one other export between two of it
+        compat.clear_image_cache()
+        R.clear_caches()
+        seq = [export(images)[0], export(images)[0]]
+        for _round in range(3):
+            seq.append(export(thumb)[0])
+            seq.append(export(images)[0])
+        check('a thumbnail between two exports of a scene past the budget: '
+              'the scene reads no image again', seq == [40, 0, 1, 0, 0, 0,
+                                                        0, 0],
+              f'images read per export: {seq}')
+        # ---- a scene that is HELD (the viewport's): any number of
+        # other exports between
+        compat.clear_image_cache()
+        _n, view = export(images)
+        for _round in range(3):
+            export(thumb)
+        still = len(compat._PIXEL_CACHE)
+        n_again, view2 = export(images)
+        check('three thumbnails between two exports of a scene that is '
+              'held: it reads no image again, and is handed the same '
+              'arrays', n_again == 0 and still == 41
+              and all(view2.images[k].pixels is view.images[k].pixels
+                      for k in view.images),
+              f'{n_again} read again; {still} images cached before it')
+        # ---- and the bound holds for what nobody holds: the scene is
+        # dropped, and two exports later the cache is its budget
+        del view, view2
+        gc.collect()
+        export([])
+        export([])
+        over = len(compat._PIXEL_CACHE)
+        export([])
+        check('a scene that is gone is bound as before: exactly the budget '
+              'is kept', over == 40 and len(compat._PIXEL_CACHE) == 30
+              and held() == 30 * one,
+              f'{over} cached while the last two exports had read them, '
+              f'then {len(compat._PIXEL_CACHE)}: {held()} bytes of '
+              f'{30 * one}')
+        # ---- the texture cache's own textures are nobody. At the
+        # default settings a prepared texture IS the exported array, and
+        # the texture cache keeps it while somebody else holds the array
+        # -- this cache, for one. Each would keep it for the other's sake
+        compat.clear_image_cache()
+        R.clear_caches()
+        st = RenderSettings()
+        _n, view = export(images)
+        got = R.prepare_textures(view, st)
+        own = all(got[k].pixels is view.images[k].pixels
+                  for k in view.images)
+        for k in list(view.images)[:5]:
+            got[k].build_mips()
+            MX.held_digest(got[k], got[k].pixels)
+        told = R.texture_cache_refs()
+        told = sorted(told.get(id(buf.pixels), 0)
+                      for buf in view.images.values())
+        arrays = [weakref.ref(buf.pixels) for buf in view.images.values()]
+        del view, got
+        gc.collect()
+        for _round in range(3):
+            export([])
+        R.prepare_textures(Sc({}), st)
+        gc.collect()
+        n_tex = len([k for k in R._TEX_CACHE if not isinstance(k, str)])
+        alive = [r() is not None for r in arrays]
+        check('a scene that is gone, its textures still cached: the two '
+              'caches do not keep its arrays for each other (the ten read '
+              'longest ago are free)',
+              own and told == [1] * 35 + [3] * 5
+              and len(compat._PIXEL_CACHE) == 30 and n_tex == 30
+              and alive == [False] * 10 + [True] * 30,
+              f'{len(compat._PIXEL_CACHE)} images cached, {n_tex} '
+              f'textures, {sum(alive)} of 40 arrays alive, the first ten: '
+              f'{sum(alive[:10])}; references told {told[0]}..{told[-1]}')
+        # ---- with no reference count the window stands alone
+        compat.clear_image_cache()
+        R.clear_caches()
+        MX._REFS_OF_ONE_NAME = None
+        _n, view = export(images)
+        for _round in range(3):
+            export(thumb)
+        n_again, _sc = export(images)
+        check('with no reference count: what the last two exports read is '
+              'spared, and nothing else (the held scene reads the eleven '
+              'images past the budget again)', n_again == 11,
+              f'{n_again} read again')
+    finally:
+        MX._REFS_OF_ONE_NAME = counted
+        compat._PIXEL_BYTES = keep
+        compat.clear_image_cache()
+        R.clear_caches()
 
 
 def test_o10_a_render_waits_only_for_the_texture_it_needs():
@@ -4777,6 +5384,116 @@ def test_o10_a_render_waits_only_for_the_texture_it_needs():
     finally:
         let_go()                        # (a tree that left a render waiting)
         R.Texture, R._TexFlight, R._TEX_LOCK = real_tex, real_mark, keep_lock
+        R.clear_caches()
+
+
+def test_o16_a_thread_that_holds_a_mark_never_waits():
+    """R255 (third review). The first rule of the marks -- "a render
+    converts everything it marked before it waits for anything, so
+    whoever is waited on is converting, never waiting" -- did not hold
+    for the case the third rule provides for: a call made from inside a
+    conversion. It did not wait on its own thread's mark, and it did
+    wait on another render's, with its outer mark standing. Two renders
+    that each made such a call for the image the OTHER was converting
+    waited on each other for ever (0 of 2 answered after ten seconds,
+    two marks standing), and so did every later render that needed
+    either image. No production path makes such a call."""
+    from ..core.scene import ImageBuffer
+
+    class Sc:
+        def __init__(self, images):
+            self.images = images
+
+    st = RenderSettings()
+    st.tex_max_size = 8                 # a converted copy of the pixels
+    bufs = {'x': ImageBuffer(name='x', pixels=np.full((16, 16, 4), 0.25,
+                                                      np.float32)),
+            'y': ImageBuffer(name='y', pixels=np.full((16, 16, 4), 0.75,
+                                                      np.float32))}
+    real = R._tex_convert
+    both, both_inside = threading.Barrier(2), threading.Barrier(2)
+    here = threading.local()
+    converted, inner, outer, waited = [], {}, {}, []
+    real_mark = R._TexFlight
+
+    class Watched(threading.Event):     # what a waiting render waits on
+        def wait(self, timeout=None):
+            waited.append(threading.get_ident())
+            # (bounded, so that a tree with the ring fails this test
+            # and does not hang the suite)
+            return super().wait(4 if timeout is None else timeout)
+
+    class Mark(real_mark):
+        __slots__ = ()
+
+        def __init__(self, px):
+            super().__init__(px)
+            self.done = Watched()
+
+    def convert(buf, px, settings, sig):
+        converted.append(buf.name)
+        if not getattr(here, 'inside', False):
+            # both renders are inside their conversion, each with its
+            # mark standing: now each asks for the image of the other
+            here.inside = True
+            try:
+                both.wait(5)
+            except threading.BrokenBarrierError:
+                pass
+            other = bufs['y' if buf.name == 'x' else 'x']
+            try:
+                inner[buf.name] = R.prepare_textures(
+                    Sc({other.name: other}), st)[other.name]
+            finally:
+                here.inside = False
+        else:
+            # (the call from inside has claimed its image: neither outer
+            # conversion can have ended before both have)
+            try:
+                both_inside.wait(5)
+            except threading.BrokenBarrierError:
+                pass
+        return real(buf, px, settings, sig)
+
+    def render(name):
+        outer[name] = R.prepare_textures(Sc({name: bufs[name]}), st)[name]
+
+    R.clear_caches()
+    R._tex_convert, R._TexFlight = convert, Mark
+    threads = [threading.Thread(target=render, args=(n,), daemon=True)
+               for n in ('x', 'y')]
+    try:
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(10)
+        left = sum(th.is_alive() for th in threads)
+        check('two renders that each ask, from inside a conversion, for '
+              'the image the other is converting: both are answered',
+              left == 0 and sorted(outer) == ['x', 'y']
+              and sorted(inner) == ['x', 'y'],
+              f'{2 - left} of 2 answered, {len(R._TEX_FLIGHT)} marks '
+              'standing')
+        check('... having waited for nothing (a thread that holds a mark '
+              'never waits)', not waited, f'{len(waited)} waits')
+        check("... each call handed the texture of its own image's array, "
+              'and the two calls for one image the same texture',
+              len(outer) == 2 and len(inner) == 2
+              and abs(float(outer['x'].pixels.mean()) - 0.25) < 1e-6
+              and abs(float(outer['y'].pixels.mean()) - 0.75) < 1e-6
+              and inner['x'] is outer['y'] and inner['y'] is outer['x'])
+        check('... the image another render was converting converted '
+              'again, unmarked, and no mark left standing',
+              sorted(converted) == ['x', 'x', 'y', 'y']
+              and not R._TEX_FLIGHT, f'converted {sorted(converted)}')
+    finally:
+        # (a tree that left the two waiting: let them go)
+        for mark in list(R._TEX_FLIGHT.values()):
+            mark.done.set()
+        R._TEX_FLIGHT.clear()
+        for th in threads:
+            th.join(10)
+        R._tex_convert, R._TexFlight = real, real_mark
         R.clear_caches()
 
 
@@ -7079,6 +7796,515 @@ def test_s21_the_other_keys_that_read_every_few_rows():
           and float(slide[::7, ::7].sum()) == float(slide2[::7, ::7].sum()))
     verdict('the cookie of a lamp that cannot remember', *got)
     GS._PLAN_CACHE.clear()
+    R.clear_caches()
+
+
+# R255 (third review): the fixes of the second review were read once
+# more, by a reader of the CPU road's caches. Each test from here on is
+# one thing that reader showed with a script, against those fixes or
+# against code older than the round.
+
+
+def _cut_settings():
+    st = RenderSettings()
+    st.threads = 1
+    st.render_device = 'CPU'
+    st.shadows = False
+    return st
+
+
+def _cut_frame(sc, st, cold=False):
+    """(picture, what the punch-through memo said, pixels promoted) for
+    one frame of a cut-out scene; `cold` empties every cache first."""
+    from ..core import mathx as MX
+    if cold:
+        R.clear_caches()
+        R._GBUF_CACHE.clear()
+        R._CLIP_CACHE.clear()
+        del MX._EXTENT_MEMO[:]
+    img = np.array(R.render(sc, st.copy()))
+    return img, R.LAST_CLIP.get('cache'), R.LAST_CLIP.get('promoted')
+
+
+def _cut_changed(label, sc, st, change, memo_is=('HIT', 'MISS')):
+    """Frame 1 from cold and once more, the change, frame 2 with a still
+    camera: the unchanged frame is the memo's (`memo_is[0]`), the
+    changed one is not (`memo_is[1]`) and is the cold frame's bits."""
+    one, _c, n1 = _cut_frame(sc, st, cold=True)
+    again, held, _n = _cut_frame(sc, st)
+    change()
+    two, memo, n2 = _cut_frame(sc, st)
+    cold, _c, n_cold = _cut_frame(sc, st, cold=True)
+    return check(
+        f'{label}: the unchanged frame is replayed, the changed one is '
+        'resolved, and it is the cold frame to the bit'
+        if memo_is == ('HIT', 'MISS') else
+        f'{label}: no frame is replayed, and the changed one is the cold '
+        'frame to the bit',
+        (held, memo) == memo_is and np.array_equal(one, again)
+        and np.array_equal(two, cold) and not np.array_equal(two, one),
+        f'memo {held} unchanged, {memo} changed; promoted {n1} before, '
+        f'{n2} after, {n_cold} cold; '
+        f'{int((two != cold).any(axis=2).sum())} px from cold')
+
+
+def _turn_box(sc, degrees=30.0):
+    """The scene's box turned about Z round its own centre: its world
+    vertices, its normals AND its object's matrix (what an export of a
+    turned object hands over)."""
+    mesh = sc.mesh
+    sel = mesh.mat_index == 2
+    box = np.unique(mesh.tris[sel])
+    c0 = np.array([1.4, -0.4, 0.9], np.float32)
+    ang = np.radians(degrees)
+    rot = np.array([[np.cos(ang), -np.sin(ang), 0],
+                    [np.sin(ang), np.cos(ang), 0], [0, 0, 1]], np.float32)
+    verts = np.array(mesh.verts, np.float32)
+    verts[box] = (verts[box] - c0) @ rot.T + c0
+    mesh.verts = verts
+    if mesh.normals is not None:
+        nr = np.array(mesh.normals, np.float32)
+        nr[box] = nr[box] @ rot.T
+        mesh.normals = nr
+    if getattr(mesh, 'face_normals', None) is not None:
+        fn = np.array(mesh.face_normals, np.float32)
+        fn[sel] = fn[sel] @ rot.T
+        mesh.face_normals = fn
+    mw = np.eye(4, dtype=np.float32)
+    mw[:3, :3] = rot
+    mw[:3, 3] = c0 - rot @ c0
+    sc.objects = [dataclasses.replace(o, matrix_world=mw)
+                  if o.name == 'Box' else o for o in sc.objects]
+
+
+def test_s23_a_ramp_bake_sees_inside_a_node_group():
+    """The anime Shadow Ramp bake (and the face SDF bake, which shares
+    its signature) is kept on the graph under a signature of the nodes
+    and of the images they name. The signature walked the material's
+    own tree: a group node was its type and its sockets, and nothing of
+    what is inside it. A ramp image sampled inside a node group was
+    therefore in no part of it -- repainted whole, every row, it kept
+    the bake from before on both devices (4,096 of 4,096 LUT texels) --
+    and neither was a value edited inside a group. Older than the
+    round; the second review gave this walk the exact digest of the
+    images it could see, which were not these."""
+    from ..core import mathx as MX
+    from ..core import nodeeval as NE
+    from ..core.texture import Texture
+
+    def ramp_image(nid):
+        return {'id': nid, 'bl_idname': 'ShaderNodeTexImage',
+                'props': {'image': 'ramp', 'interpolation': 'Closest'},
+                'inputs': [_sock('Vector', 'VECTOR', [0, 0, 0])],
+                'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                            {'name': 'Alpha', 'type': 'VALUE'}]}
+
+    def group(nid, inner_nodes, out_from, out_id=None):
+        """A group node `nid` whose inner tree is `inner_nodes` and
+        whose Color output is what `out_from` hands the group's output
+        node (a [node, output] pair, or a colour)."""
+        go = out_id or nid + '/go'
+        nodes = dict(inner_nodes)
+        nodes[go] = {
+            'id': go, 'bl_idname': 'NodeGroupOutput', 'props': {},
+            'inputs': [_sock('Color', 'RGBA', [0, 0, 0, 1], out_from)
+                       if isinstance(out_from[0], str) else
+                       _sock('Color', 'RGBA', list(out_from))],
+            'outputs': []}
+        return {'id': nid, 'bl_idname': 'ShaderNodeGroup', 'props': {},
+                'inputs': [], 'outputs': [{'name': 'Color', 'type': 'RGBA'}],
+                'group': {'nodes': nodes, 'output': None,
+                          'group_output': go}}
+
+    def anime(link, socket='Shadow Ramp'):
+        return {'output': 'out', 'nodes': {
+            link[0]: None,
+            'anime': {'id': 'anime', 'bl_idname': 'HALCYON_AnimeShaderNode',
+                      'props': {},
+                      'inputs': [_sock(socket, 'RGBA', [1, 1, 1, 1], link)],
+                      'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}}}
+
+    ramp = np.zeros((16, 256, 4), np.float32)
+    ramp[:, :, :3] = np.linspace(0.0, 1.0, 256, dtype=np.float32)[None, :,
+                                                                 None]
+    ramp[:, :, 3] = 1.0
+    ramp2 = ramp.copy()
+    ramp2[:, :, :3] = 1.0 - ramp2[:, :, :3]     # repainted whole, every row
+
+    def repainted(label, graph, bake=NE.bake_anime_ramp,
+                  kept='__anime_ramp_lut'):
+        t1 = Texture(ramp, name='ramp', colorspace='Non-Color')
+        t2 = Texture(ramp2, name='ramp', colorspace='Non-Color')
+        first = bake(graph, {'ramp': t1})
+        again = bake(graph, {'ramp': t1})
+        lut1 = first['lut'].copy()
+        lut2 = bake(graph, {'ramp': t2})['lut'].copy()
+        graph.pop(kept, None)
+        cold = bake(graph, {'ramp': t2})['lut']
+        px = cold.reshape(cold.shape[0], cold.shape[1], -1)
+        check(f'{label}, repainted: the bake is made again',
+              again is first and np.array_equal(lut2, cold)
+              and not np.array_equal(lut2, lut1),
+              f'{int((lut2.reshape(px.shape) != px).any(axis=2).sum())} of '
+              f'{px.shape[0] * px.shape[1]} LUT texels from a cold bake')
+
+    # ---- an image sampled inside a group; inside a group inside a group
+    g1 = anime(['grp', 0])
+    g1['nodes']['grp'] = group('grp', {'grp/t': ramp_image('grp/t')},
+                               ['grp/t', 0])
+    repainted('a ramp image sampled inside a node group', g1)
+    g2 = anime(['outer', 0])
+    g2['nodes']['outer'] = group(
+        'outer', {'outer/in': group('outer/in', {
+            'outer/in/t': ramp_image('outer/in/t')}, ['outer/in/t', 0])},
+        ['outer/in', 0])
+    repainted('... two groups down', g2)
+    g3 = anime(['grp', 0], socket='Face Shadow (SDF)')
+    g3['nodes']['grp'] = group('grp', {'grp/t': ramp_image('grp/t')},
+                               ['grp/t', 0])
+    repainted('the face shadow map sampled inside a node group', g3,
+              bake=NE.bake_face_sdf, kept='__face_sdf_lut')
+
+    # ---- a value edited inside a group, and which of the group's
+    # output nodes is the active one
+    def edited(label, graph, edit):
+        # (a caller that hands no image at all is given the bake there
+        # is, unasked: these hand one, as a frame does)
+        images = {'other': Texture(ramp, name='other')}
+        first = NE.bake_anime_ramp(graph, images)
+        lut1 = first['lut'].copy()
+        again = NE.bake_anime_ramp(graph, images)
+        edit()
+        lut2 = NE.bake_anime_ramp(graph, images)['lut'].copy()
+        graph.pop('__anime_ramp_lut', None)
+        cold = NE.bake_anime_ramp(graph, images)['lut']
+        check(f'{label}: the bake is made again',
+              again is first and np.array_equal(lut2, cold)
+              and not np.array_equal(lut2, lut1),
+              f'{int((lut2 != cold).any(axis=2).sum())} of '
+              f'{cold.shape[0] * cold.shape[1]} LUT texels from a cold bake')
+
+    g4 = anime(['grp', 0])
+    g4['nodes']['grp'] = group('grp', {}, (0.2, 0.2, 0.2, 1.0))
+    inner = g4['nodes']['grp']['group']['nodes']['grp/go']['inputs'][0]
+    edited('a colour edited inside a node group', g4,
+           lambda: inner.__setitem__('default', [0.8, 0.8, 0.8, 1.0]))
+    g5 = anime(['grp', 0])
+    g5['nodes']['grp'] = group('grp', {}, (0.2, 0.2, 0.2, 1.0))
+    tree = g5['nodes']['grp']['group']
+    tree['nodes']['grp/go2'] = copy.deepcopy(tree['nodes']['grp/go'])
+    tree['nodes']['grp/go2']['id'] = 'grp/go2'
+    tree['nodes']['grp/go2']['inputs'][0]['default'] = [0.8, 0.8, 0.8, 1.0]
+    edited("the group's other output node made the active one", g5,
+           lambda: tree.__setitem__('group_output', 'grp/go2'))
+
+    # ---- the economy stands: the image inside the group is read once
+    # for any number of bakes of the same graph
+    t1 = Texture(ramp, name='ramp', colorspace='Non-Color')
+    g6 = anime(['grp', 0])
+    g6['nodes']['grp'] = group('grp', {'grp/t': ramp_image('grp/t')},
+                               ['grp/t', 0])
+    digested = []
+    real_digest = MX.content_digest
+
+    def counting(a):
+        digested.append(a)
+        return real_digest(a)
+
+    MX.content_digest = counting
+    try:
+        first = NE.bake_anime_ramp(g6, {'ramp': t1})
+        again = NE.bake_anime_ramp(g6, {'ramp': t1})
+        again = NE.bake_anime_ramp(g6, {'ramp': t1}) and again
+    finally:
+        MX.content_digest = real_digest
+    check('the same graph is the same bake, and the image inside its '
+          'group is read once for the three', again is first
+          and sum(1 for a in digested if a is t1.pixels) == 1,
+          f'{sum(1 for a in digested if a is t1.pixels)} passes')
+
+
+def test_s22_the_punch_through_memo_holds_what_every_resolve_is_handed():
+    """The memo's key held what an alpha chain NAMES: its images, its
+    programs, the object table under an Object Info node. A resolve is
+    handed more than its nodes name -- the whole settings and scene, in
+    the shading context -- and four things a chain reads from there were
+    in no part of the key: Mip Bias, Generated Space, the objects'
+    Generated box and matrices, and the object table under any node but
+    Object Info (1,139, 1,887, 1,716 and 3,326 of 19,200 px served from
+    before the change, with a still camera). By reading, the Seed and
+    Ray Bias an Ambient Occlusion node casts its rays with, the lamps a
+    Light Meter reads and the light loop behind Shader to RGB were as
+    absent. Older than the round."""
+    from ..core import mathx as MX
+    from ..core.scene import Light
+
+    checker = {'id': 'chk', 'bl_idname': 'ShaderNodeTexChecker', 'props': {},
+               'inputs': [_sock('Vector', 'VECTOR', [0, 0, 0]),
+                          _sock('Color1', 'RGBA', [1, 1, 1, 1]),
+                          _sock('Color2', 'RGBA', [0, 0, 0, 1]),
+                          _sock('Scale', 'VALUE', 3.0)],
+               'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                           {'name': 'Fac', 'type': 'VALUE'}]}
+
+    def box(sc, **fields):
+        sc.objects = [dataclasses.replace(o, **fields)
+                      if o.name == 'Box' else o for o in sc.objects]
+
+    def dim(sc):
+        sc.lights = [dataclasses.replace(l, energy=l.energy * 0.02)
+                     for l in sc.lights]
+
+    try:
+        # ---- Mip Bias: every trilinear sample of an image reads it.
+        # 64 x 64, alpha in stripes two texels wide: full at mip 0, a
+        # half from mip 2 on
+        st = _cut_settings()
+        st.tex_filter = 'TRILINEAR'
+        st.tex_mipmap = True
+        stripes = _ramp_leaf(True)
+        stripes[:, :, 3] = ((np.arange(64) // 2) % 2).astype(
+            np.float32)[None, :]
+        smooth = _image_node()
+        smooth['props']['interpolation'] = 'Linear'
+        sc = _cutout_scene(st, ['tex', 1], {'tex': smooth}, stripes)
+        sc.materials[2].alpha_clip = 0.75
+        _cut_changed('Mip Bias 0 -> 3 (Trilinear, Mipmaps on)', sc, st,
+                     lambda: setattr(st, 'tex_mip_bias', 3.0))
+        # ---- Generated Space: which box a procedural texture with no
+        # Vector linked is measured in, on an object that is turned
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['chk', 1], {'chk': copy.deepcopy(checker)})
+        _turn_box(sc)
+        _cut_changed('Generated Space Object -> World', sc, st,
+                     lambda: setattr(st, 'generated_space', 'WORLD'))
+        # ---- the object's Texture Space (ObjectInfo.gen_bounds)
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['chk', 1], {'chk': copy.deepcopy(checker)})
+        _turn_box(sc)
+        _cut_changed("the box's Texture Space made a 4-unit cube", sc, st,
+                     lambda: box(sc, gen_bounds=((-2.0, -2.0, -2.0),
+                                                 (2.0, 2.0, 2.0))))
+        # ---- the object's matrix alone (Object coordinates): handed
+        # anew with no vertex moved and its Texture Space given, so
+        # that neither the mesh nor the Generated box changes
+        st = _cut_settings()
+        coords = {'id': 'tc', 'bl_idname': 'ShaderNodeTexCoord', 'props': {},
+                  'inputs': [],
+                  'outputs': [{'name': n, 'type': 'VECTOR'} for n in (
+                      'Generated', 'Normal', 'UV', 'Object', 'Camera',
+                      'Window', 'Reflection')]}
+        by_object = copy.deepcopy(checker)
+        by_object['inputs'][0]['link'] = ['tc', 3]
+        sc = _cutout_scene(st, ['chk', 1], {'tc': coords, 'chk': by_object})
+        box(sc, gen_bounds=((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)))
+        moved = np.eye(4, dtype=np.float32)
+        moved[0, 3] = 0.37
+        _cut_changed("the box's matrix handed anew, no vertex moved (Object "
+                     'coordinates)', sc, st,
+                     lambda: box(sc, matrix_world=moved))
+        # ---- the object table under a node that is not Object Info
+        st = _cut_settings()
+        rnd = {'id': 'rnd', 'bl_idname': 'HALCYON_RandomPerObjectNode',
+               'props': {}, 'inputs': [_sock('Seed', 'VALUE', 0.0)],
+               'outputs': [{'name': 'Value', 'type': 'VALUE'},
+                           {'name': 'Color', 'type': 'RGBA'}]}
+        from ..core import nodeeval as NE
+        vals = {i: float(NE._wang01(np.array([i], np.uint32))[0])
+                for i in range(2, 40)}
+        solid = next(i for i, v in vals.items() if v >= 0.6)
+        hole = next(i for i, v in vals.items() if v < 0.4)
+        sc = _cutout_scene(st, ['rnd', 0], {'rnd': rnd})
+        box(sc, index=solid)
+        _cut_changed(f"the box's Pass Index {solid} -> {hole}, read by a "
+                     'Random Per Object node', sc, st,
+                     lambda: box(sc, index=hole))
+        # ---- Seed and Ray Bias: an Ambient Occlusion node's rays
+        def occlusion(inside):
+            return {'id': 'ao', 'bl_idname': 'ShaderNodeAmbientOcclusion',
+                    'props': {'samples': 1, 'inside': inside},
+                    'inputs': [_sock('Color', 'RGBA', [1, 1, 1, 1]),
+                               _sock('Distance', 'VALUE', 2.0),
+                               _sock('Normal', 'VECTOR', [0, 0, 0])],
+                    'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                                {'name': 'AO', 'type': 'VALUE'}]}
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['ao', 1], {'ao': occlusion(False)})
+        _cut_changed('Seed 0 -> 7, read by an Ambient Occlusion node', sc,
+                     st, lambda: setattr(st, 'seed', 7))
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['ao', 1], {'ao': occlusion(True)})
+        _cut_changed('Ray Bias 0.001 -> 0.3, read by an Ambient Occlusion '
+                     'node', sc, st, lambda: setattr(st, 'ray_bias', 0.3))
+        # ---- the frame's lamps: a Light Meter node, and the Max
+        # Falloff's Shadow / Light, which asks the same meter
+        meter = {'id': 'lm', 'bl_idname': 'HALCYON_LightMeterNode',
+                 'props': {'shadows': False},
+                 'inputs': [_sock('Exposure', 'VALUE', 1.0)],
+                 'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                             {'name': 'Fac', 'type': 'VALUE'}]}
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['lm', 1], {'lm': meter})
+        _cut_changed('every lamp dimmed to 2 %, read by a Light Meter node',
+                     sc, st, lambda: dim(sc))
+        st = _cut_settings()
+        falloff = {'id': 'fo', 'bl_idname': 'HALCYON_MaxFalloffNode',
+                   'props': {'falloff_type': 'SHADOW_LIGHT',
+                             'direction': 'VIEW'},
+                   'inputs': [_sock('Front', 'RGBA', [0, 0, 0, 1]),
+                              _sock('Side', 'RGBA', [1, 1, 1, 1])],
+                   'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                               {'name': 'Fac', 'type': 'VALUE'}]}
+        sc = _cutout_scene(st, ['fo', 1], {'fo': falloff})
+        _cut_changed("... and by a Max Falloff node's Shadow / Light", sc,
+                     st, lambda: dim(sc))
+        # ... and whether there is a tree for the meter's occlusion ray:
+        # one lamp UNDER the floor, which lights the box's sides until a
+        # ray can ask the floor
+        st = _cut_settings()
+        shadowed = copy.deepcopy(meter)
+        shadowed['props']['shadows'] = True
+        sc = _cutout_scene(st, ['lm', 1], {'lm': shadowed})
+        sc.lights = [Light(type='POINT', name='Under',
+                           position=(5.0, -6.0, -3.0), energy=4000.0,
+                           color=(1.0, 1.0, 1.0))]
+        _cut_changed("Ray Tracing switched on (a tree for the Light Meter's "
+                     'occlusion ray)', sc, st,
+                     lambda: setattr(st, 'raytrace', True))
+        # ---- the whole light loop: Shader to RGB in front of the alpha
+        # socket reads every lamp, shadow and lighting dial, which no
+        # key here holds. That frame is resolved every time, and says so
+        diffuse = {'id': 'df', 'bl_idname': 'ShaderNodeBsdfDiffuse',
+                   'props': {},
+                   'inputs': [_sock('Color', 'RGBA', [1, 1, 1, 1]),
+                              _sock('Roughness', 'VALUE', 0.0),
+                              _sock('Normal', 'VECTOR', [0, 0, 0])],
+                   'outputs': [{'name': 'BSDF', 'type': 'SHADER'}]}
+        to_rgb = {'id': 's2r', 'bl_idname': 'ShaderNodeShaderToRGB',
+                  'props': {},
+                  'inputs': [_sock('Shader', 'SHADER', None, ['df', 0])],
+                  'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                              {'name': 'Alpha', 'type': 'VALUE'}]}
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['s2r', 0], {'df': diffuse, 's2r': to_rgb})
+        _cut_changed('every lamp dimmed to 2 %, read through Shader to RGB',
+                     sc, st, lambda: dim(sc), memo_is=('off', 'off'))
+        # ... in front of the ALPHA socket only: the same node feeding
+        # the base colour is not evaluated by the resolve, and that
+        # material's frame is replayed as before
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['tex', 1], {'df': copy.deepcopy(diffuse),
+                                            's2r': copy.deepcopy(to_rgb),
+                                            'tex': _image_node()},
+                           _ramp_leaf(True))
+        sc.materials[2].graph['nodes']['bsdf']['inputs'][0]['link'] = \
+            ['s2r', 0]
+        one, _c, _n = _cut_frame(sc, st, cold=True)
+        two, memo, _n = _cut_frame(sc, st)
+        check('Shader to RGB feeding the base colour leaves the memo on',
+              memo == 'HIT' and np.array_equal(one, two), str(memo))
+        # ---- the names the mesh's UV layers answer to: a UV Map node
+        # asks by name, and the two layers trade names (the arrays stay)
+        st = _cut_settings()
+        named = {'id': 'uvm', 'bl_idname': 'ShaderNodeUVMap',
+                 'props': {'uv_map': 'B'}, 'inputs': [],
+                 'outputs': [{'name': 'UV', 'type': 'VECTOR'}]}
+        by_name = _image_node()
+        by_name['inputs'][0]['link'] = ['uvm', 0]
+        sc = _cutout_scene(st, ['tex', 1], {'uvm': named, 'tex': by_name},
+                           _ramp_leaf(True))
+        sc.mesh.uvs2 = np.ascontiguousarray(
+            1.0 - np.asarray(sc.mesh.uvs, np.float32))
+        sc.mesh.uv_names = ['A', 'B']
+        _cut_changed("the mesh's two UV layers trade names under a UV Map "
+                     'node', sc, st,
+                     lambda: setattr(sc.mesh, 'uv_names', ['B', 'A']))
+        # ---- the economy: the object part is digested once per job
+        st = _cut_settings()
+        sc = _cutout_scene(st, ['chk', 1], {'chk': copy.deepcopy(checker)})
+        view, _proj, _vp, eye = R.camera_matrices(sc.camera, 160, 120)
+        job = R.ShadeJob(sc, st, {}, None, view, eye, 160, 120)
+        digested = []
+        real_digest = MX.content_digest
+
+        def counting(a):
+            digested.append(a)
+            return real_digest(a)
+
+        MX.content_digest = counting
+        try:
+            first = R._clip_handed(job, st)
+            n_first = len(digested)
+            again = R._clip_handed(job, st)
+            n_again = len(digested) - n_first
+            st.generated_space = 'WORLD'
+            world = R._clip_handed(job, st)
+            n_world = len(digested) - n_first - n_again
+        finally:
+            MX.content_digest = real_digest
+        check("the objects' box, matrices and tables are digested once for "
+              'a job, and again when the space they are measured in changes',
+              n_first >= 7 and n_again == 0 and first == again
+              and n_world == 7 and world != first,
+              f'{n_first} passes for the first key (the 7 arrays, and the '
+              f"mesh for the job's own box), {n_again} for the second, "
+              f'{n_world} for another space')
+    finally:
+        R.clear_caches()
+        R._GBUF_CACHE.clear()
+        R._CLIP_CACHE.clear()
+
+
+
+def test_o17_a_report_another_render_cleared_costs_no_frame():
+    """R255 (third review). render() read its two report dictionaries
+    field by field, and they are the module's: every render clears and
+    refills them. The interleaving is made by hand here -- a report that
+    empties itself the moment it has answered 'see_through' or
+    'materials', as another render's clear would between this render's
+    two reads -- so the test does not wait on luck."""
+
+    class _Cleared(dict):
+        def __init__(self, trip):
+            super().__init__()
+            self.trip = trip
+            self.tripped = 0
+
+        def get(self, key, default=None):
+            val = super().get(key, default)
+            if key == self.trip and val:
+                self.tripped += 1
+                self.clear()
+            return val
+
+    st = _settings()
+    st.render_device = 'CPU'
+    sc = _scene(st)
+    # the reports are an F12's (a viewport frame skips them)
+    st._viewport = False
+    sc.materials[2].opacity = 0.4               # one see-through material
+    keep = (R.LAST_SPLIT, R.LAST_CLIP)
+    try:
+        R.LAST_SPLIT = split = _Cleared('see_through')
+        err = None
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said):
+                img = R.render(sc, st)          # an F12-shaped frame: it
+        except Exception as exc:                # noqa: BLE001  prints the reports
+            err, img = exc, None
+        check('a report cleared between its two reads costs the frame '
+              'nothing (the transparency report)',
+              err is None and img is not None
+              and bool(np.isfinite(np.asarray(img)).all()),
+              f'{type(err).__name__}: {err}' if err else '')
+        line = [ln for ln in said.getvalue().splitlines()
+                if ln.startswith('[Halcyon] transparency: 1 of')]
+        check('... and the report was printed from the copy (the test '
+              'reaches the lines it is about)', len(line) == 1
+              and 'Box' in line[0], said.getvalue()[-200:])
+    finally:
+        R.LAST_SPLIT, R.LAST_CLIP = keep
     R.clear_caches()
 
 
