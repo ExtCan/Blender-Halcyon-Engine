@@ -13,6 +13,10 @@ attempt costs minutes instead of the suite's 25 to 90:
     leak       the same after test_every_setting_does_what_it_says, which
                starts a two-process worker pool and never shuts it down
     serial     as `leak`, with the depth jobs run one after another
+    lock       as `leak`, with the bake's one BLAS call (the clip-space
+               matmul) entered by one thread at a time
+    noblas     as `leak`, with that matmul written without BLAS
+    blas1      as `leak`, with OPENBLAS_NUM_THREADS=1 set before NumPy loads
 
 Every case dumps every thread's stack when one test runs past its
 deadline and then ends the process, and reports a C-level exit() with the
@@ -240,9 +244,40 @@ def serial_depth_jobs():
     say('ThreadPoolExecutor replaced: depth jobs run serially')
 
 
+def lock_clip_positions():
+    """One thread at a time inside the clip-space matmul."""
+    from ..core import raster as RA
+    inner = RA.clip_positions
+    gate = threading.Lock()
+
+    def clip_positions(verts, mvp):
+        with gate:
+            return inner(verts, mvp)
+    RA.clip_positions = clip_positions
+    say('clip_positions: one thread at a time')
+
+
+def blasfree_clip_positions():
+    """The clip-space product without BLAS (einsum's own loops)."""
+    import numpy as np
+    from ..core import raster as RA
+
+    def clip_positions(verts, mvp):
+        n = verts.shape[0]
+        ph = np.empty((n, 4), dtype=np.float32)
+        ph[:, :3] = verts
+        ph[:, 3] = 1.0
+        return np.einsum('nk,jk->nj', ph, np.asarray(mvp, dtype=np.float32))
+    RA.clip_positions = clip_positions
+    say('clip_positions: einsum, no BLAS')
+
+
 def main(argv):
     case = argv[0] if argv else 'prefix'
     n = int(argv[1]) if len(argv) > 1 else 30
+    if case == 'blas1':
+        assert 'numpy' not in sys.modules
+        os.environ['OPENBLAS_NUM_THREADS'] = '1'
     arm()
     hook_c_exit()
     blas_facts()
@@ -278,10 +313,14 @@ def main(argv):
             if fn.__name__ == 'test_image_palette_road':
                 break
     else:
-        if case in ('leak', 'serial'):
+        if case != 'highpoly':
             run(T.test_every_setting_does_what_it_says, 240)
         if case == 'serial':
             serial_depth_jobs()
+        elif case == 'lock':
+            lock_clip_positions()
+        elif case == 'noblas':
+            blasfree_clip_positions()
         for i in range(n):
             say('iteration', i + 1, 'of', n)
             run(T.test_high_poly_shadow_maps_build_in_parallel_and_exact)

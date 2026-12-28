@@ -23,6 +23,9 @@ jobs:
           - {case: leak, trace: '1', copy: 1}
           - {case: highpoly, trace: '0', copy: 1}
           - {case: serial, trace: '0', copy: 1}
+          - {case: lock, trace: '0', copy: 1}
+          - {case: noblas, trace: '0', copy: 1}
+          - {case: blas1, trace: '0', copy: 1}
     steps:
       - uses: actions/checkout@v4
         with:
