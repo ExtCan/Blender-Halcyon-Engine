@@ -201,6 +201,23 @@ fill's G-buffer, and the three looks 1.94 measured apart for this reason
 corner-rate combine, a painted layer on a Principled Metallic) are the CPU
 device's frame. Not run on a driver. `docs-dev/r257/barycentric.md`.
 
+**1.94.2 -- an Area lamp's own term, closed in the simulator.** 1.94.1
+left one family past the bar: a frame under an Area lamp, 0.001 to 0.005
+from the CPU device's. It was not a statement out of order. The lamp's
+form factor is one formula on both roads; the CPU runs it in float64 and
+the card ran it in float32, a few float32 steps of terms near one, times
+Distance^2 / A and Power. The contour now runs in double-float32 on the
+card (pairs of float32 kept exact under `precise`, the kit's own
+arctangent, no arc function of a driver's) and its float32 is the CPU's:
+the brief's frame is exactly the CPU device's, 42 of 42 shape-and-shadow
+looks are, and the suite's Area bars are 1e-4. The Translucent light
+model under an Area lamp, which read N.L on the card (62 apart), reads
+the lamp's term. Run on Mesa llvmpipe through a GLX runner, where the
+lamp's term is the CPU's bits; not on hardware. Left, and measured: the
+view vector (normalised twice on the CPU, once in the pass: a step on a
+third of the pixels, every lamp kind) and a driver's own `normalize`.
+`docs-dev/r258/area-double.md`.
+
 ## Open after 1.90 (disclosed)
 
 Wrong, undecided or unverified as the round stands — none of these is

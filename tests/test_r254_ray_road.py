@@ -1019,11 +1019,18 @@ def test_f_area_lamp_of_size_zero():
     lt = _lamp('AREA', 0.0)
     txt = GM._area_function(0, lt, {'light_texels': True})
     half = float(np.linalg.norm(np.asarray(lt.area_x, np.float64) * 0.01))
-    m = re.search(r'vec3 hax = vec3\(([^)]*)\);', txt)
-    got = np.linalg.norm([float(v) for v in m.group(1).split(',')]) if m else -1
+    # R258: the pin read `vec3 hax = vec3(...)`, the rectangle's half-axis
+    # literal. The text holds the four corners' offsets now (a table, the
+    # CPU's own area_corners - position): each is half a diagonal of the
+    # clamped face from the centre, sqrt(2) half-axes
+    m = re.search(r'const vec3 hal_area_oh0\[4\] = vec3\[4\]\((.*)\);', txt)
+    got = [float(np.linalg.norm([float(v) for v in c.split(',')]))
+           for c in re.findall(r'vec3\(([^)]*)\)', m.group(1))] if m else []
     check('the GLSL rectangle is built from the same clamped sides '
-          '(half-axis 0.01 for Size 0)', abs(got - half) < 1e-7,
-          f'{got:.7f}')
+          '(half-axis 0.01 for Size 0: four corners 0.01 sqrt(2) out)',
+          len(got) == 4 and all(abs(g - half * np.sqrt(2.0)) < 1e-7
+                                for g in got),
+          ' '.join(f'{g:.7f}' for g in got))
     # the traced shadow still reads the true Size: Size 0 stays hard
     st = _settings(shadow_default='RAY')
     img, _b, _n = _cpu(_scene([_lamp('AREA', 0.0)], st), st)

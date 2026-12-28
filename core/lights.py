@@ -2139,6 +2139,14 @@ AREA_DISC_SIDES = 16
 #: 100 000. In float64 a face far under the clamp would now draw
 #: cleanly (1e-6 at 6 units: 7e-10 of its peak); the clamp stays, for
 #: A and for the float32 twin, and because both roads light one face
+#:
+#: R258 (docs-dev/r258/area-double.md): the twin no longer walks this
+#: contour in float32. gpu/material carries every number of it as a
+#: double-float32 pair (two float32 words, 48 bits), from this module's
+#: own float64 position, direction, dist^2 / A and corner offsets, and
+#: the float32 it hands the shaders is the one area_inp casts to. The
+#: "2e-7 x distance / shortest side" above is what the float32 walk
+#: left; it is history. The clamp stays: both roads light one face
 AREA_MIN_SIDE = 0.02
 
 
@@ -2234,11 +2242,13 @@ def area_stokes(light, P, N):
     No unit vector is subtracted from another and no acos sees a
     near-1 argument: every term is good to a few ulps of ITSELF, so
     what is left is 3e-16 to 5e-16 x distance / shortest side of the
-    peak (5e-11 at a ratio of 100 000). atan2 where the twin has the
-    asin series and acos: float64 has an atan2 good at every angle, so
-    there is no switch to cross. The old form survives, verbatim, as
-    the reference of tests/test_r254_area_cpu.py; docs-dev/r254/
-    area-cpu.md has the measurements.
+    peak (5e-11 at a ratio of 100 000). atan2 where the twin of the
+    day had an asin series and acos: float64 has an atan2 good at every
+    angle, so there is no switch to cross. The old form survives,
+    verbatim, as the reference of tests/test_r254_area_cpu.py;
+    docs-dev/r254/area-cpu.md has the measurements. (R258: the twin
+    runs these statements too now, each number a double-float32 pair
+    -- gpu/material.area_kit.)
     """
     n = P.shape[0]
     pos = np.asarray(light.position, np.float64)

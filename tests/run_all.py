@@ -97,6 +97,8 @@ def run_tests():
     from . import test_r256_principled
     # R257 (1.94.1): the rasteriser's own third barycentric on the driver
     from . import test_r257_barycentric
+    # R258 (1.94.2): an Area lamp's form factor in the CPU's arithmetic
+    from . import test_r258_area_double
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -371,6 +373,12 @@ def run_tests():
     print('R257 BARYCENTRIC (THE RASTERISER\'S OWN THIRD ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r257_barycentric.main()
+    print()
+    print('=' * 66)
+    print('R258 AREA DOUBLE (AN AREA LAMP\'S FORM FACTOR, THE CPU\'S '
+          'ARITHMETIC)')
+    print('=' * 66)
+    rc |= test_r258_area_double.main()
     return rc
 
 

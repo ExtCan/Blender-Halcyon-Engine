@@ -773,6 +773,142 @@ def gpu_deferred(out):
                     f'{tm2.get("composite_ms", 0.0):5.1f} ms composite')
 
 
+def area_form_factor(out):
+    """R258: an Area lamp's form factor, on the driver, against the CPU's.
+
+    The contour of an Area lamp runs in double-float32 on the card
+    (gpu/material.area_kit): pairs of float32 whose low words are the
+    rounding errors of the high ones, kept exact by sums and products
+    the compiler must not reorder (`precise`). In the simulator, and
+    through Mesa's own compiler, the float32 it hands the shaders is the
+    one core/lights.area_inp casts to, bit for bit. Whether THIS
+    driver's compiler keeps those sums is the one thing no headless run
+    can say, so this section draws the contour alone -- the receivers
+    come from two textures, so no normalize, no interpolation and no
+    shading sits between the driver and the number -- and counts.
+    """
+    from .core import lights as LI
+    from .core.scene import Light
+    from .gpu import device
+    from .gpu import material as GM
+
+    _p(out)
+    _p(out, LINE)
+    _p(out, 'AREA LAMP FORM FACTOR  (the contour alone, your driver '
+            'against the CPU)')
+    _p(out, LINE)
+    ok, why = device.probe()
+    if not ok:
+        _p(out, f'  skipped: {why}')
+        return
+
+    # receivers: a floor patch facing up, a wall, and points under
+    # normals of every direction (grazing, turned away, across the
+    # lamp's horizon), 64 x 48 of them
+    w, h = 64, 48
+    rng = np.random.default_rng(258)
+    n = w * h
+    P = np.stack([rng.uniform(-3.0, 3.0, n), rng.uniform(-3.0, 3.0, n),
+                  np.where(np.arange(n) % 3 == 1,
+                           rng.uniform(0.0, 2.5, n), 0.0)], 1)
+    N = np.tile((0.0, 0.0, 1.0), (n, 1))
+    N[np.arange(n) % 3 == 1] = (1.0, 0.0, 0.0)
+    loose = np.arange(n) % 3 == 2
+    v = rng.normal(size=(n, 3))
+    N[loose] = (v / np.linalg.norm(v, axis=1)[:, None])[loose]
+    P = P.astype(np.float32)
+    N = N.astype(np.float32)
+    pimg = np.zeros((h, w, 4), np.float32)
+    nimg = np.zeros((h, w, 4), np.float32)
+    pimg[:, :, :3] = P.reshape(h, w, 3)
+    nimg[:, :, :3] = N.reshape(h, w, 3)
+
+    def lamp(shape, sx, sy, pos, gamma=1.0):
+        lt = Light(type='AREA', name='A', position=pos,
+                   direction=(-0.3, -0.5, -0.8), energy=1.0, shadow='NONE',
+                   area_size=(sx, sy), area_x=(0.8, 0.6, 0.0),
+                   area_y=(-0.6, 0.8, 0.0))
+        lt.area_shape = shape
+        lt.area_gamma = gamma
+        return lt
+
+    rows = (('a 2 x 1 rectangle 5 units up', lamp(
+                'RECTANGLE', 2.0, 1.0, (1.5123, 2.4987, 4.0333))),
+            ('a disc of 1.5', lamp('DISK', 1.5, 1.5, (1.5123, 2.4987, 4.0333))),
+            ('a Size 0 square 40 units away', lamp(
+                'SQUARE', 0.0, 0.0, (12.0123, 20.4987, 32.0333))))
+    consts = {'light_texels': False}
+    head = ('uniform sampler2D hal_ap;\nuniform sampler2D hal_an;\n'
+            'in vec2 vUV;\nout vec4 Color;\n')
+    tail = ('void main()\n{\n'
+            '    ivec2 sz = textureSize(hal_ap, 0);\n'
+            '    ivec2 px = ivec2(clamp(vUV * vec2(sz), vec2(0.0), '
+            'vec2(sz) - vec2(1.0)));\n'
+            '    vec2 r = hal_area_inp0(texelFetch(hal_ap, px, 0).xyz, '
+            'texelFetch(hal_an, px, 0).xyz);\n'
+            '    Color = vec4(r.x, r.y, 0.0, 1.0);\n}\n')
+    tp = device.upload(pimg)
+    tn = device.upload(nimg)
+    kept = True
+    stepped = 0
+    for label, lt in rows:
+        src = head + GM.area_kit(consts) + GM._area_function(0, lt, consts) \
+            + tail
+        shader, err = device.compile_dynamic(
+            'HAL_AREA_PROBE', src, {'samplers': ['hal_ap', 'hal_an']})
+        if shader is None:
+            kept = False
+            _p(out, f'  {label:30s}: REFUSED: {err}')
+            continue
+        tgt = device.Target(w, h)
+        try:
+            got = device.draw_fullscreen(shader, {}, {'hal_ap': tp,
+                                                      'hal_an': tn}, tgt)
+        finally:
+            tgt.free()
+        cf, cb = LI.area_inp(lt, P, N, want_back=True)
+        g = np.asarray(got, np.float32).reshape(n, 4)
+        c = np.stack([cf, cb], 1).astype(np.float32)
+        steps = np.abs(np.ascontiguousarray(g[:, :2]).view(np.int32)
+                       .astype(np.int64)
+                       - c.view(np.int32).astype(np.int64))
+        # every receiver has a dark side (the sum's sign picks one): a
+        # zero that is a zero on both roads says nothing and is not
+        # counted
+        steps = steps[(g[:, :2] != 0) | (c != 0)]
+        same = int((steps == 0).sum())
+        one = int((steps == 1).sum())
+        more = int((steps > 1).sum())
+        peak = max(float(c.max()), 1e-30)
+        off = float(np.abs(g[:, :2] - c).max()) / peak
+        if more == 0 and one * 1000 <= steps.size:
+            stepped += one
+            _p(out, f'  {label:30s}: {same} of {steps.size} values are '
+                    "the CPU's float32"
+                    + (f', {one} one step beside it' if one else ''))
+        else:
+            kept = False
+            _p(out, f'  {label:30s}: {same} of {steps.size} the CPU\'s, '
+                    f'{one} one float32 step beside it, {more} further '
+                    f'(largest {off:.2e} of the lamp\'s peak)')
+    if kept:
+        _p(out, '  this driver keeps the contour\'s double-float32 sums: '
+                'given the same point and')
+        _p(out, '  normal, an Area lamp\'s form factor here is the CPU '
+                'device\'s float32'
+                + (' (the next' if stepped else ''))
+        if stepped:
+            _p(out, '  one where a count says so: a pair holds 48 of '
+                    'float64\'s 53 bits, and a small')
+            _p(out, '  face far away spends some of them)')
+    else:
+        _p(out, '  this driver does not keep the contour\'s low words '
+                '(`precise` not honoured,')
+        _p(out, '  or its + - * are not correctly rounded). An Area lamp '
+                'is then drawn to the')
+        _p(out, '  float32 class printed above -- paste this section')
+
+
 def cpu_scaling(out, heavy=False):
     """Thread scaling and the worker pool, on a fixed scene."""
     from .core import parallel, render as core_render
@@ -3036,6 +3172,9 @@ class HALCYON_OT_selftest(Operator):
         sections = [('environment', lambda: environment(out)),
                     ('gpu stages', lambda: gpu_stages(out)),
                     ('gpu deferred shading', lambda: gpu_deferred(out)),
+                    # R258: the Area contour alone, against the CPU's
+                    ('area lamp form factor',
+                     lambda: area_form_factor(out)),
                     ('gpu compute capability', lambda: gpu_compute(out)),
                     ('viewport', lambda: viewport_device(out)),
                     ('feature matrix', lambda: feature_matrix(out)),

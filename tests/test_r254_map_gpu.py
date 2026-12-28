@@ -280,6 +280,15 @@ def test_b_the_gpu_twin_blurs_it_too():
               and part > 20 and 'hal_sm_blk0' in MS._sources(passes),
               f'max {float(d.max()):.6f} over {int(good.sum())} px, '
               f'{part} in the penumbra')
+        # R258: the term was judged alone because this lamp's own
+        # lighting differed between the roads -- a Size 0 face is where
+        # the float32 contour was least exact (0.03 from the CPU's frame
+        # in the suite's demo rig). The form factor is the CPU's float32
+        # now, so the frame itself is held, at the bar of the rows above
+        dfr = np.abs(sim[cov] - cpu[cov][:, :3]).max(axis=1)
+        check('AREA size 0 at Softness 4: and the frame itself is the '
+              'CPU picture', float(dfr.max()) < 1e-4,
+              f'max {float(dfr.max()):.6f} over {int(cov.sum())} px')
     # the constant lookup's text is still emitted for Softness <= 1
     st = MS._settings(shadow_softness=1.0)
     sc = MS._wall(MS._lamp('POINT', 0.0), st)
@@ -699,14 +708,20 @@ def test_f_the_texel_road_is_the_literal_road():
     t2 = GM.pack_light_texels([sun, area], None, shadows=[None, None])
     ax = np.asarray(area.area_x, f32)
     ax = ax / max(float(np.linalg.norm(ax)), 1e-9)
+    # R258: the tail block was the rectangle's two float32 half-axes
+    # (32 + 2 texels, `t2[0, 32:34, :3]`). It is the form factor's
+    # numbers as pairs now -- two head texels of low words, four corners'
+    # high words, their four low words (material.area_face_texels) -- in
+    # all four channels
     check("a Sun's texel 13.x is its traced law's constant and an Area "
           "lamp's 14 / 15 its unit axes and half sizes; its face follows "
           'in the tail',
           t2[0, 13, 0] == f32(LI.sun_soft_law(2.0)[1])
           and np.array_equal(t2[0, 16 + 14, :3], ax)
           and t2[0, 16 + 14, 3] == f32(0.7) and t2[0, 16 + 15, 3] == f32(0.3)
-          and t2.shape[1] == 32 + 2
-          and np.array_equal(t2[0, 32:34, :3], GM.area_face_texels(area)))
+          and t2.shape[1] == 32 + 10
+          and GM.area_face_texels(area).shape == (10, 4)
+          and np.array_equal(t2[0, 32:42], GM.area_face_texels(area)))
     check('without shadow metas the texture keeps its n x 16 texels '
           '(texels 12-15 are filled from the lamp alone)',
           GM.pack_light_texels([lt]).shape == (1, 16, 4)

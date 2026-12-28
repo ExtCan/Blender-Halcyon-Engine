@@ -891,6 +891,17 @@ GLSL = COMMON + DIFFUSE + SPECULAR + MAX_SHADERS
 
 #: models expressed as a call the generated shader can make. Each returns
 #: vec4(diffuse, specular.rgb).
+#:
+#: R258: the TRANSLUCENT branch reads the caller's cosine and its flipped
+#: twin, `ndl_d` and `back_d`, as core/shading.evaluate does (max(ndl_d,
+#: 0) + max(back_d, 0) * translucency). It read N.L and -N.L. For every
+#: lamp but an Area lamp those are the same numbers -- hal_evaluate hands
+#: over the dot this function takes, bit for bit -- so nothing else
+#: moved; under an Area lamp they are its form factor, front and back,
+#: and reading N.L lit a Translucent surface as a point at the lamp's
+#: centre without the lamp's dist^2 / A: 62 from the CPU's frame on every
+#: lit pixel of the suite's rig (docs-dev/r258/area-double.md, found by
+#: sweeping the light models under the brief's lamp).
 DISPATCH = """
 float hal_bi_matrix_diffuse(int di, HalcyonSurface s, vec3 n, vec3 l,
                             vec3 v, float ndl, float ndl_q, float ndv)
@@ -1028,8 +1039,10 @@ vec4 hal_evaluate2(int model, HalcyonSurface s, vec3 n, vec3 l, vec3 v,
         d = clamp(ndl_d * 0.5 + 0.5, 0.0, 1.0);
         return vec4(d, vec3(0.0));
     } else if (model == 15) {               // TRANSLUCENT
-        d = hal_diffuse_lambert(ndl)
-            + max(-ndl, 0.0) * clamp(s.translucency, 0.0, 1.0);
+        // R258: the caller's cosine and its flipped twin (an Area lamp's
+        // form factor, both sides), as shading.evaluate; it read N.L
+        d = hal_diffuse_lambert(ndl_d)
+            + max(back_d, 0.0) * clamp(s.translucency, 0.0, 1.0);
     } else if (model == 16) {               // CONSTANT
         d = 0.0;                            // unlit: emission is added later
     } else if (model == 18) {               // BI_COOKTORR

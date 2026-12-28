@@ -4,6 +4,214 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.94.2] — 2026-12-28
+
+### An Area lamp's light on the GPU device is the CPU device's (R258)
+
+- **What was asked.** "Find why Halcyon's GPU device does not draw the CPU
+  device's picture for an **Area lamp's own lighting term**, and either
+  make it the CPU's arithmetic or decide (and document) that it stays a
+  stated tolerance." 1.94.1 made the position and the normal the passes
+  hand a lamp the CPU's bits, and one family still differed: under one
+  2 x 1 Area lamp with shadows off the suite's demo frame was 0.0012 from
+  Device: CPU, 35 of 4,263 covered pixels past 0.0001, where a Point lamp
+  in the same rig is 0.000003. The suite tolerated it by name, with a bar
+  of 0.006 for Area lamps where every other lamp kind has 0.0001. The
+  guess was an ill-conditioned step, computed in another order or form on
+  the two roads. The rule of the house: the GPU device draws the CPU
+  device's picture or refuses by name, and Device: CPU pictures must not
+  change.
+- **What was found.** No step is ill-conditioned and none is in another
+  order. The two devices compute one formula for the lamp, statement for
+  statement. The CPU device computes it in double precision and rounds the
+  finished number; the card computed every statement in single precision.
+  Each statement then rounds, each by a few last bits of a number near
+  one, and the lamp's Distance and Power multiply the sum, by six thousand
+  in the suite's rig. Rounding any one statement alone gives at most six
+  tenths of the gap, and ten of them give a twentieth each, so no
+  reordering closes it. On a driver it was wider still: the wider edges of
+  the lamp asked the driver for an arc cosine, and through Mesa's own
+  compiler the same frame was 0.015 from Device: CPU.
+- **What was done.** It is the CPU's arithmetic now. The lamp's term runs
+  on the card in double-single arithmetic: every number is two single
+  precision floats, the second holding the rounding error of the first,
+  which together carry 48 of a double's 53 bits. The number the term hands
+  the shaders is the single-precision float the CPU device rounds to: on
+  every covered pixel of the brief's frame, which is now exactly the CPU
+  device's frame, and on 126,339 of 126,340 lit values of 1.92's
+  acceptance grid of small and distant lamps (the other is the next
+  float). The card is asked for no arc sine, arc cosine or arc tangent any
+  more. The Area bars of the suite are the bar of every other lamp kind.
+  The write-up, with every table, is `docs-dev/r258/area-double.md`; the
+  tests are `tests/test_r258_area_double.py` (9 tests, 133 checks; every
+  test fails on 1.94.1), registered in `tests/run_all.py`.
+- **How to read this.** Three grades of statement, each marked below.
+  *Simulator*: the strict GLSL front end and its single-precision machine
+  behind `tests/fakedevice`, which is what the suite runs. *Mesa*: OpenGL
+  4.5 on Mesa 25.2.8's llvmpipe, which was on this round's machine; its
+  compiler compiled the lamp's text and then whole material passes and
+  its rasteriser drew them, through a small GLX runner with no Blender in
+  between. It is a real GLSL compiler and optimiser and a software
+  rasteriser. **No hardware card and no Blender were available: nothing
+  here has run on an NVIDIA, AMD or Intel driver, on Blender's Vulkan or
+  Metal backends, or inside Blender.**
+
+#### What draws the CPU device's picture now (Device: GPU)
+
+- **An Area lamp, any shape and size, with shadows off, traced or
+  mapped** (simulator). Seven shapes (a 2 x 1 panel, a 2 x 0.1 strip,
+  squares of 0.5 and 3, a disc, an ellipse, Size 0) under no shadows, a
+  shadow map and traced shadows at 1, 4, 8 and 16 samples: all 42 frames
+  had pixels past 0.0001 on 1.94.1 (4,043 pixels, up to 0.032 for a Size 0
+  lamp) and all 42 are exactly the CPU device's frame now, on every
+  covered pixel. The suite's own rows: "soft-area rays" 0.001209 to
+  0.000000, the mapped soft shadow's Area rows 0.000488, 0.002254 and
+  0.000198 to 0.000000.
+- **Under every light model** (simulator). The brief's lamp and a disc
+  under each of the 59 models: of the 114 frames that shade on the card,
+  50 had a pixel past 0.0001 and none has; the widest is 0.00003.
+- **A small or distant Area lamp.** 1.92 brought these within 0.1% of the
+  lamp's peak, and to 2% of it at a hundred thousand shortest sides away.
+  They are within one single-precision step of the peak at every distance
+  tried, and 998 values in 1,000 are the CPU device's bits at the far end.
+- **Through Mesa's compiler** the lamp's term, given the same point and
+  normal, is the CPU device's bits on all 4,263 receivers of the brief's
+  frame for all six shapes tried, and whole frames are 0.00003 from Device:
+  CPU with no pixel past 0.0001 (they were 0.0003 to 0.047 with 1.94.1's
+  text; a Point lamp is 0.000005 on that driver). What the 0.00003 is, is
+  under "Not right yet": the driver's own `normalize`.
+
+#### Found on the way, and fixed
+
+- **The Translucent light model under an Area lamp was lit as by a point
+  lamp, on Device: GPU.** Sweeping the light models under the brief's lamp
+  found it: 62 from Device: CPU on every lit pixel, on 1.94.1 as before.
+  The model's line of the card's shader read the cosine to the lamp's
+  centre where the CPU device reads what the lamp loop hands it, which for
+  an Area lamp is the lamp's own term, front and back. It reads that now,
+  and the frame is exactly the CPU device's at Translucency 0 and 0.5,
+  under a panel and a disc. For every other lamp kind the two are the same
+  number: a Translucent material under a Point lamp, a Sun and a Spot
+  draws the frame it drew, bit for bit. This one is the statement "in
+  another form on the two roads" that was looked for; it was in one model,
+  not in the lamp.
+- **The README said "a @@CHECKS@@-check suite"** in two places since
+  1.94.0: a count that was never filled in. It says the number.
+
+#### What changes when you update
+
+- **Pictures on Device: CPU do not change.** `core/lights.py` changes in
+  two comments. The 170 CPU-device frames of the round's sweep are the
+  same bits on 1.94.1 and on this release.
+- **Pictures on Device: GPU change where an Area lamp lights them**: in
+  their last bits, to the CPU device's, and outright for a material on the
+  Translucent model, which was wrong. A frame without an Area lamp is the
+  picture it was, bit for bit.
+- **Every material pass compiles once more** after the update: one line of
+  the text all passes share changed (the Translucent model's).
+- **An Area lamp costs the card more.** Two floats per number is about
+  twenty times the arithmetic: on Mesa's software rasteriser the lamp's
+  term alone is 38 ns a pixel for a panel and 142 ns for a round lamp,
+  where it was 2 and 6. Beside the rest of a lit pixel that is the order of
+  the lamp's own traced shadow. It is not measured on a card. A pass under
+  a panel is 4.5 KB more text (61 KB), and a pass under a round lamp 1.8 KB
+  less: its sixteen edges are one loop now.
+- **The Self Test prints one more section**, "AREA LAMP FORM FACTOR": the
+  lamp's term alone, your driver against the CPU, three lamps, and how
+  many values are the CPU's. On Mesa it prints `3072 of 3072` twice and
+  `3071 of 3072` for a Size 0 lamp forty units away.
+- **No setting is new**, no file changes meaning, and no frame that shaded
+  on the card is refused or the reverse. Moving, turning or resizing an
+  Area lamp, or dragging its Distance, still compiles nothing.
+
+#### Not right yet
+
+- **No hardware driver has compiled this.** The pairs are exact only if
+  the compiler leaves their sums in the order written, which the shader
+  asks for with `precise`. Mesa's compiler does, and its results are the
+  simulator's. NVIDIA's, AMD's and Intel's compilers, and Blender's Vulkan
+  road, have not seen the text. A driver that ignores `precise` draws the
+  lamp in single precision again: 0.0000005 of the lamp's peak for an
+  ordinary lamp, measured by taking the word out on Mesa, which is still
+  two hundred times nearer Device: CPU than 1.94.1 was on that driver,
+  because no arc cosine is asked of it. The Self Test's new section says
+  which a driver does, and that section is the report I need.
+- **Gamma.** An Area lamp whose Gamma is not 1 raises its light with the
+  driver's `pow`: the one statement of the lamp's term that is the
+  driver's. Within three single-precision steps of the CPU device's in the
+  simulator and on Mesa; a frame under Gamma 2 is 0.000015 from it. At
+  Gamma 1, the default, there is no `pow`.
+- **The view vector is one step from the CPU device's on a third of the
+  pixels, for every lamp kind** (simulator). The CPU device normalises it
+  twice, the card's shader once. Found here and not changed: it is every
+  pass and every lamp, and the node chains read the same variable where
+  the CPU device hands them the once-normalised vector, so each reader has
+  to be matched to its twin first. It is what is left of a Point lamp's
+  frame (0.000003) and of a highlight under a very bright lamp: two looks
+  of the sweep keep 2 and 3 pixels past 0.0001 for it (0.0004 and
+  0.00025), and two Area lamps together read 0.00006. With the vector
+  normalised twice in the shader, as a probe, every one of those frames
+  is exactly the CPU device's.
+- **A driver's `normalize` is its own.** On Mesa the shading normal is one
+  or two steps from the CPU device's on 248 of 4,263 pixels, and an Area
+  lamp's frame is 0.00003 from Device: CPU for it. With the normal written
+  out the lamp's term inside the pass is the CPU device's bits on every
+  pixel on that driver too. Not changed.
+- **The cost on a card** is not measured.
+- **Five of the seven older faults 1.94.0 listed are still open**, as
+  under 1.94.1.
+- **The 1.89.0 identity pins did not run**, on either release: they need
+  `halcyon-1.89.0.zip` beside the package, which this machine did not have.
+  They say so as 32 failing checks, the same 32 on both.
+
+#### The suite, and the pins that moved
+
+- **Nothing fails that did not fail before.** On 1.94.1 15,990 checks pass
+  and 32 fail (the missing 1.89.0 zip). On this release 16,122 pass and
+  the same 32 lines fail. The two logs were compared check by check:
+  15,961 checks carry the same name in both and not one changed its
+  verdict. The figure printed beside 125 of them moved. 37 went to
+  exactly zero and 10 more came down, every one a row of an Area lamp. 16
+  are a text size that grew inside its bar. 60 are a version string, a
+  pass's name, a timing or an order. Two rose, and are next.
+- **Two figures rose, inside their bars.** A projected texture on an Area
+  lamp, "gobo AREA CLIP CLOSEST transformed": 0.000145 to 0.000149 (bar:
+  no pixel past 0.01), while its bilinear sibling fell from 0.000153 to
+  0.000103. The lamp's term is exact in both; what they hold is the view
+  vector on a highlight pixel and the texture lookup's own last bits, in
+  a frame whose peak is 64. And `test_r254_area_cpu`'s "at 40 units the
+  twin's figures move by under 0.006% of the peak", 0.0007% to 0.0029%:
+  that figure is the twin's distance from the CPU's contour against its
+  distance from the 2.79 arithmetic; the first is zero now, so it reads
+  the 2.79 arithmetic's own error.
+- **Pins made tighter**, each because its number went to zero for the
+  reason it had been set. The Area bar of `test_r254_map_soft` (0.006, now
+  0.0001, as every lamp kind's); the sized-lamp bar of `test_render`
+  (0.006, which "soft-area rays" needed; now 0.0001); and
+  `test_r254_area_contour`, the module that measured the single-precision
+  lamp's rounding, whose bars were shares of the lamp's peak (0.6% and
+  0.1% on the grid, 0.3% and a law in distance over size for far lamps,
+  half an 8-bit code on whole frames) and are one single-precision step
+  of the peak, or 0.00001 of a frame. Its section on the switch between
+  the two arc formulas walks the new arc's table instead. Three checks
+  of `test_r254_area_cpu` and one each of `test_r254_ray_road` and
+  `test_r254_map_gpu` read the new numbers and the new texels.
+- **One check added where a workaround stood.** `test_r254_map_gpu` judged
+  a Size 0 Area lamp under Softness by its shadow term alone, "because its
+  own lighting term differs between the roads". The frame itself is held
+  now: 0.000519 on 1.94.1's engine, 0.000000 here.
+- **One pin made looser.** `test_r254_shader_size` held a sized Area lamp's
+  pass to 12,000 bytes of text above the same lamp at size 0 (it measured
+  11,154). The lamp's term is 4.3 KB more text than the one it replaces,
+  the pass is 15,475 above, and the bar is 16,500. The count of texture
+  fetches beside it stands.
+- **With this release's tests on 1.94.1's engine** the re-pinned checks
+  fail as they should: the three Area rows of the mapped soft shadow,
+  "soft-area rays" (0.001209), the texels, the Size 0 frame.
+- **New: `tests/test_r258_area_double.py`**, 9 tests, 133 checks; all nine
+  tests fail on 1.94.1's engine. With it: 16,122 checks pass, and the same
+  32 fail.
+
 ## [1.94.1] — 2026-12-27
 
 ### The GPU device interpolates with the rasteriser's own third barycentric (R257)

@@ -23437,7 +23437,12 @@ def test_light_sizes_actually_work():
         img, _hit = GSH.simulate(job, g, passes, atlases)
         cov = g.tri >= 0
         err = float(np.abs(img[cov] - cpu[cov][:, :3]).max())
-        check(f'{name}: GPU shades the CPU picture', err < 6e-3,
+        # R258: the bar was 6e-3, which "soft-area rays" needed (0.001209:
+        # the Area lamp's form factor was a float32 walk of the CPU's
+        # float64 contour). It is the CPU's float32 now and the row
+        # reads 0.000000; the sun and the point lamp read 0.000004 and
+        # 0.000003. One bar, the suite's 1e-4
+        check(f'{name}: GPU shades the CPU picture', err < 1e-4,
               f'max {err:.6f}')
 
     parity([Light(type='SUN', direction=(0.3, -0.4, -0.85), energy=3.0,

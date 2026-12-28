@@ -21,6 +21,15 @@ arcs of a Size 0 lamp were noise where the simulator (NumPy's asin) still
 passed. Every proof here runs twice: with the exact functions and with
 the driver's.
 
+R258: the contour is no longer a float32 walk. gpu/material carries each
+of its numbers as a double-float32 pair and calls no asin, acos or atan
+of a driver's (tests/test_r258_area_double.py), so what this module
+measured as rounding is gone: every bar below that held a share of the
+lamp's peak now holds a float32 step of it, the two precisions read the
+same figure, and section E walks the knots of the kit's own arctangent
+where it walked the series / acos switch. Each changed pin says what it
+was.
+
     python -m halcyon.tests.test_r254_area_contour
 """
 import contextlib
@@ -46,6 +55,9 @@ from ..shaders import builtins as BI
 FAILS = []
 f32 = np.float32
 W, H = 96, 72
+#: one float32 step of a value, as a share of it (R258: what an Area
+#: lamp's form factor may differ from the CPU's by, at the lamp's peak)
+STEP = 2.0 ** -23
 
 #: where every lamp of the rig is aimed, and the direction it sits in
 AIM = np.array((0.3, -0.2, 0.0))
@@ -99,12 +111,20 @@ def _lamp(shape, sx, sy=None, dist=6.0, gamma=1.0, roll=0.4, aim=AIM,
     return lt
 
 
+def _text(light, tx=False):
+    """The emitter's text for one lamp: the pass's kit (R258: the
+    double-float32 arithmetic every Area lamp's function calls, emitted
+    once), then the lamp's own function."""
+    consts = {'light_texels': tx}
+    return GM.area_kit(consts) + GM._area_function(0, light, consts)
+
+
 def _contour(light, P, N, fn=None):
     """(front, back) of the emitted hal_area_inp at the receivers, float64:
     the emitter's own text through the GLSL front end, under whatever
     asin / acos the simulator holds right now."""
     if fn is None:
-        fn = GM._area_function(0, light, {'light_texels': False})
+        fn = _text(light)
     src = ('uniform vec3 uP;\nuniform vec3 uN;\nout vec4 Color;\n' + fn
            + 'void main() { vec2 r = hal_area_inp0(uP, uN); '
            'Color = vec4(r.x, r.y, 0.0, 1.0); }\n')
@@ -331,8 +351,9 @@ def test_a_driver_precision_instrument():
 def test_b_contour_grid():
     """DISK / SQUARE / RECTANGLE / ELLIPSE at Size 0 .. 1 from 1 .. 40
     units, lit, grazing and across the horizon: the emitted contour is
-    the CPU's within 0.1% of the lamp's lit peak under either precision
-    (the old contour: 28% exact, 147% with the driver's asin)."""
+    the CPU's within a float32 step of the lamp's lit peak under either
+    precision (R254's float32 edge form: 0.045%; the contour before it:
+    28% exact, 147% with the driver's asin)."""
     P, N = _lit()
     for label, trig in PRECISIONS:
         worst, where, finite, over_bar = 0.0, '', True, 0
@@ -346,25 +367,29 @@ def test_b_contour_grid():
                         e3, _pk, ok3 = _err(lt, *_horizon(lt), peak=pk)
                         e = max(e1, e2, e3)
                         finite = finite and ok1 and ok2 and ok3
-                        over_bar += int(e >= 6e-3)
+                        over_bar += int(e >= STEP)
                         if e > worst:
                             sx, sy = LI.area_lit_sides(lt)
                             worst = e
                             where = f'{shape} {sx:g} x {sy:g} at {dist:g}'
-        check(f'the grid under {label}: every row finite and under the '
-              'deferred bar 6e-3 of the lit peak', finite and over_bar == 0,
+        # R258: the two bars were 6e-3 (the deferred bar) and 0.1% of
+        # the peak, and the worst row measured 0.045%: float32 rounding
+        # of the edge terms. The contour sums pairs now
+        check(f'the grid under {label}: every row finite and within a '
+              'float32 step of the lit peak', finite and over_bar == 0,
               f'{over_bar} of 80 rows over')
-        check(f'the grid under {label}: the worst row is under 0.1% of '
-              'the peak', worst < 1e-3, f'{100 * worst:.4f}% ({where})')
+        check(f'the grid under {label}: the worst row is under 1.2e-7 of '
+              'the peak', worst < STEP, f'{worst:.1e} ({where})')
 
 
 # ------------------------------------------- C. distant lamps and strips
 
 
 def test_c_distant_lamps_and_strips():
-    """What is left is float32 rounding of the edge terms, linear in
-    distance / shortest side: a Size 0 lamp a hundred units away and a
-    strip two hundred units away still draw the CPU's picture."""
+    """A Size 0 lamp a hundred units away and a strip two hundred units
+    away draw the CPU's picture: within a float32 step of the peak, and
+    with no law in distance / shortest side left (R254's float32 edge
+    form left 2e-7 of the peak per unit of that ratio)."""
     P, N = _lit()
     rows = (('SQUARE', 0.0, 0.0, 100.0), ('DISK', 0.0, 0.0, 100.0),
             ('RECTANGLE', 1.0, 0.0, 60.0), ('ELLIPSE', 1.0, 0.0, 60.0),
@@ -381,20 +406,28 @@ def test_c_distant_lamps_and_strips():
                 if e > worst or not ok:
                     worst = e if ok else float('inf')
                     where = f'{shape} {sx:g} x {max(sy, 0.02):g} at {dist:g}'
-        check(f'distant lamps and strips under {label}: under 0.3% of the '
-              'peak (the old contour: 71% .. 218% exact for Size 0 at 100 '
-              'units, 15% .. 24% with the driver\'s asin for the strips '
-              'at 200)', worst < 3e-3, f'{100 * worst:.4f}% ({where})')
-        check(f'...and the error is rounding, linear in distance / '
-              f'shortest side ({label}): under 4e-7 of the peak per unit '
-              'of that ratio', law < 4e-7, f'{law:.2e}')
+        # R258: the bars were 0.3% of the peak and 4e-7 of it per unit
+        # of distance / shortest side (measured 2.1e-7: the float32 walk's
+        # law). A pair has no such law short of a ratio of a hundred
+        # thousand: the worst row is a float32 step or nothing
+        check(f'distant lamps and strips under {label}: within a float32 '
+              'step of the peak (R254: 0.15%; the contour before it 71% '
+              '.. 218% exact for Size 0 at 100 units, 15% .. 24% with the '
+              'driver\'s asin for the strips at 200)', worst < STEP,
+              f'{worst:.1e} ({where})')
+        check(f'...and nothing grows with distance / shortest side '
+              f'({label}): under 1e-10 of the peak per unit of that ratio '
+              '(R254: 2e-7)', law < 1e-10, f'{law:.2e}')
     # Gamma shapes the energy after the contour: the same proof holds
     for gamma in (0.5, 2.0):
         lt = _lamp('DISK', 0.1, 0.1, 20.0, gamma=gamma)
         with fakedevice.driver_trig():
             e, _pk, ok = _err(lt, P, N)
+        # R258: the bar was 1e-3. What is left under Gamma is the pow
+        # (the float32 pow of the CPU's float32 energy)
         check(f'Gamma {gamma}: a small distant disc under the driver\'s '
-              'asin / acos', ok and e < 1e-3, f'{100 * e:.4f}%')
+              'asin / acos, within four float32 steps of the peak',
+              ok and e < 4 * STEP, f'{e:.1e}')
 
 
 # ----------------------------------------------- D. frames through the plan
@@ -437,14 +470,19 @@ def test_d_frames_through_the_plan():
                       False, str(why))
                 continue
             d = np.abs(sim[cov] - cpu[cov][:, :3]).max(axis=1)
+            # R258: the bar was 2e-3 (half a code). 1e-5 is a
+            # four-hundredth of a code; the frames measure 5e-7 to
+            # 1.6e-6, which is the ball's highlight under a view vector
+            # one float32 step from the CPU's (docs-dev/r258: the CPU
+            # normalises it twice, the pass once), not the lamp's term
             check(f'{name}: the GLSL frame is the CPU frame under {label} '
-                  '(deferred bar 6e-3, and under half a code)',
-                  0.3 < top <= 1.0 and float(d.max()) < 2e-3,
-                  f'max {float(d.max()):.6f} = {255 * float(d.max()):.2f} '
+                  '(1e-5 of a frame whose top is 0.8)',
+                  0.3 < top <= 1.0 and float(d.max()) < 1e-5,
+                  f'max {float(d.max()):.2e} = {255 * float(d.max()):.4f} '
                   f'codes, frame top {top:.3f}')
 
 
-# ------------------------------------------- E. no step at the switch
+# ------------------------------------------- E. no step at a knot
 
 
 def _sweep(light, offset, d0, d1, n):
@@ -460,19 +498,24 @@ def _sweep(light, offset, d0, d1, n):
     return d, P, np.tile(-fwd, (n, 1))
 
 
-def _on_series(light, P):
-    """(receivers, edges) bool: which branch each edge's arc takes --
-    True for the series (sine under AREA_ARC_SERIES, cosine positive),
-    False for acos. Float64, from the CPU's own corners."""
+def _knots(light, P):
+    """(receivers, edges) int: which piece of the kit's arctangent each
+    edge's arc is taken from -- the table entry k of atan(k / 16) nearest
+    the smaller-over-larger ratio of its sine and cosine, offset by 100
+    where the two are swapped (an arc past 45 degrees) and by 1000 where
+    the cosine is negative (past 90). Float64, from the CPU's corners."""
     c = LI.area_corners(light)
     out = []
     for a in range(c.shape[0]):
         ua = P - c[a][None, :]
         ub = P - c[(a + 1) % c.shape[0]][None, :]
-        w = np.linalg.norm(ua, axis=1) * np.linalg.norm(ub, axis=1)
-        sn = np.linalg.norm(np.cross(ua, ub), axis=1) / w
-        cs = (ua * ub).sum(axis=1) / w
-        out.append((cs > 0.0) & (sn < GM.AREA_ARC_SERIES))
+        sn = np.linalg.norm(np.cross(ua, ub), axis=1)
+        cs = (ua * ub).sum(axis=1)
+        neg, acs = cs < 0, np.abs(cs)
+        swap = sn > acs
+        t = np.minimum(sn, acs) / np.maximum(np.maximum(sn, acs), 1e-300)
+        k = np.floor(t * GM.AREA_DD_ATAN + 0.5).astype(np.int64)
+        out.append(k + 100 * swap + 1000 * neg)
     return np.stack(out, 1)
 
 
@@ -485,48 +528,32 @@ def _steps(err, switches, w=8):
 
 
 def test_e_no_step_at_the_switch():
-    """The arc is the asin series under a sine of AREA_ARC_SERIES and
-    acos past it. Walking a receiver (or growing the lamp) across the
-    point where edges change branch, GLSL / CPU - 1 shows no step: the
-    two branches agree to float32 rounding there, and to 1e-5 of the
-    value under a driver's acos, whose own error passes through zero
-    near that arc."""
-    check('the switch sits at a sine of 0.4 (an arc of 23.6 degrees)',
-          GM.AREA_ARC_SERIES == 0.4)
-    x = np.linspace(1e-4, GM.AREA_ARC_SERIES, 20001).astype(f32)
-    x2 = (x * x).astype(f32)
-    coef = (1 / 6, 3 / 40, 5 / 112, 35 / 1152, 63 / 2816, 231 / 13312)
-    p = f32(coef[-1])
-    for cf in coef[-2::-1]:
-        p = (f32(cf) + x2 * p).astype(f32)
-    ser = (x * (f32(1.0) + x2 * p)).astype(f32).astype(np.float64)
-    rel = np.abs(ser - np.arcsin(x.astype(np.float64))) \
-        / np.arcsin(x.astype(np.float64))
-    check('the six-term series is the arc to float32 rounding up to the '
-          'switch', float(rel.max()) < 2e-7, f'max relative '
-          f'{float(rel.max()):.2e}')
-    nums = [f32(v) for v in re.findall(r'\d+\.\d+', GM.AREA_ARC_POLY)]
-    check('the emitted polynomial is that series (1, then the six Taylor '
-          'coefficients as float32)',
-          len(nums) == 7 and nums[0] == f32(1.0)
-          and all(nums[i + 1] == f32(cf) for i, cf in enumerate(coef)),
-          GM.AREA_ARC_POLY)
-
+    """R258. The arc was the asin series under a sine of 0.4 and acos past
+    it, and this test walked a receiver (and grew the lamp) across that
+    one switch to show GLSL / CPU - 1 had no step there (1e-6 of the
+    value exact, 4e-5 under a driver's acos). The arc is now the kit's
+    arctangent, a table of atan(k / 16) and a series of what is left: it
+    changes piece at every knot of the table and where sine and cosine
+    swap, and no driver function is in it. The same walks cross those,
+    and the value is the CPU's float32 the whole way, so there is nothing
+    for a step to be made of."""
+    check('the arctangent\'s table has sixteen intervals '
+          '(GM.AREA_DD_ATAN)', GM.AREA_DD_ATAN == 16)
     sweeps = (('a SQUARE of Size 1, the receiver walking away along its '
-               'axis (the four edges change branch together)',
-               'SQUARE', 0.0, 0.6, 4.0),
-              ('a DISK of Size 1, the receiver walking away beside its rim '
-               '(the near edges change branch one after another)',
+               'axis', 'SQUARE', 0.0, 0.6, 4.0),
+              ('a DISK of Size 1, the receiver walking away beside its rim',
                'DISK', 0.45, 0.02, 1.2))
     for name, shape, offset, d0, d1 in sweeps:
         lt = _lamp(shape, 1.0, None, 6.0, roll=0.0)
         d, P, N = _sweep(lt, offset, d0, d1, 3201)
-        br = _on_series(lt, P)
+        br = _knots(lt, P)
         sw = [k for k in range(16, d.size - 16)
               if bool((br[k] != br[k - 1]).any())]
-        check(f'{name}: the sweep crosses the switch', len(sw) >= 1,
-              f'{int((br[1:] != br[:-1]).sum())} edge crossings at '
-              + ', '.join(f'{d[k]:.3f}' for k in sw[:6]) + ' units')
+        check(f'{name}: the sweep crosses knots of the table and both '
+              'swaps', len(sw) >= 8 and bool((br >= 100).any())
+              and bool((br % 1000 < 100).any()),
+              f'{int((br[1:] != br[:-1]).sum())} edge crossings, the first '
+              'at ' + ', '.join(f'{d[k]:.3f}' for k in sw[:6]) + ' units')
         if not sw:
             continue
         cf, _cb = _cpu_contour(lt, P, N)
@@ -534,38 +561,40 @@ def test_e_no_step_at_the_switch():
             with trig():
                 f, _b = _contour(lt, P, N)
             err = (f - cf) / cf
-            exact = trig is contextlib.nullcontext
-            check(f'{name}: no step at any crossing under {label}',
-                  _steps(err, sw) < (1e-6 if exact else 4e-5),
+            # R258: the bars were 1e-6 of the value (exact) and 4e-5
+            # (a driver's acos, whose own error stepped there)
+            check(f'{name}: no step at any crossing under {label}, and '
+                  'the value within a float32 step of the CPU\'s along the '
+                  'whole sweep',
+                  _steps(err, sw) < STEP
+                  and float(np.abs(err).max()) < STEP,
                   f'largest step {_steps(err, sw):.2e} of the value; '
                   f'largest error anywhere on the sweep '
                   f'{float(np.abs(err).max()):.2e}')
 
-    # the same crossing reached by growing the lamp under a still receiver
+    # the same crossings reached by growing the lamp under a still receiver
     sizes = np.linspace(0.8, 1.25, 46)
     errs = {label: [] for label, _t in PRECISIONS}
     side = []
     for size in sizes:
         lt = _lamp('SQUARE', float(size), None, 6.0, roll=0.0)
         _d, P, N = _sweep(lt, 0.0, 2.34, 2.35, 4)
-        side.append(bool(_on_series(lt, P).all()))
+        side.append(tuple(_knots(lt, P)[0]))
         cf, _cb = _cpu_contour(lt, P, N)
-        fn = GM._area_function(0, lt, {'light_texels': False})
+        fn = _text(lt)
         for label, trig in PRECISIONS:
             with trig():
                 f, _b = _contour(lt, P, N, fn=fn)
-            errs[label].append(float(((f - cf) / cf).mean()))
-    sw = [k for k in range(8, sizes.size - 8) if side[k] != side[k - 1]]
+            errs[label].append(float(np.abs((f - cf) / cf).max()))
+    sw = [k for k in range(1, sizes.size) if side[k] != side[k - 1]]
     check('a SQUARE growing from 0.8 to 1.25 under a receiver 2.34 units '
-          'in front of it crosses the switch once', len(sw) == 1,
+          'in front of it changes knot', len(sw) >= 1,
           ', '.join(f'{sizes[k]:.2f}' for k in sw))
     for label, trig in PRECISIONS:
-        if not sw:
-            break
-        exact = trig is contextlib.nullcontext
-        step = _steps(np.asarray(errs[label]), sw)
-        check(f'...with no step in GLSL / CPU - 1 under {label}',
-              step < (1e-6 if exact else 4e-5), f'{step:.2e} of the value')
+        worst = max(errs[label])
+        check(f'...and every size is within a float32 step of the CPU\'s '
+              f'under {label} (the bars were 1e-6 and 4e-5 of the value)',
+              worst < STEP, f'{worst:.2e} of the value')
 
 
 # ------------------------------------------- F. degenerate receivers
@@ -613,35 +642,55 @@ def test_f_degenerate_receivers():
         pk = max(float(cf.max()), float(cb.max()), 1e-30)
         off = max(float(np.abs(f[j:j + 6] - cf).max()),
                   float(np.abs(b[j:j + 6] - cb).max())) / pk
+        # R258: the bar was 2e-3 under the driver's acos (every edge
+        # near 90 degrees ran its acos branch). No acos is asked now
         check(f'{shape}: a hair in front of the face the GLSL is the CPU '
-              'under the driver\'s acos (every edge near 90 degrees: the '
-              'acos branch)', off < 2e-3, f'{off:.2e} of the peak')
+              'to a float32 step of the peak (every edge near 90 degrees: '
+              'where a driver\'s acos was used)', off < STEP,
+              f'{off:.2e} of the peak')
 
 
 # ------------------------------------------------------- G. neutrality
 
 
 def test_g_neutrality():
-    """The emitted Area function holds no asin and no unit corner
-    vector; a frame without an Area lamp holds nothing of it at all;
-    the hal_lights row is the row it was."""
+    """The emitted Area text holds no asin, acos or atan and no unit
+    corner vector; a frame without an Area lamp holds nothing of it at
+    all; the hal_lights row is the row it was."""
     for shape in ('SQUARE', 'DISK'):
         lt = _lamp(shape, 0.5, None, 6.0)
         for tx in (False, True):
-            txt = GM._area_function(0, lt, {'light_texels': tx})
+            txt = _text(lt, tx)
             n_edges = 4 if shape == 'SQUARE' else LI.AREA_DISC_SIDES
-            check(f'{shape} (texels {tx}): no asin, no normalize, one '
-                  'guarded acos per edge',
-                  'asin(' not in txt and 'normalize(' not in txt
-                  and txt.count('acos(clamp(acs, -1.0, 1.0))') == n_edges
-                  and txt.count('? asn * ' + GM.AREA_ARC_POLY) == n_edges)
+            code = re.sub(r'//[^\n]*', '', txt)
+            # R258: the pin was "one guarded acos and one series
+            # polynomial per edge". The arc is the kit's own arctangent,
+            # written once, and an edge is a trip of the lamp's loop
+            check(f'{shape} (texels {tx}): no asin, no acos, no atan, no '
+                  'normalize; one edge term in a loop over the corners',
+                  not re.search(r'(?<![\w_])(asin|acos|atan|normalize)\(',
+                                code)
+                  and txt.count('hal_area_term(qx, qy, qz, ') == 1
+                  and f'for (int c = 0; c < {n_edges}; c++)' in txt
+                  and txt.count('vec2 hal_dd_atan2(') == 1)
     lt = _lamp('SQUARE', 0.0, None, 6.0)
     txt = GM._area_function(0, lt, {'light_texels': False})
-    check('the rectangle\'s corners are the two half-axes\' sums, as the '
-          'CPU winds them (-x-y, -x+y, +x+y, +x-y)',
-          'vec3 ao0 = -hax - hay;' in txt and 'vec3 ao1 = hay - hax;' in txt
-          and 'vec3 ao2 = hax + hay;' in txt
-          and 'vec3 ao3 = hax - hay;' in txt)
+    oh = re.search(r'const vec3 hal_area_oh0\[4\] = vec3\[4\]\((.*)\);',
+                   txt)
+    got = np.array([[float(x) for x in c.split(',')] for c in re.findall(
+        r'vec3\(([^)]*)\)', oh.group(1))], f32) if oh else np.zeros((4, 3))
+    sx, sy = LI.area_lit_sides(lt)
+    hx = np.asarray(lt.area_x, np.float64) * (sx * 0.5)
+    hy = np.asarray(lt.area_y, np.float64) * (sy * 0.5)
+    # R258: the pin read the four sums of two half-axis literals out of
+    # the text (-hax - hay, ...). The corners are a table now, the CPU's
+    # own offsets (area_corners - position), high word and low word
+    check('the rectangle\'s corners are the CPU\'s, as it winds them '
+          '(-x-y, -x+y, +x+y, +x-y)',
+          oh is not None and bool(np.allclose(
+              got, np.stack((-hx - hy, -hx + hy, hx + hy, hx - hy)),
+              rtol=0, atol=1e-9))
+          and bool(np.array_equal(got, GM.area_dd_values(lt)['offs'][0])))
 
     # a frame without an Area lamp: none of the contour's names
     def other():
@@ -656,16 +705,18 @@ def test_g_neutrality():
     if passes is not None:
         text = '\n'.join(str(p[2]) for p in passes)
         check('...and its shaders hold nothing of the Area contour',
-              len(text) > 1000 and 'hal_area_inp' not in text
-              and 'aang' not in text and 'asn' not in text)
+              len(text) > 1000 and 'hal_area_' not in text
+              and 'hal_dd_' not in text)
     st = _settings()
     _job, _g, passes, _atl, why = _plan(
         _scene([_lamp('DISK', 0.5, None, 6.0)], st), st)
     if check('a frame of an Area lamp plans', passes is not None, str(why)):
         text = '\n'.join(str(p[2]) for p in passes)
-        check('...and holds the contour, with no asin in it',
-              'hal_area_inp0' in text and 'aang' in text
-              and 'asin(' not in text.split('hal_area_inp0')[1][:12000])
+        area = text[text.index('vec2 hal_dd_two('):
+                    text.index('hal_area_inp0') + 400]
+        check('...and holds the contour, with no asin and no acos in it',
+              'hal_area_inp0' in text and 'hal_dd_atan2' in area
+              and 'asin(' not in area and 'acos(' not in area)
     check('the hal_lights row keeps its sixteen texels (no channel was '
           'taken)', GM.LIGHT_TEXEL_STRIDE == 16)
 

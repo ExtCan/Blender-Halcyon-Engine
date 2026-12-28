@@ -835,7 +835,12 @@ def test_j_the_gpu_twin():
         # other lamp kinds measure 0.000000 (nine sat at 1e-6 to
         # 1.0e-4). The AREA bar stands: that lamp's own term is not the
         # CPU's bits, with shadows on or off
-        bar = 6e-3 if kind == 'AREA' else 1e-4
+        # R258: the AREA bar was 6e-3 (the three rows read 0.000488,
+        # 0.002254 and 0.000198). That lamp's own term is the CPU's
+        # float32 now -- the contour sums double-float32 pairs
+        # (gpu/material.area_kit) -- and the three rows read 0.000000:
+        # one bar for every lamp kind
+        bar = 1e-4
         check(f'{label}: the simulator shades the CPU picture',
               float(d.max()) < bar and 'hal_sm_blk0' in _sources(passes),
               f'max {float(d.max()):.6f} over {int(cov.sum())} px')

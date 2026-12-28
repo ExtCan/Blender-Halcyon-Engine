@@ -579,9 +579,11 @@ def test_d_ordinary_lamps_are_todays():
 
 def test_e_the_twin_past_the_old_horizon():
     """The GLSL contour against this one where the CPU used to be the
-    less exact road: the twin's own float32 law (about 2e-7 x distance /
-    shortest side) now holds all the way out, under the exact asin /
-    acos and a driver's."""
+    less exact road. R254's twin kept its own float32 law (about 2e-7 x
+    distance / shortest side) all the way out; R258's sums pairs of
+    float32 and is this contour's float32 to a step of the peak at every
+    ratio, under the exact asin / acos and a driver's (it calls
+    neither)."""
     P, N = AC._lit()
     rows = (('SQUARE', 0.0, 0.0, 300.0), ('DISK', 0.0, 0.0, 300.0),
             ('SQUARE', 0.0, 0.0, 600.0), ('DISK', 0.0, 0.0, 600.0),
@@ -600,22 +602,27 @@ def test_e_the_twin_past_the_old_horizon():
                 if e / ratio > law:
                     law = e / ratio
                     where = f'{shape} at a ratio of {ratio:.0f}'
+        # R258: the bar was 4e-7 of the peak per unit of distance /
+        # shortest side (the float32 walk's law; 2.3e-7 measured, 2.2%
+        # of the peak at the far end). The pairs leave a float32 step
         check(f'the twin against the CPU from a ratio of 15 000 to 100 000 '
-              f'under {label}: finite, and under 4e-7 of the peak per unit '
-              'of distance / shortest side (the twin\'s float32 law)',
-              finite and law < 4e-7,
-              f'worst {law:.2e} ({where}); largest {100 * far:.2f}% of '
-              'the peak')
+              f'under {label}: finite, and within a float32 step of the '
+              'peak at every ratio (R254\'s float32 twin: up to 2.2%)',
+              finite and far < 2.0 ** -23,
+              f'largest {far:.1e} of the peak; per unit of ratio '
+              f'{law:.1e} ({where})')
     # the same comparison against the C's arithmetic: the two roads were
     # apart by the CPU's error
     lt = AC._lamp('DISK', 0.0, 0.0, 600.0)
     e_new, _pk, _ok = AC._err(lt, P, N)
     with _c_arithmetic():
         e_old, _pk, _ok = AC._err(lt, P, N)
-    check('a Size 0 disc 600 units away: the two roads are within 1.2% of '
-          'the peak (the twin\'s own rounding), where the C\'s arithmetic '
-          'held them over 5% apart', e_new < 1.2e-2 and e_old > 5e-2,
-          f'{100 * e_new:.2f}% against {100 * e_old:.1f}%')
+    # R258: the first bar was 1.2% of the peak, the float32 twin's own
+    # rounding at this ratio (0.63% measured)
+    check('a Size 0 disc 600 units away: the two roads are within a '
+          'float32 step of the peak, where the C\'s arithmetic held them '
+          'over 5% apart', e_new < 2.0 ** -23 and e_old > 5e-2,
+          f'{e_new:.1e} against {100 * e_old:.1f}%')
     # ...and nearer than that nothing was to be gained: the grid's far
     # column is where it was
     worst = 0.0
@@ -626,6 +633,8 @@ def test_e_the_twin_past_the_old_horizon():
             with _c_arithmetic():
                 e_old, _pk, _ok = AC._err(lt, P, N)
             worst = max(worst, abs(e_new - e_old))
+    # (R258: the twin is this contour's float32 now, so what the figure
+    # holds is the C's own error at 40 units; the bar stands)
     check('at 40 units (the area-contour grid\'s far column) the twin\'s '
           'figures move by under 0.006% of the peak', worst < 6e-5,
           f'{100 * worst:.4f}%')

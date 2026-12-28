@@ -483,8 +483,16 @@ def _generated_frame(src, consts, force_line=False, world_table=False):
 #: and, past the n * STRIDE lamp texels, a TAIL laid out by
 #: `light_tail_layout` (the emitters bake its offsets, which follow the
 #: lamp list's structure and never a value):
-#:   per AREA lamp: the form factor's face -- its two half-axes for a
-#:     rectangle, AREA_DISC_SIDES corner offsets for a round shape;
+#:   per AREA lamp: the form factor's numbers as the CPU has them in
+#:     float64, a high and a low float32 word each (R258,
+#:     `area_face_texels`; the block held the two float32 half-axes of a
+#:     rectangle or a round shape's float32 corner offsets) --
+#:     a0 = (position, LOW word .xyz,  dist^2 / A, low word)
+#:     a1 = (facing direction, low word .xyz,  0: the contour loop's
+#:           start)
+#:     then K corner offsets, high word, and K more, low word (K = 4,
+#:     or AREA_DISC_SIDES for a round shape). The HIGH words of the
+#:     position, the direction and dist^2 / A are texels 0 and 1;
 #:   per MAPPED lamp: MAP_HEAD header texels, then MAP_FACE per face --
 #:     h0 = (origin.xyz,            Bias)
 #:     h1 = (near, extent | an ortho map's texel size,
@@ -548,7 +556,8 @@ def light_tail_layout(lights, shadows, ambient=False):
     for i, light in enumerate(lights):
         if str(getattr(light, 'type', '')).upper() == 'AREA':
             areas[i] = off
-            off += LI.AREA_DISC_SIDES if LI.area_is_disc(light) else 2
+            off += AREA_TAIL_HEAD + 2 * (
+                LI.AREA_DISC_SIDES if LI.area_is_disc(light) else 4)
         m = shadows[i] if shadows is not None and i < len(shadows) else None
         if m is not None and not m.get('ray'):
             maps[i] = off
@@ -557,24 +566,31 @@ def light_tail_layout(lights, shadows, ambient=False):
 
 
 def area_face_texels(light):
-    """The form factor's face as texels, (K, 3) float32: a rectangle's
-    two half-axes (the corners are hp -+ hax -+ hay in the shader), or a
-    round shape's polygon corners as offsets from the lamp's position --
-    the very float32 values `_area_function` bakes as literals."""
+    """One Area lamp's tail block, (AREA_TAIL_HEAD + 2 K, 4) float32:
+    what the form factor's contour reads beyond texels 0 and 1 --
+
+        0        (position, low word .xyz,          dist^2 / A, low word)
+        1        (facing direction, low word .xyz,  0)
+        2 + c    corner c's offset from the position, high word   (c < K)
+        2+K + c  ...and its low word
+
+    K is 4 for a rectangle (area_corners' -x-y, -x+y, +x+y, +x-y) and
+    AREA_DISC_SIDES for a round shape. Every pair is `area_dd_values`'
+    split of the float64 the CPU computes with: high word + low word is
+    that float64 to 48 bits. The very words `_area_function` bakes as
+    literals without a tail. (R258. The block was a rectangle's two
+    float32 half-axes, or a round shape's float32 corner offsets.)"""
     import numpy as np
-    from ..core import lights as LI
-    ax = np.asarray(getattr(light, 'area_x', None)
-                    if getattr(light, 'area_x', None) is not None
-                    else (1.0, 0.0, 0.0), np.float64)
-    ay = np.asarray(getattr(light, 'area_y', None)
-                    if getattr(light, 'area_y', None) is not None
-                    else (0.0, 1.0, 0.0), np.float64)
-    if not LI.area_is_disc(light):
-        sx, sy = LI.area_lit_sides(light)
-        return np.stack([(ax * (sx * 0.5)).astype(np.float32),
-                         (ay * (sy * 0.5)).astype(np.float32)])
-    pos64 = np.asarray(light.position, np.float64)
-    return (LI.area_corners(light) - pos64[None, :]).astype(np.float32)
+    v = area_dd_values(light)
+    oh, ol = v['offs']
+    k = oh.shape[0]
+    out = np.zeros((AREA_TAIL_HEAD + 2 * k, 4), np.float32)
+    out[0, :3] = v['pos'][1]
+    out[0, 3] = v['asz'][1]
+    out[1, :3] = v['dir'][1]
+    out[2:2 + k, :3] = oh
+    out[2 + k:2 + 2 * k, :3] = ol
+    return out
 
 
 def map_texels(meta):
@@ -712,7 +728,7 @@ def pack_light_texels(lights, job=None, shadows=None):
             if tail is not None:
                 _fc = area_face_texels(light)
                 _ab = tail['area'][i]
-                out[0, _ab:_ab + _fc.shape[0], :3] = _fc
+                out[0, _ab:_ab + _fc.shape[0]] = _fc
         if tail is not None and i in tail['map']:
             _mt = map_texels(shadows[i])
             _mb = tail['map'][i]
@@ -1537,166 +1553,361 @@ def lint_declaration_order(src):
     return out
 
 
-#: the Area contour's arc angle (`_area_function`): while an edge's sine
-#: is under this (and its cosine positive) the arc is the asin series
-#: below, past it acos of the cosine. 0.4 is where the six-term series
-#: is still the arc to float32 rounding (1.3e-7 of it; 1.1e-6 at 0.5),
-#: so the two branches meet without a step
-AREA_ARC_SERIES = 0.4
-#: asin(x) / x as a polynomial in x^2 (the emitted `as2`): the Taylor
-#: terms through x^13 -- 1/6, 3/40, 5/112, 35/1152, 63/2816, 231/13312
-AREA_ARC_POLY = ('(1.0 + as2 * (0.16666667 + as2 * (0.075 + as2 * '
-                 '(0.044642857 + as2 * (0.030381944 + as2 * '
-                 '(0.022372159 + as2 * 0.017352764))))))')
+#: R258: the Area contour runs in DOUBLE-FLOAT32 on the card.
+#:
+#: core/lights.area_stokes sums the contour in float64 and casts the
+#: finished energy to float32. The twin of R254 walked the same
+#: statements in float32, and that is the whole of what the two devices
+#: disagreed by (docs-dev/r258/area-double.md): no step of the contour is
+#: ill-conditioned by itself, every one of them rounds -- a few float32
+#: steps on terms of the order of the arc -- and the lamp's Distance^2 / A
+#: and Power then multiply the sum (by 6,000 in the suite's rig, where a
+#: frame sat 1.2e-3 to 5.4e-3 from the CPU's). On a driver the arcs past
+#: 23.6 degrees came from its own acos besides, which is good to an
+#: absolute 1.6e-4 on Mesa: 1e-4 of the lamp's peak.
+#:
+#: A float32 cannot hold the float64 sum, but two can hold 48 of its 53
+#: bits. So every number of the contour is a PAIR, vec2(hi, lo), read as
+#: hi + lo: the lamp's own float64 values arrive as a high and a low word
+#: (`area_dd_values`), and the kit below adds, multiplies, divides and
+#: takes roots of pairs with the error-free transformations (Knuth's
+#: two-sum, Dekker's product over Veltkamp's split), whose low words are
+#: the rounding errors of the high ones, exactly. What each needs of the
+#: driver is correctly rounded +, - and *, which GLSL specifies, and that
+#: the compiler does not "simplify" (a + b) - a into b: every local of
+#: the kit is `precise`. Division and sqrt are the driver's only as first
+#: guesses, corrected with an exact residual. The arc is the kit's own
+#: arctangent -- a table of atan(k / 16) and a short series -- so no
+#: asin, acos or atan of a driver is asked for anything.
+#:
+#: The high word of the finished energy is then the float32 the CPU
+#: casts to, bit for bit, wherever the two sums agree past float32's
+#: 24th bit: the pair is good to 2e-14 of the contour's terms.
+AREA_DD_ATAN = 16
+#: texels an Area lamp's tail block opens with, ahead of its corners
+#: (`area_face_texels`)
+AREA_TAIL_HEAD = 2
+
+
+def _dd_split(v, hi=None):
+    """A float64 array as two float32 arrays (hi, lo) with hi + lo the
+    value to 48 bits: hi is float32(v) (or the float32 given, when a
+    texel already carries one), lo is float32 of what hi left."""
+    import numpy as np
+    v = np.asarray(v, np.float64)
+    hi = v.astype(np.float32) if hi is None else np.asarray(hi, np.float32)
+    return hi, (v - hi.astype(np.float64)).astype(np.float32)
+
+
+def _dd_lit(v):
+    """A float64 as a double-float32 literal, `vec2(hi, lo)`."""
+    hi, lo = _dd_split(v)
+    return f'vec2({_f(float(hi))}, {_f(float(lo))})'
+
+
+def area_dd_values(light):
+    """The float64 numbers core/lights.area_inp lights an Area lamp
+    with, each as a high and a low float32 word: {'pos': the lamp's
+    position, 'dir': its unit facing direction, 'asz': dist^2 / A,
+    'offs': the face's corners as offsets from the position (K, 3)},
+    every value a pair (hi, lo).
+
+    The high words of the first three are the float32 values texels 0
+    and 1 of the lamp have carried since R169 (`pack_light_texels`), so
+    no existing texel moves; the low words are what the float32 cast
+    took off the CPU's float64 value. The offsets are
+    lights.area_corners(light) - position, the very subtraction
+    area_stokes opens with.
+    """
+    import numpy as np
+    from ..core import lights as LI
+    pos64 = np.asarray(light.position, np.float64)
+    d64 = np.asarray(light.direction, np.float64)
+    d64 = d64 / max(float(np.linalg.norm(d64)), 1e-12)          # area_inp's d
+    d32 = np.asarray(light.direction, np.float32)
+    d32 = d32 / max(float(np.linalg.norm(d32)), 1e-9)           # texel 1.xyz
+    dist = max(float(getattr(light, 'decay_end', 25.0)), 1e-6)
+    asz64 = np.float64(dist * dist / LI.area_emit_area(light))
+    offs64 = LI.area_corners(light) - pos64[None, :]
+    return {'pos': _dd_split(pos64), 'dir': _dd_split(d64, d32),
+            'asz': _dd_split(asz64), 'offs': _dd_split(offs64)}
+
+
+def _area_kit_text():
+    """The lamp-independent text of the contour: the double-float32
+    arithmetic, the arctangent, one edge's term and the closing step."""
+    import numpy as np
+    k = AREA_DD_ATAN
+    tab = ', '.join(_dd_lit(np.arctan(np.float64(j) / k))
+                    for j in range(k + 1))
+    return f'''
+// R258: double-float32 arithmetic for the Area contour. A value is
+// vec2(hi, lo), read as hi + lo; every local is precise (the low words
+// are rounding errors a reordered sum would lose).
+vec2 hal_dd_two(float a, float b)
+{{
+    precise float s = a + b;
+    precise float v = s - a;
+    precise float e = (a - (s - v)) + (b - v);
+    return vec2(s, e);
+}}
+vec2 hal_dd_fast(float a, float b)
+{{
+    precise float s = a + b;
+    precise float e = b - (s - a);
+    return vec2(s, e);
+}}
+vec2 hal_dd_prod(float a, float b)
+{{
+    precise float p = a * b;
+    precise float ca = 4097.0 * a;
+    precise float ah = ca - (ca - a);
+    precise float al = a - ah;
+    precise float cb = 4097.0 * b;
+    precise float bh = cb - (cb - b);
+    precise float bl = b - bh;
+    precise float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    return vec2(p, e);
+}}
+vec2 hal_dd_add(vec2 a, vec2 b)
+{{
+    precise vec2 s = hal_dd_two(a.x, b.x);
+    precise float e = s.y + (a.y + b.y);
+    return hal_dd_fast(s.x, e);
+}}
+vec2 hal_dd_sub(vec2 a, vec2 b)
+{{
+    precise vec2 s = hal_dd_two(a.x, -b.x);
+    precise float e = s.y + (a.y - b.y);
+    return hal_dd_fast(s.x, e);
+}}
+vec2 hal_dd_mul(vec2 a, vec2 b)
+{{
+    precise vec2 p = hal_dd_prod(a.x, b.x);
+    precise float e = p.y + (a.x * b.y + a.y * b.x);
+    return hal_dd_fast(p.x, e);
+}}
+vec2 hal_dd_mulf(vec2 a, float b)
+{{
+    precise vec2 p = hal_dd_prod(a.x, b);
+    precise float e = p.y + a.y * b;
+    return hal_dd_fast(p.x, e);
+}}
+vec2 hal_dd_div(vec2 a, vec2 b)
+{{
+    precise float q1 = a.x / b.x;
+    precise vec2 r = hal_dd_sub(a, hal_dd_mulf(b, q1));
+    precise float q2 = r.x / b.x;
+    return hal_dd_fast(q1, q2);
+}}
+vec2 hal_dd_sqrt(vec2 a)
+{{
+    precise float x = sqrt(a.x);
+    precise vec2 r = hal_dd_sub(a, hal_dd_prod(x, x));
+    precise float d = (x > 0.0) ? r.x / (x + x) : 0.0;
+    return hal_dd_fast(x, d);
+}}
+const vec2 hal_dd_at[{k + 1}] = vec2[{k + 1}]({tab});
+// the angle of (x, y) for y >= 0, in [0, pi]: the nearest atan(k / {k})
+// of the table and the series of what is left (under 1 / {2 * k})
+vec2 hal_dd_atan2(vec2 y, vec2 x)
+{{
+    bool ng = x.x < 0.0;
+    precise vec2 ax = ng ? -x : x;
+    bool sw = y.x > ax.x;
+    precise vec2 nu = sw ? ax : y;
+    precise vec2 de = sw ? y : ax;
+    float kf = (de.x > 0.0) ? floor(nu.x / de.x * {_f(float(k))} + 0.5) : 0.0;
+    int ki = clamp(int(kf), 0, {k});
+    precise float t0 = float(ki) * {_f(1.0 / k)};
+    precise vec2 r = hal_dd_div(hal_dd_sub(nu, hal_dd_mulf(de, t0)), hal_dd_add(de, hal_dd_mulf(nu, t0)));
+    r = (de.x > 0.0) ? r : vec2(0.0);
+    precise vec2 z = hal_dd_mul(r, r);
+    precise float tl = ((z.x * z.x) * z.x) * (-0.142857143 + z.x * 0.111111111);
+    precise vec2 s = hal_dd_mul(z, hal_dd_add({_dd_lit(-1.0 / 3.0)}, hal_dd_mul(z, {_dd_lit(0.2)})));
+    s = hal_dd_add(s, vec2(tl, 0.0));
+    precise vec2 a = hal_dd_add(hal_dd_at[ki], hal_dd_add(r, hal_dd_mul(r, s)));
+    a = sw ? hal_dd_sub({_dd_lit(np.pi / 2.0)}, a) : a;
+    a = ng ? hal_dd_sub({_dd_lit(np.pi)}, a) : a;
+    return a;
+}}
+// one edge of the contour (lights.area_stokes' loop body): the arc
+// between two corners as the point sees them, times the normal's share
+// of the edge plane's normal. q = P - position; oa, ob the corners'
+// offsets, high and low words
+vec2 hal_area_term(vec2 qx, vec2 qy, vec2 qz, vec3 oah, vec3 oal, vec3 obh, vec3 obl, vec3 N)
+{{
+    precise vec2 ax = hal_dd_sub(qx, vec2(oah.x, oal.x));
+    precise vec2 ay = hal_dd_sub(qy, vec2(oah.y, oal.y));
+    precise vec2 az = hal_dd_sub(qz, vec2(oah.z, oal.z));
+    precise vec2 bx = hal_dd_sub(qx, vec2(obh.x, obl.x));
+    precise vec2 by = hal_dd_sub(qy, vec2(obh.y, obl.y));
+    precise vec2 bz = hal_dd_sub(qz, vec2(obh.z, obl.z));
+    precise vec2 ex = hal_dd_sub(vec2(obh.x, obl.x), vec2(oah.x, oal.x));
+    precise vec2 ey = hal_dd_sub(vec2(obh.y, obl.y), vec2(oah.y, oal.y));
+    precise vec2 ez = hal_dd_sub(vec2(obh.z, obl.z), vec2(oah.z, oal.z));
+    precise vec2 cx = hal_dd_sub(hal_dd_mul(ey, az), hal_dd_mul(ez, ay));
+    precise vec2 cy = hal_dd_sub(hal_dd_mul(ez, ax), hal_dd_mul(ex, az));
+    precise vec2 cz = hal_dd_sub(hal_dd_mul(ex, ay), hal_dd_mul(ey, ax));
+    precise vec2 cl = hal_dd_sqrt(hal_dd_add(hal_dd_add(hal_dd_mul(cx, cx), hal_dd_mul(cy, cy)), hal_dd_mul(cz, cz)));
+    precise vec2 dt = hal_dd_add(hal_dd_add(hal_dd_mul(ax, bx), hal_dd_mul(ay, by)), hal_dd_mul(az, bz));
+    precise vec2 w = hal_dd_add(hal_dd_add(hal_dd_mulf(cx, -N.x), hal_dd_mulf(cy, -N.y)), hal_dd_mulf(cz, -N.z));
+    precise vec2 tm = hal_dd_mul(hal_dd_atan2(cl, dt), hal_dd_div(w, cl));
+    return (cl.x > 0.0) ? tm : vec2(0.0);
+}}
+// q = P - position, each axis a pair: the subtraction of the high words
+// is exact, the low word comes off its error
+vec2 hal_area_q(float p, float hi, float lo)
+{{
+    precise vec2 s = hal_dd_two(p, -hi);
+    precise float e = s.y - lo;
+    return hal_dd_fast(s.x, e);
+}}
+// what area_inp does with the finished sum: the facing test (behind the
+// lamp's plane nothing arrives), dist^2 / A, and both sides off one sign
+vec2 hal_area_close(vec2 qx, vec2 qy, vec2 qz, vec2 fac, vec2 dx, vec2 dy, vec2 dz, vec2 asz)
+{{
+    precise vec2 fr = hal_dd_add(hal_dd_add(hal_dd_mul(qx, dx), hal_dd_mul(qy, dy)), hal_dd_mul(qz, dz));
+    precise vec2 sc = hal_dd_mul(fac, asz);
+    float afront = (fr.x >= 0.0) ? 1.0 : 0.0;
+    return vec2(max(sc.x, 0.0), max(-sc.x, 0.0)) * afront;
+}}
+'''
+
+
+#: the texel road's contour, ONE function a pass however many Area lamps
+#: it lights: `lb` is the lamp's first texel, `ab` its tail block
+#: (`area_face_texels`), `nc` its corner count. The loop starts at a zero
+#: read from the block, so a compiler that writes out loops of a known
+#: trip count does not write this one out sixteen times (gpu/softmap's
+#: rule: the text a driver compiles is what is inlined, not what is
+#: written)
+AREA_TX_TEXT = '''
+vec2 hal_area_tx(vec3 P, vec3 N, int lb, int ab, int nc)
+{
+    vec4 t0 = hal_ltex(lb);
+    vec4 t1 = hal_ltex(lb + 1);
+    vec4 h0 = hal_ltex(ab);
+    vec4 h1 = hal_ltex(ab + 1);
+    precise vec2 qx = hal_area_q(P.x, t0.x, h0.x);
+    precise vec2 qy = hal_area_q(P.y, t0.y, h0.y);
+    precise vec2 qz = hal_area_q(P.z, t0.z, h0.z);
+    precise vec2 fac = vec2(0.0);
+    int c0 = int(h1.w);
+    for (int c = c0; c < nc; c++) {
+        int cb = (c + 1 < nc) ? c + 1 : c0;
+        fac = hal_dd_add(fac, hal_area_term(qx, qy, qz, hal_ltex(ab + 2 + c).xyz, hal_ltex(ab + 2 + nc + c).xyz, hal_ltex(ab + 2 + cb).xyz, hal_ltex(ab + 2 + nc + cb).xyz, N));
+    }
+    return hal_area_close(qx, qy, qz, fac, vec2(t1.x, h1.x), vec2(t1.y, h1.y), vec2(t1.z, h1.z), vec2(t1.w, h0.w));
+}
+'''
+
+
+def area_kit(consts):
+    """The text every Area lamp's function of a pass calls, emitted ONCE
+    ahead of them (`_area_function` emits the lamp's own few lines): the
+    double-float32 kit, and on the texel road the shared contour that
+    reads a lamp's block of hal_lights."""
+    use_tx = bool(consts.get('light_texels', True))
+    tail = consts.get('light_tail') if use_tx else None
+    return _area_kit_text() + (AREA_TX_TEXT if tail is not None else '')
 
 
 def _area_function(i, light, consts):
     """vec2 hal_area_inp{i}(P, N): BI's area lamp energy, both sides.
 
     The GLSL twin of lights.area_inp -- ONE Stokes contour over the
-    rectangle's corners, front and flipped-normal energies read off
-    its sign (the sum is linear in the normal).
+    face's corners, front and flipped-normal energies read off its sign
+    (the sum is linear in the normal) -- in the CPU's own arithmetic as
+    closely as a card has it (R258). With q = P - position and u_c = q -
+    o_c for the corner OFFSETS o_c, each edge is area_stokes' loop body:
 
-    The C could afford acos of the dot of two unit vectors because
-    area_lamp_energy ran in doubles. In float32 nothing here may be
-    built from the DIFFERENCE of two unit vectors: seen from far away
-    the corners' directions agree in every digit but the last few, and
-    the contour's terms -- each of order side / distance -- cancel to
-    (side / distance)^2. So each edge is taken from the exact edge
-    vector e = o_b - o_a between two corner OFFSETS (small numbers,
-    exact to an ulp of the face, not of the distance). With q = P - hp
-    and u_c = q - o_c (so u_b = u_a - e):
+        cr   = cross(o_b - o_a, u_a)                = u_a x u_b
+        arc  = atan2(|cr|, dot(u_a, u_b))
+        fac += arc * dot(-N, cr) / |cr|
 
-        u_a x u_b = cross(e, u_a)
-        sin(arc)  = |u_a x u_b| / (|u_a| |u_b|)
-        cos(arc)  = dot(u_a, u_b) / (|u_a| |u_b|)
+    and then area_inp's tail: the facing test, dist^2 / A, the Gamma
+    pow. Every number is a double-float32 pair (see AREA_DD_ATAN above
+    and `area_kit`, whose functions this one calls): the lamp's float64
+    position, direction, dist^2 / A and corner offsets arrive as a high
+    and a low word (`area_dd_values`), P and N are the float32 the CPU
+    widens. No acos, asin or atan of a driver is called.
 
-    (q - o_c rounds to an ulp of its own result when the point is near
-    the corner and to an ulp of q otherwise, which is the precision q
-    arrives with.) The arc is the asin SERIES of the sine
-    (AREA_ARC_POLY) while the sine is under AREA_ARC_SERIES and the
-    cosine positive, acos of the cosine otherwise. No driver asin /
-    acos ever sees a small argument -- a driver builds asin as pi/2 -
-    sqrt(1 - x) * poly, good to an absolute 4e-4 and so to nothing at
-    all for an arc of 1e-4 (tests/fakedevice.driver_trig is that
-    formula for the simulator). What is left is float32 rounding of
-    the edge terms, about 2e-7 x distance / shortest side of the peak:
-    0.04% for a Size 0 lamp (0.02 units) at 40 units, where the old
-    form -- 2 * asin(|a - b| / 2) on normalised corner vectors a, b --
-    was 12% (square) to 28% (disc) off in the simulator and 91% to
-    147% with a driver's asin.
+    The ONE statement left to the driver is the Gamma pow of a lamp
+    whose Gamma is not 1: the CPU raises its float64 energy and casts,
+    the card raises the float32. A lamp at Gamma 1 emits no pow.
 
-    Corners derive in-shader from the texel POSITION plus half-extent
-    offsets, so dragging the lamp re-uploads a texel; the facing
-    direction and the dist^2/(sx*sy) normalisation ride texel 1
-    (pack_light_texels), so Distance drags stay recompile-free too.
-    R254: the offsets and Gamma are texels as well under a plan
-    (consts['light_tail']); what recompiles is the SHAPE (a rectangle's
-    four corners or a round shape's polygon) and whether the Gamma pow
-    exists at all.
+    R254's twin took the same edge form in float32 (a series for the
+    arc's sine under 0.4, acos past it): about 2e-7 x distance / shortest
+    side of the lamp's peak in the simulator, and the driver's acos on
+    top wherever an edge subtends more than 23.6 degrees. That text is
+    kept, as what it was, in tests/test_r258_area_double.py.
+
+    What is a literal and what is a texel is as it was. Under a plan
+    with the tail (consts['light_tail']) every VALUE is fetched -- the
+    position, direction and dist^2 / A from texels 0 and 1, their low
+    words, the corners and Gamma from the lamp's block and texel 13.y --
+    so a moved, turned, resized lamp or a dragged Distance re-uploads
+    texels, and the lamp's own text is three lines around a call of the
+    pass's one `hal_area_tx`. What recompiles is the SHAPE (four corners
+    or a round shape's polygon) and whether the Gamma pow exists at all.
+    Without the tail the same float32 words bake as literals.
     """
-    import numpy as np
     from ..core import lights as LI
     use_tx = bool(consts.get('light_texels', True))
-    ax = np.asarray(getattr(light, 'area_x', None)
-                    if getattr(light, 'area_x', None) is not None
-                    else (1.0, 0.0, 0.0), np.float64)
-    ay = np.asarray(getattr(light, 'area_y', None)
-                    if getattr(light, 'area_y', None) is not None
-                    else (0.0, 1.0, 0.0), np.float64)
-    # the sides the CPU's contour is built from (never under
-    # lights.AREA_MIN_SIDE): the rectangle's half-axes below and the
-    # dist^2 / A texel must describe the SAME face
-    sx, sy = LI.area_lit_sides(light)
-    hx = (ax * (sx * 0.5)).astype(np.float32)
-    hy = (ay * (sy * 0.5)).astype(np.float32)
-    disc = LI.area_is_disc(light)
-    if use_tx:
-        pos = _lref(i, 0, 'xyz')
-        vdir = _lref(i, 1, 'xyz')
-        asize = _lref(i, 1, 'w')
-    else:
-        d = np.asarray(light.direction, np.float32)
-        d = d / max(float(np.linalg.norm(d)), 1e-9)
-        dist = max(float(getattr(light, 'decay_end', 25.0)), 1e-6)
-        pos = _v3(light.position)
-        vdir = _v3(d)
-        asize = _f(dist * dist / LI.area_emit_area(light))
     k = float(getattr(light, 'area_gamma', 1.0) or 1.0)
-    # R254: the face itself -- the two half-axes, a round shape's
-    # corner offsets -- and Gamma ride hal_lights when the plan laid
+    # R254: the face itself and Gamma ride hal_lights when the plan laid
     # out the tail (`area_face_texels`, texel 13.y): an Area lamp's
     # Size, turn or Gamma drag re-uploads texels. Without the tail the
     # same float32 values bake as the literals below
     tail = consts.get('light_tail') if use_tx else None
     ab = tail['area'].get(i) if tail is not None else None
     k_x = _lref(i, 13, 'y') if ab is not None else _f(k)
-    L = [f'vec2 hal_area_inp{i}(vec3 P, vec3 N)',
-         '{',
-         f'    vec3 hp = {pos};']
-    if not disc:
-        # area_lamp_vectors' corner order: -x-y, -x+y, +x+y, +x-y
-        if ab is not None:
-            L += [f'    vec3 hax = hal_ltex({ab}).xyz;',
-                  f'    vec3 hay = hal_ltex({ab + 1}).xyz;']
-        else:
-            L += [f'    vec3 hax = {_v3(hx)};',
-                  f'    vec3 hay = {_v3(hy)};']
-        L += ['    vec3 ao0 = -hax - hay;',
-              '    vec3 ao1 = hay - hax;',
-              '    vec3 ao2 = hax + hay;',
-              '    vec3 ao3 = hax - hay;']
-        nc = 4
+    nc = LI.AREA_DISC_SIDES if LI.area_is_disc(light) else 4
+    L = []
+    if ab is not None:
+        L += [f'vec2 hal_area_inp{i}(vec3 P, vec3 N)',
+              '{',
+              f'    vec2 r = hal_area_tx(P, N, {i * LIGHT_TEXEL_STRIDE}, '
+              f'{ab}, {nc});']
     else:
-        # R225: the round shapes' equal-area polygon (lights.
-        # area_corners), each corner an OFFSET from the texel
-        # position so the lamp still drags recompile-free
-        pos64 = np.asarray(light.position, np.float64)
-        offs = (LI.area_corners(light) - pos64[None, :]).astype(np.float32)
-        nc = offs.shape[0]
-        for c in range(nc):
-            off_x = f'hal_ltex({ab + c}).xyz' if ab is not None \
-                else _v3(offs[c])
-            L.append(f'    vec3 ao{c} = {off_x};')
-    L += [
-         # BI shades with normals flipped along the view ray; the
-         # contour sees the normal bare, so -N is the C's own frame
-         # (core/lights.area_inp has the derivation and the compiled
-         # proof)
-         '    vec3 avn = -N;',
-         '    float fac = 0.0;',
-         '    vec3 aq = P - hp;',
-         '    vec3 ae; vec3 acr; float acl; float aw; float asn; float acs;',
-         '    float as2; float aang;']
-    # each corner's vector to the point, and its length (the two
-    # lengths of an edge's ends scale its sine and cosine)
-    for c in range(nc):
-        L += [f'    vec3 au{c} = aq - ao{c};',
-              f'    float al{c} = length(au{c});']
-    for a in range(nc):
-        b = (a + 1) % nc
-        L += [f'    ae = ao{b} - ao{a};',
-              # u_a x u_b = e x u_a, from the exact edge: no unit vector
-              # is ever subtracted from another
-              f'    acr = cross(ae, au{a});',
-              '    acl = max(length(acr), 1e-30);',
-              f'    aw = max(al{a} * al{b}, 1e-30);',
-              '    asn = acl / aw;',
-              f'    acs = dot(au{a}, au{b}) / aw;',
-              '    as2 = asn * asn;',
-              f'    aang = (acs > 0.0 && asn < {_f(AREA_ARC_SERIES)}) '
-              f'? asn * {AREA_ARC_POLY} : acos(clamp(acs, -1.0, 1.0));',
-              '    fac += aang * (dot(avn, acr) / acl);']
-    L += [f'    float afront = (dot(P - hp, {vdir}) >= 0.0) '
-          '? 1.0 : 0.0;',
-          f'    float aas = {asize};',
-          '    float af = max(fac, 0.0) * aas;',
-          '    float ab = max(-fac, 0.0) * aas;']
+        v = area_dd_values(light)
+        (ph, pl), (dh, dl) = v['pos'], v['dir']
+        (zh, zl), (oh, ol) = v['asz'], v['offs']
+        # the corners' offsets in area_corners' own winding (a
+        # rectangle's -x-y, -x+y, +x+y, +x-y; a round shape's polygon),
+        # high and low words
+        L += [f'const vec3 hal_area_oh{i}[{nc}] = vec3[{nc}]('
+              + ', '.join(_v3(o) for o in oh) + ');',
+              f'const vec3 hal_area_ol{i}[{nc}] = vec3[{nc}]('
+              + ', '.join(_v3(o) for o in ol) + ');',
+              f'vec2 hal_area_inp{i}(vec3 P, vec3 N)',
+              '{',
+              '    vec3 hp = ' + (_lref(i, 0, 'xyz') if use_tx
+                                  else _v3(ph)) + ';',
+              f'    vec3 hpl = {_v3(pl)};',
+              '    vec3 hd = ' + (_lref(i, 1, 'xyz') if use_tx
+                                  else _v3(dh)) + ';',
+              f'    vec3 hdl = {_v3(dl)};',
+              '    precise vec2 qx = hal_area_q(P.x, hp.x, hpl.x);',
+              '    precise vec2 qy = hal_area_q(P.y, hp.y, hpl.y);',
+              '    precise vec2 qz = hal_area_q(P.z, hp.z, hpl.z);',
+              '    precise vec2 fac = vec2(0.0);',
+              f'    for (int c = 0; c < {nc}; c++) {{',
+              f'        int cb = (c + 1 < {nc}) ? c + 1 : 0;',
+              f'        fac = hal_dd_add(fac, hal_area_term(qx, qy, qz, '
+              f'hal_area_oh{i}[c], hal_area_ol{i}[c], hal_area_oh{i}[cb], '
+              f'hal_area_ol{i}[cb], N));',
+              '    }',
+              '    vec2 r = hal_area_close(qx, qy, qz, fac, '
+              'vec2(hd.x, hdl.x), vec2(hd.y, hdl.y), vec2(hd.z, hdl.z), '
+              'vec2(' + (_lref(i, 1, 'w') if use_tx else _f(float(zh)))
+              + f', {_f(float(zl))}));']
     if abs(k - 1.0) > 1e-9:
         # pow(0, k) is undefined territory on real drivers
-        L += [f'    af = (af > 0.0) ? pow(af, {k_x}) : 0.0;',
-              f'    ab = (ab > 0.0) ? pow(ab, {k_x}) : 0.0;']
-    L += ['    return vec2(af, ab) * afront;',
+        L += [f'    r.x = (r.x > 0.0) ? pow(r.x, {k_x}) : 0.0;',
+              f'    r.y = (r.y > 0.0) ? pow(r.y, {k_x}) : 0.0;']
+    L += ['    return r;',
           '}']
     return '\n'.join(L) + '\n'
 
@@ -6370,6 +6581,11 @@ def assemble_frame(graph, mat_id, model_index, bake, lights, consts,
             if _area_lights and bool(consts.get('light_texels', True)) \
                     and not ltex_proto:
                 shadow_fns.append('vec4 hal_ltex(int t);\n')
+            if _area_lights:
+                # R258: the double-float32 kit (and the texel road's
+                # one shared contour) ONCE, ahead of the lamps' own
+                # few lines
+                shadow_fns.append(area_kit(consts))
             for i, _al in _area_lights:
                 shadow_fns.append(_area_function(i, _al, consts))
     # the per-triangle auxiliary texture: STORED face normals + the

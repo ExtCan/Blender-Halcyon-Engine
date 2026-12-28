@@ -295,8 +295,17 @@ def test_a_the_text_is_bounded():
           p1 <= p0 + 64, f'{p0} -> {p1} sites')
     check('...and no more than 10,000 bytes', b1 <= b0 + 10000,
           f'{b0} -> {b1} bytes')
-    check('an AREA lamp the same', a1 <= p0 + 80 and ab1 <= b0 + 12000,
-          f'{a1} sites, {ab1} bytes')
+    # R258: the byte bar was 12,000 above the size-0 pass (11,154
+    # measured, and 155 sites). An Area lamp's form factor is the
+    # double-float32 kit now: 6.8 KB of text with the shared contour,
+    # written once a pass however many Area lamps it lights, where a
+    # rectangle's float32 contour was 2.5 KB. The pass is 15,475 bytes
+    # above the size-0 pass and 158 sites: the site bar stands, the byte
+    # bar is 16,500
+    check('an AREA lamp the same (and the 4.3 KB its form factor\'s text '
+          'grew by: no more than 16,500 bytes)',
+          a1 <= p0 + 80 and ab1 <= b0 + 16500,
+          f'{a1} sites, {ab1} bytes ({ab1 - b0} above the size-0 pass)')
     # (the tree before: 5,704 sites and 24,568 bytes for the second lamp)
     check('a second lamp of the same structure adds no more than 48 fetch '
           'sites and 1,500 bytes',

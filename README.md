@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its @@CHECKS@@-check test suite.
+without Blender for its 16,154-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-@@CHECKS@@-check suite that runs without Blender · about 159,000 lines
-of Python and NumPy (289,000 with the tests), no compiled dependencies.
+16,154-check suite that runs without Blender · about 160,000 lines
+of Python and NumPy (291,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -1962,7 +1962,14 @@ to the rasteriser's own three barycentrics -- the pack, the compute kernel's
 ids image byte for byte against it, the real-time road's geometry pass --
 and holds the looks that differed for want of it (Vertex Snapping with an
 image texture, a filtered texture under a corner-rate combine, a painted
-layer on a Principled Metallic) to the CPU device's frame.
+layer on a Principled Metallic) to the CPU device's frame. One holds
+1.94.2: `tests/test_r258_area_double.py` holds an Area lamp's form factor
+on the driver road to the float32 the CPU device computes -- the
+double-float32 arithmetic against exact rationals, the contour value by
+value over shapes, sizes and distances, the frames, the lamp's texels, the
+emitted text -- keeps 1.92's float32 contour beside it as what it was, and
+holds the Translucent light model under an Area lamp to the CPU device's
+frame.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2412,6 +2419,12 @@ holds for 1.92's lamp shaders -- the per-receiver soft shadow of a lamp with a
 size and the Area lamp's contour: llvmpipe compiled and drew them, no hardware
 driver has.
 
+1.94.2's Area contour ran on Mesa llvmpipe as well, though not through
+Blender: its text, and then whole material passes, were compiled by Mesa
+25.2.8 and drawn into a float target by a small GLX runner
+(`docs-dev/r258/area-double.md` has it). No hardware driver has compiled
+it.
+
 Not run on any driver, hardware or software: 1.93's Real-Time Navigation and
 its Principled emitter, and 1.94's Principled maps. The rounds that wrote
 them had neither Blender nor a graphics card, so every statement about them
@@ -2683,7 +2696,7 @@ is the fastest way to tell me what happened.
   through an instanced collection are read live at every F12.
 
 **Real-Time Navigation and Blender's own materials carry open items too
-(1.93, 1.94, 1.94.1).**
+(1.93, 1.94, 1.94.1, 1.94.2).**
 
 - **No driver has drawn the real-time road.** What a card can still say: its
   fill rule against the CPU's on shared edges, the depth precision left after
@@ -2741,15 +2754,35 @@ is the fastest way to tell me what happened.
   bits are the driver's own, as always: the Self Test's compute section
   prints on how many pixels its barycentrics differ from the CPU
   rasteriser's in any bit, and that line is the report I need.
-- **An Area lamp's own lighting differs from Device: CPU at the 0.001
-  level** on one or two covered pixels in a hundred, on the simulator, with
-  shadows on or off: the lamp term's own arithmetic, older than 1.94.1 and
-  inside the suite's bar of 0.006. The pixels where it shows change with
-  the last bits it is handed, so 1.94.1 moved its figures both ways (of
-  the suite's Area-lamp rows that moved, 24 came closer and 13 rose, the
-  largest from 0.0006 to 0.0012). Point, Spot and Sun lamps are within
-  0.00001 of it in the same tests. The measurements for both items are in
-  `docs-dev/r257/barycentric.md`.
+- **An Area lamp's light on Device: GPU is the CPU device's since 1.94.2,
+  and no hardware driver has drawn it.** It differed at the 0.001 level
+  (the float32 rounding of the lamp's form factor, times the lamp's
+  Distance and Power); the form factor now runs in double-float32 on the
+  card and is the float32 the CPU device computes, so a frame under an
+  Area lamp with shadows off, traced or mapped is exactly the CPU device's
+  frame on the simulator. Four things are open. (1) The pairs are exact
+  only if the driver's compiler leaves their sums as written, which the
+  shader asks for with `precise`: Mesa's compiler does (measured through
+  llvmpipe, where the lamp's term is the CPU device's bits), and no
+  hardware driver has compiled the text. One that ignores `precise` draws
+  the lamp in float32 again, 0.0000005 of its peak from the CPU device's.
+  The Self Test's "AREA LAMP FORM FACTOR" section prints which, and that
+  section is the report I need. (2) A lamp whose Gamma is not 1 raises its
+  light with the driver's `pow` (0.000015 from Device: CPU under Gamma 2).
+  (3) It costs the card about twenty times the arithmetic the float32
+  form did (38 ns a pixel for a panel and 142 ns for a round lamp on Mesa's
+  software rasteriser); it is not measured on a card. (4) On Mesa a whole
+  frame is 0.00003 from Device: CPU, which is that driver's own
+  `normalize` on the shading normal, for any lamp kind.
+- **The view vector on Device: GPU is one float step from the CPU
+  device's on a third of the pixels**, for every lamp kind, on the
+  simulator: the CPU device normalises it twice, the frame pass once.
+  Found in 1.94.2's testing and not changed (the node chains read the same
+  variable, where the CPU device hands them the once-normalised vector).
+  It is what is left of a Point lamp's frame (0.000003), and under a very
+  bright lamp a highlight pixel can pass 0.0001 for it: two of the 168
+  Area-lamp looks swept keep 2 and 3 such pixels (0.0004 and 0.00025).
+  The measurements for both items are in `docs-dev/r258/area-double.md`.
 - **A Max Composite with an empty Base draws another picture on Device: GPU,
   master shaders included.** Found in 1.93's testing and not changed: two Mix
   layers of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from
@@ -2870,8 +2903,14 @@ the polygon's corners. Since 1.92 that twin takes each edge of the contour
 from exact edge vectors, with no asin of a small arc left for a driver to
 round, so a small or distant Area lamp is the CPU device's picture on a real
 driver too: a Size 0 disc 40 units away was drawn with grain, 197 codes off,
-and is within one code (measured on Mesa llvmpipe). What remains is float32
-rounding: 0.1 % of the lamp's peak for a Size 0 lamp 100 units away.
+and is within one code (measured on Mesa llvmpipe). What remained was
+float32 rounding, 0.1 % of the lamp's peak for a Size 0 lamp 100 units
+away, and since 1.94.2 that is gone as well: the twin sums the contour in
+double-float32 (two floats a number, 48 bits), calls no arc function of the
+driver's at all, and hands the shaders the float32 the CPU device computes.
+A frame under an Area lamp is the CPU device's frame at the bar of every
+other lamp kind (*Known limitations* has what a hardware driver still has
+to say about it).
 
 **An Area lamp's Power is Blender's watts (1.92).** A new Area lamp is as
 bright as the same lamp in EEVEE or Cycles: its **Power Units** row (Light
@@ -3482,6 +3521,9 @@ halcyon/
     test_r256_principled.py
                  and 1.94.1's: the G-buffer's third barycentric:
     test_r257_barycentric.py
+                 and 1.94.2's: an Area lamp's form factor, the CPU's
+                 arithmetic on the driver:
+    test_r258_area_double.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)
