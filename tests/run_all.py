@@ -93,6 +93,11 @@ def run_tests():
     from . import test_r255_realtime
     # R255: the Principled BSDF on the driver; blends of shader nodes
     from . import test_r255_principled
+    # R255: a scatter tree and the SDF face frame are read by the
+    # material's place; the exporter numbers what it exports
+    from . import test_r255_material_place
+    # R255: the DS shininess table at a point whose level is no number
+    from . import test_r255_ds_table
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -357,6 +362,16 @@ def run_tests():
     print('R255 PRINCIPLED (BLENDER\'S DEFAULT MATERIAL ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r255_principled.main()
+    print()
+    print('=' * 66)
+    print('R255 MATERIAL PLACE (WHAT IS KEPT PER MATERIAL, BY ITS PLACE)')
+    print('=' * 66)
+    rc |= test_r255_material_place.main()
+    print()
+    print('=' * 66)
+    print('R255 DS TABLE (A LEVEL THAT IS NO NUMBER)')
+    print('=' * 66)
+    rc |= test_r255_ds_table.main()
     return rc
 
 

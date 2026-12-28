@@ -3833,6 +3833,19 @@ def export_scene(depsgraph, settings, warnings=None, space=None):
                lights=lights, camera=camera, world=world, settings=settings,
                frame=bscene.frame_current, fps=bscene.render.fps,
                time=scene_time(bscene))
+    # A material's `index` is its place in this list: the number the merged
+    # mesh carries for its triangles (mat_index, through every remap above),
+    # a halo group for its points ('mat'), the passes for IndexMA. Numbered
+    # HERE, once, where the list becomes the scene's -- a material is
+    # appended at six sites above (a mesh's slots live, cached and retried,
+    # a hair strand's clone, a particle system's and a point cloud's halo),
+    # each of them once per material however many objects wear it
+    # (mat_lookup), and nothing reorders the list after an append. Through
+    # 1.92 nothing set it: every exported material carried the dataclass's
+    # 0, and the CPU light loop, which found a scatter tree and the SDF
+    # face frame by it, found the first material's for all of them.
+    for _place, _m in enumerate(sc.materials):
+        _m.index = _place
     sc.halos = halo_groups or None
     sc.images = images
     sc.warnings = warnings

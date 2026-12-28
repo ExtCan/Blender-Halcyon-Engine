@@ -8756,10 +8756,11 @@ def _t2_endless_lamp(sc):
     _lamp(sc, 'Inside').energy = float('inf')
 
 
-def _t2_sss_by_index(sc):
+def _t2_sss_elsewhere(sc):
     """The Floor scatters, and every material carries the index the
-    exporter leaves it: 0. shade_batch finds a scatter tree by that
-    index, so the Ball and the Box are lit through the Floor's."""
+    exporter left on all of them through 1.92: 0. shade_batch found a
+    scatter tree by that index then, so the Ball and the Box were lit
+    through the Floor's; it reads the tree by the place it shades at."""
     _matte(sc)
     wax = _bi_wax(True)
     wax.name = 'Wax'
@@ -8940,9 +8941,6 @@ T2_ROWS = [
     ('a traced reflection', lambda sc: _ball_master(sc, Reflection=0.6),
      dict(raytrace=True, env_reflection=False), 'a reflection (', None),
     # ---- the material the frame shades with is the one that is read
-    ("another material's scatter tree, found by the index the exporter "
-     'leaves', _t2_sss_by_index, {}, "the scatter tree of 'Wax'", True, 1,
-     _sss_prepared),
     ('a mesh with no material index, asked about material 1',
      _t2_no_index, {}, 'its node graph holds a Layer Weight node', True),
     ('triangles of index -1, which shade with the last material',
@@ -9060,6 +9058,43 @@ def test_t2_the_verdict_names_what_else_follows_the_eye():
                                     sides.corners(job.eye))
         check(f'{label}: not refused, and the choice is the light', ok,
               str(why))
+
+    # ---- a scatter tree is its own material's, and no other's. (The
+    #      light loop found a tree by the material's `index`, which the
+    #      exporter left at 0 for every material: in Blender the Ball was
+    #      lit through the tree of whatever stood first, and this verdict
+    #      refused the Ball by the Floor's name. The loop reads the tree
+    #      filed under the place it shades at now -- shade_batch's `mi` --
+    #      and the verdict reads the material's own panel.)
+    for rate in ('VERTEX', 'FACE'):
+        st = _settings(shading_rate=rate)
+        sc = _scene(st)
+        _t2_sss_elsewhere(sc)
+        rig = _corner_rig(sc, st)
+
+        def at(pos, rig=rig, sc=sc, st=st):
+            job = rig(pos)
+            _sss_prepared(job, sc, st)      # as render() does, each frame
+            return job
+        job0 = at(CAM_A)
+        sides0, why0 = R.corner_light_sides(job0, 0,
+                                            _corner_rate(sc, st, 0), st)
+        check(f'the Floor scatters and every index is 0, {rate} rate: one '
+              "tree, under the Floor's place, and the Floor is refused by "
+              'its own panel',
+              sorted(job0.sss_trees) == [0] and sides0 is None
+              and 'subsurface scattering (' in str(why0),
+              f'{sorted(job0.sss_trees)} {why0}')
+        r = _corner_rate(sc, st, 1)
+        sides, why = R.corner_light_sides(at(CAM_A), 1, r, st)
+        ok = sides is not None
+        for _name, pos in cams:
+            job = at(pos)
+            ok = ok and _same_bytes(R.vertex_light_corners(job, 1, r, st),
+                                    sides.corners(job.eye))
+        check(f"... {rate} rate: the Ball reads no tree -- not refused, "
+              "and the choice is the light the frame computes with the "
+              "Floor's tree in the job", ok, str(why))
 
     # ---- the gates one by one, on a surface made by hand: each is the
     #      light loop's own test at the loop's own threshold
@@ -10255,10 +10290,14 @@ def test_t6_a_corner_is_lit_by_itself_and_by_nothing_beside_it():
 
     # ---- the watch refuses by itself what the frame's verdict reads
     #      first: a batch that comes with a scatter tree's sample, and a
-    #      batch shaded with another material than the one that was read
+    #      batch shaded with another material than the one that was read.
+    #      (The Ball scatters, and its batches read the tree filed under
+    #      its own place. This stood on the Ball reading the FLOOR's tree
+    #      by an index of 0, which the light loop no longer does:
+    #      docs-dev/r255/material-place.md.)
     st = _settings(shading_rate='VERTEX')
     sc = _scene(st)
-    _t2_sss_by_index(sc)
+    _t2_sss(sc)
     rig = _corner_rig(sc, st)
     job = rig(CAM_A)
     _sss_prepared(job, sc, st)

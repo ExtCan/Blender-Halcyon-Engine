@@ -669,8 +669,11 @@ def closure_to_surface(cl, ctx, settings, material=None, rank=None):
     surf = SH.Surface(n)
     model = None
     if material is not None:
-        # R239: the SDF face road resolves its frame from the material
-        # (light_surface reads this; -1 = no material at hand)
+        # R239: the SDF face road resolves its frame from the material's
+        # place in the scene's list (light_surface reads this; -1 = no
+        # material at hand). The number the material carries is all this
+        # function is given; shade_batch, which knows the place the batch
+        # is shaded at, writes that over it
         surf.material_index = int(getattr(material, 'index', -1))
         surf.diffuse[:] = np.asarray(material.diffuse, np.float32)[None, :]
         surf.specular[:] = np.asarray(material.specular, np.float32)[None, :]
@@ -4022,7 +4025,8 @@ class ShadeJob:
             if spx is not None:
                 sub.spx = np.asarray(spx, np.int64)[sel]
                 sub.spy = np.asarray(spy, np.int64)[sel]
-            out[sel] = self.shade_batch(sub, mat, ray_depth, rng)
+            out[sel] = self.shade_batch(sub, mat, ray_depth, rng,
+                                        mi=int(mi))
         return out
 
     def _alpha_law(self, alpha, surf, ctx, st):
@@ -4174,12 +4178,33 @@ class ShadeJob:
         cache[id(mat)] = (mat, rank)
         return rank
 
-    def shade_batch(self, ctx, mat, ray_depth=0, rng=None):
+    def shade_batch(self, ctx, mat, ray_depth=0, rng=None, mi=None):
+        """RGBA for one batch of points that wear one material.
+
+        `mi` is the PLACE the batch is shaded at: the number its
+        triangles carry in mesh.mat_index, which is where `mat` stands
+        in scene.materials. Everything that is kept per material is kept
+        under that number -- _sss_prepare files a scatter tree under it,
+        nodeeval.face_frame finds the object that wears it, the GPU plans
+        the material's pass under it -- so the batch reads its scatter
+        tree and its face frame by it, and never by a number the
+        Material carries. (They were read by Material.index, which the
+        exporter left at 0 for every material: in Blender every material
+        was lit through the scatter tree of the first, a scattering
+        material anywhere else found none, and an Anime Shader's SDF
+        face shadow turned with the object that wears the first.)
+        `shade` and bake_lightmap hand the place they batch by; a caller
+        that holds only the material is answered with the first place
+        that material stands at, as lobe_rank finds it."""
         st = self.settings
         n = ctx.n
         cl = None
         discard = None
         disp = None
+        if mi is None:
+            mi = next((i for i, m in enumerate(self.scene.materials or ())
+                       if m is mat), -1) if mat is not None else -1
+        mi = int(mi)
         if self.sss_prepass and getattr(ctx, 'backfacing', None) \
                 is not None:
             # the pre-pass shades the BACK layer with flipped normals,
@@ -4207,6 +4232,10 @@ class ShadeJob:
             return np.concatenate([rgb, surf.opacity[:, None]], 1).astype(np.float32)
 
         surf, model, nrm = closure_to_surface(cl, ctx, st, mat, vote)
+        if mat is not None:
+            # the SDF face road's frame is asked by the place this batch
+            # is shaded at (light_surface hands it to face_frame)
+            surf.material_index = mi
         # Gouraud/flat split (see _shade_interpolated): hardware of the
         # period interpolated the LIGHTING between vertices and still
         # sampled the TEXTURE at every pixel -- `texel x vertex colour`,
@@ -4275,7 +4304,9 @@ class ShadeJob:
         # (2.79's sample_sss returns 0 before the tree exists)
         sss_arg = None
         if self.sss_trees and mat is not None and not self.sss_prepass:
-            entry = self.sss_trees.get(int(getattr(mat, 'index', -1)))
+            # the tree _sss_prepare filed under this batch's own place:
+            # the one made of the triangles this batch is of
+            entry = self.sss_trees.get(mi)
             if entry is not None:
                 tree, sparams = entry
                 vm = np.asarray(self.view, np.float32)
@@ -5460,8 +5491,10 @@ def _apply_material_override(scene, st):
     """Material Override: the scene with every material a plain matte.
 
     A shallow scene copy whose material list is rebuilt as graphless
-    Lambert surfaces in the override colour -- same names, same indices,
-    so meshes, passes and per-material machinery are untouched.
+    Lambert surfaces in the override colour -- same names, same places
+    (each numbered by the place it stands at, never by a number copied
+    from the material it replaces), so meshes, passes and per-material
+    machinery are untouched.
     Geometry, lights and shadows stay real; textures and shading graphs
     are simply not there, which is what a clay test render is. Both
     devices see the SAME plain materials, so CPU/GPU parity holds by
@@ -5478,7 +5511,7 @@ def _apply_material_override(scene, st):
     out = _copy.copy(scene)
     out.materials = [
         _Mat(name=getattr(m, 'name', f'mat{i}'),
-             index=getattr(m, 'index', i), model='LAMBERT',
+             index=i, model='LAMBERT',
              diffuse=col, specular_level=0.0)
         for i, m in enumerate(scene.materials or [])]
     return out
@@ -7264,7 +7297,7 @@ def bake_lightmap(scene, st, obj_index=None, size=512, mode='COMBINED',
             flat[s2, 0] = flat[s2, 1] = flat[s2, 2] = occ
             flat[s2, 3] = 1.0
         else:
-            col = job.shade_batch(sub, mat)
+            col = job.shade_batch(sub, mat, mi=int(mi))
             flat[s2] = col
             flat[s2, 3] = 1.0
         done += s2.size
@@ -8944,10 +8977,9 @@ def corner_light_eye(job, mi, st):
     * a Light Limit that drops a lamp by Nearest: the frame's lamps are
       chosen by their distance from the camera (lights.select_lights);
     * an Env hole: the world along the view ray;
-    * BI subsurface scattering: a scatter tree in camera space, which
-      shade_batch finds by the material's `index` -- so it is the tree
-      of whichever material stands at that place in the list
-      (_sss_prepare files them by place), the material's own or not;
+    * BI subsurface scattering: a scatter tree in camera space, the one
+      _sss_prepare files under the place the triangles are shaded at and
+      shade_batch reads by that place -- the material's own;
     * the material's graph: nodeeval.graph_eye.
 
     What makes a corner's light a function of more than the corner:
@@ -8973,7 +9005,6 @@ def corner_light_eye(job, mi, st):
     _LampProof of every lamp."""
     from .nodeeval import graph_eye
     scene = job.scene
-    mats = scene.materials or []
     mat = _shaded_material(job, mi)
     two = bool(st.two_sided_lighting)
     if not (mat is not None and mat.shadeless):
@@ -9024,20 +9055,14 @@ def corner_light_eye(job, mi, st):
                         '(its matrix product rounds a point by the points '
                         'projected beside it, so a corner is shadowed by '
                         'which corners read the map with it)')
-        if mat is not None and getattr(st, 'sss', True):
-            # shade_batch: self.sss_trees.get(int(getattr(mat, 'index',
-            # -1))), and _sss_prepare files a tree under the PLACE of
-            # each material that scatters
-            k = int(getattr(mat, 'index', -1))
-            owner = mats[k] if 0 <= k < len(mats) else None
-            if owner is not None and bi_sss_params(owner) is not None:
-                if owner is mat:
-                    return ('subsurface scattering (its scatter tree is '
-                            "built in each frame's camera space)")
-                return (f"the scatter tree of "
-                        f"'{getattr(owner, 'name', k)}' (the light loop "
-                        f"finds it by this material's index, {k}, and it "
-                        "is built in each frame's camera space)")
+        if mat is not None and getattr(st, 'sss', True) \
+                and bi_sss_params(mat) is not None:
+            # shade_batch: self.sss_trees.get(mi), the tree _sss_prepare
+            # filed under the place these triangles are shaded at -- this
+            # material's own, which its panel says is there. (Whether a
+            # batch does read one, _CornerWatch sees.)
+            return ('subsurface scattering (its scatter tree is built in '
+                    "each frame's camera space)")
     if mat is not None:
         if str(getattr(mat, 'blend_mode', 'INHERIT')) == 'ENV_HOLE':
             return 'an Env hole (the world along the view ray)'

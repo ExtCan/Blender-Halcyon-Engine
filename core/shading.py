@@ -2180,14 +2180,28 @@ def ds_spec(n, l, v, gloss):
     """GBATEK's ShininessLevel = max(0, -H.N)^2 with H the UNNORMALISED
     (LightVector + LineOfSight)/2 -- `v` the fixed line of sight -- then
     the 128-entry table indexed by truncation, the 8-bit entry as a 0.8
-    fixed value (1/256)."""
+    fixed value (1/256).
+
+    A point whose level is no number (its normal is none: a Normal socket
+    fed an overflow) has no entry, and its highlight is no number, as its
+    light is under every other light unit. The index is capped at the
+    last entry BEFORE it is truncated: a float32 that is no number, or is
+    past 2^31, has no int32 -- on x86 the conversion hands back -2^31,
+    which the table was then indexed by, and one such point took the
+    whole frame with an IndexError. (The conversion is one C leaves
+    undefined: an ARM's saturates, to 0 and to 2^31 - 1, which is not a
+    machine this was measured on.) For every level the table holds the
+    entry is the same entry: min(trunc(x), 127) = trunc(min(x, 127)) for
+    x >= 0."""
     hs = l + v
     hs = hs * np.float32(0.5)
     s = M.dot(n, hs)
     s = np.maximum(s, np.float32(0.0))
     s = s * s
     si = s * np.float32(128.0)
-    idx = np.minimum(si.astype(np.int32), 127)
+    none = np.isnan(si)
+    idx = np.minimum(np.where(none, np.float32(0.0), si),
+                     np.float32(127.0)).astype(np.int32)
     gloss = np.asarray(gloss, np.float32)
     if gloss.ndim == 0 or gloss.size == 1:
         t = ds_shininess_table(float(gloss.reshape(-1)[0]))
@@ -2198,6 +2212,8 @@ def ds_spec(n, l, v, gloss):
             m = gloss == g
             val[m] = ds_shininess_table(float(g))[idx[m]]
     sp = val * np.float32(0.00390625)
+    if none.any():
+        sp = np.where(none, np.float32(np.nan), sp)
     return sp.astype(np.float32)
 
 

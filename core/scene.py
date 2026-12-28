@@ -32,6 +32,13 @@ class ImageBuffer:
 class Material:
     """One material slot. `graph` is the serialised node tree (see nodeeval)."""
     name: str = "Material"
+    # The material's PLACE in Scene.materials, which is the number the
+    # mesh's mat_index carries for its triangles. The exporter numbers
+    # every material it hands over (export_scene); a scene built by hand
+    # numbers its own. The light loop does not lean on it: it reads what
+    # is kept per material (a scatter tree, the SDF face frame) by the
+    # place the batch is shaded at (ShadeJob.shade_batch), as the GPU
+    # road does, so a list whose numbers are off still shades right.
     index: int = 0
     graph: Optional[Dict[str, Any]] = None
     # Fallback surface used when there is no node graph at all.
