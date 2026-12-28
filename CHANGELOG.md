@@ -163,6 +163,12 @@ and the widest frame is 0.000005.
   release as in 1.93.0's own run: the stand-in geometry pass and the refine
   project differently shaped vertex arrays, and an arm64 BLAS does not give
   the two the same last bits (a barycentric gap of 0.00009).
+- **The suite does not finish on Windows with Python 3.11**, since 1.93.0:
+  CI's job runs until it is cancelled at six hours, where `main` finishes
+  in 23 minutes and Python 3.13 on Windows finishes too. In 1.93.0's own
+  cancelled run the log stops in a halo test of `tests/test_render.py`.
+  CI on this branch showed it; it is not this round's and was not looked
+  into.
 - **Five of the seven older faults 1.94.0 listed are still open**, and read
   the same on both releases: Radiosity, and ambient occlusion, at Shading
   Rate Vertex or Face; Normal Source: Face at Shading Rate Vertex; an image
@@ -195,8 +201,9 @@ and the widest frame is 0.000005.
   position differs in its last bits" and is 0.0001 again.
 - **With those and the new module: 15,992 checks pass, and the same 32
   fail**, on Linux. CI ran the suite on Windows and macOS too: Windows
-  fails what it fails on `main` and nothing else; macOS failed three of
-  this round's checks until they were restated as above.
+  (Python 3.13) fails what it fails on `main` and nothing else; macOS
+  failed three of this round's checks until they were restated as above,
+  and passes them since, on both Pythons.
 
 ## [1.94.0] — 2026-12-06
 

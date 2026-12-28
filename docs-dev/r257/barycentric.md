@@ -456,10 +456,25 @@ the most that is true.
 
 What ran where: Linux (Python 3.11 with NumPy 2.4.6, 3.13 with 2.5.5) and
 Windows (3.13) fail exactly what `main` fails there and nothing of this
-branch's; the ten new tests pass on all of them. The restated checks were
-run on x86-64 as it is and under the fused stand-in. **They have not yet
-run on an arm64 machine**: the macOS jobs of the commit that carries them
-are the first.
+branch's; the ten new tests pass on all of them, and the kernel checks
+read "bit for bit" there. The restated checks were run on x86-64 as it is
+and under the fused stand-in, and then on arm64 by the macOS jobs of the
+commit that carries them, on both Pythons: the probe took the fused law
+(31 checks), all ten new tests pass, and the two frames print what the
+stand-in predicted, 5.96e-08 on 303 pixels (mixed winding) and on 966
+(near-plane clipped geometry; the stand-in had 934), none of them off a
+clipped triangle. The other 29 kernel rows are 0 there. Against the
+refine, 2,048 of the twin's 2,958 covered texels are the packed bits on
+arm64, and all of them on x86-64. What macOS still fails that `main` does
+not is the two R255 checks above; one check `main` fails there (the
+resolve over the resident frame, within 6e-6) passes on this branch.
+
+On Windows with Python 3.11 the suite does not finish on this branch: the
+job runs until GitHub cancels it at six hours. It does the same on R255's
+own branch, whose first commit this one carries, and finishes in 23
+minutes on `main`. In R255's cancelled run the log stops in
+`tests/test_render.py`, in the halo test after "Bolt Colour recolours the
+bolts on their own". Not this round's, and not looked into here.
 
 ## 9. Found and not changed
 
@@ -488,6 +503,8 @@ are the first.
   R255's own run (section 8). The fake device's twin of the geometry pass
   and the refine project differently shaped vertex arrays, and an arm64
   BLAS does not give the two the same last bits.
+- **On Windows with Python 3.11 the suite does not finish**, since R255
+  (section 8). With Python 3.13 it does.
 
 ## Neutrality
 
