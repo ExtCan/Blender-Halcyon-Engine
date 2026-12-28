@@ -1,0 +1,38 @@
+# TEMPORARY -- removed before this pull request is done.
+# A short reproduction of the stop in `suite (windows-latest, 3.11)`:
+# tests/diag_win311.py says what each case runs.
+name: diag-win311
+
+on:
+  push:
+    branches: [claude/wonderful-archimedes-m3l7x6]
+
+jobs:
+  repro:
+    name: repro (${{ matrix.case }}${{ matrix.trace == '1' && ', traced' || '' }}, ${{ matrix.copy }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: prefix, trace: '0', copy: 1}
+          - {case: prefix, trace: '0', copy: 2}
+          - {case: prefix, trace: '1', copy: 1}
+          - {case: leak, trace: '0', copy: 1}
+          - {case: leak, trace: '1', copy: 1}
+          - {case: highpoly, trace: '0', copy: 1}
+          - {case: serial, trace: '0', copy: 1}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: halcyon
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install NumPy
+        run: python -m pip install --upgrade pip numpy
+      - name: Reproduce
+        env:
+          DIAG_TRACE: ${{ matrix.trace }}
+        run: python -X faulthandler -u -m halcyon.tests.diag_win311 ${{ matrix.case }} 40
