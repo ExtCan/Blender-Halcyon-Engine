@@ -67,11 +67,15 @@ _PROBE_P = '    return P;\n}'
 #: the CALL the tail emits (every pass of a fogged plan carries the
 #: hal_fog DEFINITION; only the fogged primary passes call it)
 _CALL = 'total = hal_fog(total, P);'
-#: the rows whose fog quantises (their twin absorbs the one-ULP P of
-#: pack_ids' 1-x-y; the smooth curves sit at the measured P-ULP bar)
-SMOOTH_ROWS = ('fog LINEAR', 'fog EXP2', 'height fog (ground mist)',
-               'fog EXP')
-P_ULP_BAR = 4e-6
+#: R257: the bar of the twin on a SMOOTH fog curve, and it is the bits.
+#: It stood at 4e-6: gpu/gbuffer.pack_ids rebuilt the third barycentric
+#: as 1-x-y, one ULP beside the rasteriser's own z, so the fragment's P
+#: and the depth it fogs at sat an ULP beside the CPU's, and only the
+#: rows whose fog quantises absorbed it. The pack carries the stored
+#: third now, the fragment's P is the CPU's bit for bit
+#: (test_f000_fog_depth_is_the_cpus), and every row measures 0.0 -- so
+#: the bar is 0.0 and a last bit of P that drifts again fails here
+P_ULP_BAR = 0.0
 
 
 # ----------------------------------------------------------------- the rig
@@ -293,10 +297,11 @@ def test_00_identity_prev_engine():
 
 def test_f000_fog_depth_is_the_cpus():
     """hal_fog's depth is the sequential float32 chain on the fragment's P
-    (bitwise, a construction); the fragment's P is the CPU's P up to the
-    one ULP of pack_ids' recomputed third barycentric (1 - x - y versus
-    the rasteriser's own z: measured, named, the raster pack's line); and
-    the fog arithmetic on that depth is the CPU's bit for bit."""
+    (bitwise, a construction); the fragment's P is the CPU's P bit for bit
+    (R257: pack_ids carries the rasteriser's own third barycentric, where
+    it rebuilt one as 1 - x - y and P sat an ULP away on 2969 of this
+    frame's 4263 pixels); and the fog arithmetic on that depth is the
+    CPU's bit for bit."""
     d, probe, rig = _arith_twin('fog LINEAR')
     sc, st, g, job = rig
     check('the fog LINEAR row plans with the fog in every primary pass',
@@ -317,15 +322,17 @@ def test_f000_fog_depth_is_the_cpus():
     n_p = int((probe['P'] != P_cpu).any(axis=1).sum())
     z2 = (1.0 - g.bary[py, px, 0] - g.bary[py, px, 1]).astype(np.float32)
     n_z = int((z2 != g.bary[py, px, 2]).sum())
-    check('the fragment\'s P is the CPU\'s P within one ULP -- the residue '
-          'is pack_ids\' third barycentric 1-x-y versus the rasteriser\'s '
-          'own z (counted; the raster pack\'s line to close)',
-          dP <= 2e-6, f'{n_p} of {py.size} px differ, max {dP}; '
+    # R257: this check held P within one ULP (dP <= 2e-6) and counted the
+    # residue; the line is closed, and the pin is the bits. n_z still
+    # counts where a rebuilt 1-x-y would sit beside the stored z
+    check('the fragment\'s P is the CPU\'s P bit for bit (pack_ids carries '
+          'the rasteriser\'s own third barycentric; one rebuilt as 1-x-y '
+          'sits an ULP beside it at the counted pixels)',
+          n_p == 0, f'{n_p} of {py.size} px differ, max {dP}; '
           f'bary.z != 1-x-y at {n_z} px')
     dd = float(np.abs(probe['raw'] - ctx.depth).max())
-    check('...so the shader\'s depth is ctx.depth within one ULP of P '
-          '(bitwise where the barycentrics agree)', dd <= P_ULP_BAR,
-          f'max {dd}')
+    check('...so the shader\'s depth is ctx.depth bit for bit',
+          dd <= P_ULP_BAR, f'max {dd}')
     check('the fog arithmetic on the shader\'s own depth is the CPU\'s '
           'apply_fog bit for bit (LINEAR: one subtraction, one division)',
           d == 0.0, str(d))
@@ -338,20 +345,20 @@ def test_f000_gpu_twin():
     """The seven fog rows. Arithmetic: hal_fog's f on the shader's own
     depth is the CPU's fog bit for bit (d == 0.0, every row). Frame: in-
     shader fog versus the CPU's fog over the same simulated shading is
-    bitwise on the quantised rows and within the P-ULP bar (4e-6; the
-    G-buffer's 1-x-y, test_f000_fog_depth_is_the_cpus) on the smooth
-    curves; and the frame stays within the deferred road's 1e-3 bar."""
+    bitwise on every row (R257: the smooth curves sat within 4e-6, the
+    ULP of P under the G-buffer's rebuilt 1-x-y; the quantised rows
+    absorbed it); and the frame stays within the deferred road's 1e-3
+    bar."""
     for key in F000_ROWS:
         da, probe, _rig_ = _arith_twin(key)
         check(f'{key}: hal_fog\'s arithmetic is the CPU fog bit for bit on '
               'the shader\'s own depth (d == 0.0)',
               da is not None and da == 0.0, str(probe if da is None else da))
         d, dc, passes, _atl, why = _twin(key)
-        bar = P_ULP_BAR if key in SMOOTH_ROWS else 0.0
         check(f'{key}: the frame with fog in the pass equals the CPU fog '
-              'over the same simulated shading '
-              + ('bitwise' if bar == 0.0 else f'within {bar:g} (P-ULP)'),
-              d is not None and d <= bar, str(why if d is None else d))
+              'over the same simulated shading bitwise',
+              d is not None and d <= P_ULP_BAR,
+              str(why if d is None else d))
         check(f'{key}: the deferred frame with fog in the pass matches the '
               'CPU frame within 1e-3', dc is not None and dc < 1e-3,
               str(why if dc is None else dc))
@@ -736,8 +743,8 @@ def test_f001_gte_hyperbolic_depth_cue():
               'the shader', _is_int(1.0 - probe['f'], 4096.0))
     d, dc, passes, _atl, why = _twin(key_px)
     check('GTE_1Z per pixel: the frame with fog in the pass equals the CPU '
-          'fog over the same simulated shading bitwise (the floor absorbs '
-          'the P ULP)', d is not None and d == 0.0, str(why if d is None else d))
+          'fog over the same simulated shading bitwise', d is not None
+          and d == 0.0, str(why if d is None else d))
     check('GTE_1Z per pixel: within the deferred bar and no fog_cpu pass',
           dc is not None and dc < 1e-3 and passes is not None
           and not _fog_cpu(passes), str(why if dc is None else dc))
@@ -1085,8 +1092,8 @@ def test_f007_d3d_zfog():
     """Direct3D's z-buffer pixel fog: the depth source becomes the raster's
     own post-projection z (near/far read from that projection, A28), the
     curve unchanged. Identity at W; the near/far law; the A/B (a wall at
-    the far stretch, near pixels bitwise untouched); the probe law; twin
-    within the P-ULP bar; the orthographic form."""
+    the far stretch, near pixels bitwise untouched); the probe law; the
+    twin bitwise (P_ULP_BAR, 0.0 since R257); the orthographic form."""
     from ..core import lights as LI
     sc, st = build('fog LINEAR')
     check('fog_depth W (the default) is not an extended road',
@@ -1158,8 +1165,8 @@ def test_f007_d3d_zfog():
                                                           probe['px'], 0], zs)))
     d, dc, passes, _atl, why = _twin(key)
     check(f'{key}: the frame with fog in the pass equals the CPU fog over '
-          f'the same simulated shading within {P_ULP_BAR:g} (P-ULP; LINEAR '
-          'is smooth)', d is not None and d <= P_ULP_BAR,
+          'the same simulated shading bitwise (LINEAR is smooth)',
+          d is not None and d <= P_ULP_BAR,
           str(why if d is None else d))
     check(f'{key}: within the deferred bar and no fog_cpu pass',
           dc is not None and dc < 1e-3 and passes is not None
@@ -1182,8 +1189,8 @@ def test_f007_d3d_zfog():
           str(probe if da is None else da))
     d, dc, passes, _atl, why = _twin(keyo)
     check(f'{keyo}: the frame with fog in the pass equals the CPU fog over '
-          f'the same simulated shading within {P_ULP_BAR:g} and the deferred '
-          'bar', d is not None and d <= P_ULP_BAR and dc < 1e-3,
+          'the same simulated shading bitwise, and the frame is within the '
+          'deferred bar', d is not None and d <= P_ULP_BAR and dc < 1e-3,
           str(why if d is None else (d, dc)))
     sco2, sto2 = build(keyo)
     sto2.fog = False
@@ -1199,8 +1206,8 @@ def test_f007_d3d_zfog():
 # Appended after wave 1's last test; wave 1's tests above are untouched.
 # Every feature below: the identity at its default against the 1.89.0
 # engine, the semantic A/B law on the CPU functions, the GPU twin (d ==
-# 0.0 on the shader's own depth; the frame bitwise on a quantised row or
-# within the P-ULP bar on a smooth one), the fake-device road where the
+# 0.0 on the shader's own depth; the frame bitwise -- on a smooth row
+# too since R257, see P_ULP_BAR), the fake-device road where the
 # entry asks, and the refusal / named fallback where one exists.
 
 W2_ROWS = ('GameCube fog range adjust', 'per-polygon fog (Namco System 21)',
@@ -1633,7 +1640,7 @@ def test_f008_backdrop_fog():
     """LightWave's Use Backdrop Color: the fog fades toward the world
     colour at the same pixel, the backdrop itself untouched; points
     without a pixel take the world along their own direction. Laws on
-    the CPU, the twin (LINEAR: the P-ULP bar) under a GRADIENT and a
+    the CPU, the twin (bitwise: P_ULP_BAR) under a GRADIENT and a
     BRYCE world, the vertex-rate corner bar, the fake-device upload."""
     from ..core import sky as SKY
     key = 'LightWave backdrop fog'
@@ -1705,8 +1712,8 @@ def test_f008_backdrop_fog():
               da is not None and da == 0.0, str(probe if da is None else da))
         d, dc, passes, _atl, why = _twin(key, mut)
         check(f'{label}: the frame with fog in the pass equals the CPU fog '
-              f'over the same simulated shading within {P_ULP_BAR:g} '
-              '(LINEAR is smooth)', d is not None and d <= P_ULP_BAR,
+              'over the same simulated shading bitwise (LINEAR is '
+              'smooth)', d is not None and d <= P_ULP_BAR,
               str(why if d is None else d))
         check(f'{label}: within the deferred bar and no fog_cpu pass',
               dc is not None and dc < 1e-3 and passes is not None
@@ -1889,7 +1896,7 @@ def test_f006_material_fog_control():
                   and bool(edited[floor & hit].all()))
     finally:
         GSH.FOG_ON_GPU = True
-    # twin: both rows (LINEAR: the P-ULP bar on the frame)
+    # twin: both rows (bitwise on the frame: P_ULP_BAR)
     for k in (key, key_b):
         da, probe, _r = _arith_twin_w2(k)
         check(f'{k}: hal_fog\'s f is the CPU\'s bit for bit on the '
@@ -1903,7 +1910,7 @@ def test_f006_material_fog_control():
                   and _CALL in srcs[0] and 'float fburn' in srcs[1])
         d, dc, passes, _atl, why = _twin(k)
         check(f'{k}: the frame with fog in the pass equals the CPU fog over '
-              f'the same simulated shading within {P_ULP_BAR:g}',
+              'the same simulated shading bitwise',
               d is not None and d <= P_ULP_BAR, str(why if d is None else d))
         check(f'{k}: within the deferred bar and no fog_cpu pass',
               dc is not None and dc < 1e-3 and passes is not None
@@ -2080,7 +2087,7 @@ def test_f009_pov_ground_fog():
               str(probe if da is None else da))
         d, dc, passes, _atl, why = _twin(k)
         check(f'{k}: the frame with fog in the pass equals the CPU fog over '
-              f'the same simulated shading within {P_ULP_BAR:g}',
+              'the same simulated shading bitwise',
               d is not None and d <= P_ULP_BAR, str(why if d is None else d))
         check(f'{k}: within the deferred bar and no fog_cpu pass',
               dc is not None and dc < 1e-3 and passes is not None
@@ -2192,8 +2199,8 @@ def test_f010_pov_turbulent_fog():
               da is not None and da == 0.0, str(probe if da is None else da))
         d, dc, passes, _atl, why = _twin(k)
         check(f'{k}: the frame with fog in the pass equals the CPU fog over '
-              f'the same simulated shading within {P_ULP_BAR:g} (EXP is '
-              'smooth)', d is not None and d <= P_ULP_BAR,
+              'the same simulated shading bitwise (EXP is smooth)',
+              d is not None and d <= P_ULP_BAR,
               str(why if d is None else d))
         check(f'{k}: within the deferred bar and no fog_cpu pass',
               dc is not None and dc < 1e-3 and passes is not None
@@ -2215,7 +2222,7 @@ def test_f015_spot_fog_half():
     (Supermodel's spotFogColor x fogAttenuation). Identity without a
     screen-spot lamp; the row moves the frame (pass 1's ledger: 0 px);
     the lobe brightens the fog inside the ellipse only; the refusal
-    road recomputes the lobe (A52); twin within the P-ULP bar."""
+    road recomputes the lobe (A52); the twin bitwise (P_ULP_BAR)."""
     key = 'Model 3 spotlight fog lobe'
     RP = _prev_engine('halcyon-1.89.0.zip')
     sc, st = build('fog LINEAR')
@@ -2268,8 +2275,8 @@ def test_f015_spot_fog_half():
         GSH.FOG_ON_GPU = True
     d, dc, passes, _atl, why = _twin(key)
     check(f'{key}: the frame with fog in the pass equals the CPU fog over '
-          f'the same simulated shading within {P_ULP_BAR:g} (the refusal '
-          'road recomputes the lobe)', d is not None and d <= P_ULP_BAR,
+          'the same simulated shading bitwise (the refusal road '
+          'recomputes the lobe)', d is not None and d <= P_ULP_BAR,
           str(why if d is None else d))
     check(f'{key}: within the deferred bar and no fog_cpu pass',
           dc is not None and dc < 1e-3 and passes is not None

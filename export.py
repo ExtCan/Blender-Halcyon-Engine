@@ -456,6 +456,13 @@ def object_map_props(node, warnings):
         # while the lamp moved. Written for a lamp only -- every other
         # node's props are what they were
         out['object_is_light'] = True
+    elif kind == 'CAMERA':
+        # R255: ... and this one a CAMERA's. The viewport draws from the
+        # view's own matrices, so a camera that moves (Lock Camera to
+        # View, a fly-through, a dolly on a path) changes nothing in the
+        # parked export -- unless a material carries the camera's frame,
+        # which is what this says (engine._classify_updates)
+        out['object_is_camera'] = True
 
     mode = str(getattr(node, 'mode', 'AUTO') or 'AUTO')
     data = getattr(ob, 'data', None)
@@ -2250,6 +2257,24 @@ def _lamp_bound(materials):
     return projects, grouped
 
 
+def _camera_bound(materials):
+    """True when an exported material (or the world) carries a CAMERA's
+    frame: an Object Projection node that picked one. A scene without
+    such a node exports the same whichever way its cameras point, and
+    the viewport's update classifier lets a camera move through without
+    an export (R255). Walks node groups, like _lamp_bound."""
+    todo = [getattr(m, name, None) for m in materials or ()
+            for name in ('graph', 'ground_graph')]
+    while todo:
+        graph = todo.pop()
+        for node in ((graph or {}).get('nodes', {}) or {}).values():
+            if (node.get('props') or {}).get('object_is_camera'):
+                return True
+            if node.get('group'):
+                todo.append(node['group'])
+    return False
+
+
 def _lamp_names(lights):
     """The exported lamps' names, sorted; the world's own light (made at
     render entry by core/worldlight.sync, never exported) left out."""
@@ -3741,6 +3766,8 @@ def export_scene(depsgraph, settings, warnings=None, space=None):
     sc.warnings = warnings
     # R254: what these materials bake of the lamps (export_lights_into)
     sc.lamp_bound = _lamp_bound(list(materials) + [world])
+    # R255: ... and whether any of them holds a camera's frame
+    sc.camera_bound = _camera_bound(list(materials) + [world])
     # R170: the export split -- at 0.36s of a 0.75s warm F12, "export"
     # is a number and a split is a diagnosis (engine prints it)
     _sp['total_ms'] = (_time.perf_counter() - _t_all) * 1000.0

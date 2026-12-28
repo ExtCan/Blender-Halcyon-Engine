@@ -89,6 +89,14 @@ def run_tests():
     from . import test_r254_old_files
     # R254: a small or distant Area lamp on the CPU road (the exact edge)
     from . import test_r254_area_cpu
+    # R255 (1.93.0): the rendered viewport navigates in real time
+    from . import test_r255_realtime
+    # R255: the Principled BSDF on the driver; blends of shader nodes
+    from . import test_r255_principled
+    # R256 (1.94.0): a Principled BSDF's maps on the driver
+    from . import test_r256_principled
+    # R257 (1.94.1): the rasteriser's own third barycentric on the driver
+    from . import test_r257_barycentric
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -343,6 +351,26 @@ def run_tests():
     print('R254 AREA CPU (A SMALL OR DISTANT AREA LAMP ON THE CPU ROAD)')
     print('=' * 66)
     rc |= test_r254_area_cpu.main()
+    print()
+    print('=' * 66)
+    print('R255 REAL-TIME (THE RENDERED VIEWPORT NAVIGATES IN REAL TIME)')
+    print('=' * 66)
+    rc |= test_r255_realtime.main()
+    print()
+    print('=' * 66)
+    print('R255 PRINCIPLED (BLENDER\'S DEFAULT MATERIAL ON THE DRIVER)')
+    print('=' * 66)
+    rc |= test_r255_principled.main()
+    print()
+    print('=' * 66)
+    print('R256 PRINCIPLED (A PRINCIPLED BSDF\'S MAPS ON THE DRIVER)')
+    print('=' * 66)
+    rc |= test_r256_principled.main()
+    print()
+    print('=' * 66)
+    print('R257 BARYCENTRIC (THE RASTERISER\'S OWN THIRD ON THE DRIVER)')
+    print('=' * 66)
+    rc |= test_r257_barycentric.main()
     return rc
 
 

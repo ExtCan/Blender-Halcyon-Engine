@@ -1230,6 +1230,7 @@ LABELS = {
     'gpu_hold_context': "Hold GPU Context (freezes UI)",
     'gpu_scissor': "Scissor Layer Passes",
     'viewport_gpu': "Viewport GPU",
+    'viewport_realtime': "Real-Time Navigation",       # R255
     'viewport_camera_frame': "Camera Frame Only",      # R253
     'radiosity': "Radiosity",
     'radiosity_samples': "Gather Samples",
@@ -2637,6 +2638,22 @@ DESCRIPTIONS = {
                     "bisect switch for viewport-only driver problems: if a "
                     "glitch follows this toggle, it lives in the viewport's "
                     "GPU path; if it stays, it never did",
+    # R255: the hardware redraws the view while it moves
+    'viewport_realtime': "With Device set to GPU, orbiting, panning and "
+                         "zooming the rendered viewport are drawn by the "
+                         "graphics card at the resting frame's own size "
+                         "(Preview Scale) instead of as coarse drafts: the "
+                         "last finished frame's own "
+                         "passes are run again under the moving camera. "
+                         "The frame at rest is rendered exactly as before, "
+                         "and replaces the moving picture when the view "
+                         "stops. Frames the hardware cannot redraw (see-"
+                         "through surfaces, ray-traced reflections, a few "
+                         "CPU-only stages) keep the draft road, and the "
+                         "line under this switch names the reason. Glow, "
+                         "lens flares, light shafts, the star filter and "
+                         "depth of field are left out of moving frames. "
+                         "Turn OFF to navigate on drafts as before",
     # R253: the viewport's camera-frame option (the F12 border is
     # Blender's own Render Region, Ctrl+B, in Output > Format)
     'viewport_camera_frame': "In camera view the rendered viewport shades "

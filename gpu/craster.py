@@ -402,9 +402,12 @@ vec4 hal_raster_pixel(vec2 pix, vec2 jit, float start, float count,
 
 // the winner's outputs, exactly as fill() writes them: perspective-correct
 // barycentrics over the ORIGINAL triangle, the source id, the front flag
-// ids  = (b0, b1, 1-b0-b1, src_tri)  -- byte for byte what pack_ids packs
-// aux  = (zndc, front, b2, fragile) -- b2 is the CPU's OWN third
-// barycentric; fragile is the referral mark hal_raster_pixel raised
+// ids  = (b0, b1, b2, src_tri)  -- byte for byte what pack_ids packs.
+// R257: all three are fill()'s own. The third was 1-b0-b1 here and in
+// pack_ids, which is not the stored b2 in float32 (one step beside it on
+// three covered pixels in four), and every pass interpolates with ids.rgb
+// aux  = (zndc, front, b2, fragile) -- b2 again, where gbuffer_into has
+// always read it; fragile is the referral mark hal_raster_pixel raised
 // lin  = (lb0, lb1, lb2, 0) -- the SCREEN-LINEAR barycentrics over the
 // original triangle (l . bw, no perspective division): the affine
 // texture warp's own interpolants, fill()'s bary_lin
@@ -433,7 +436,10 @@ void hal_raster_resolve(vec4 winner, vec2 pix, vec2 jit, float fragile,
     float l0 = winner.y;
     float l1 = winner.z;
     float l2 = 1.0 - l0 - l1;
-    // recompute l2 the CPU's way: e2*inv_area, not 1-l0-l1
+    // recompute l2 the CPU's way: e2*inv_area, not 1-l0-l1. R257: and by
+    // the PRODUCT, as fill() and hal_raster_pixel form l0 and l1. This
+    // line divided (e2f / ar), a float step beside e2 * (1 / ar) where the
+    // two round apart, and invw carried it into all three barycentrics
     float xa = ca.x; float ya = ca.y;
     float xb = cb.x; float yb = cb.y;
     float xc = cc.x; float yc = cc.y;
@@ -443,7 +449,8 @@ void hal_raster_resolve(vec4 winner, vec2 pix, vec2 jit, float fragile,
     float sX = pix.x + jit.x;
     float sY = pix.y + jit.y;
     float e2f = (xb - xa) * (sY - ya) - (yb - ya) * (sX - xa);
-    l2 = e2f / ar;
+    float inv_area = 1.0 / ar;
+    l2 = e2f * inv_area;
     float invw = l0 * ca.w + l1 * cb.w + l2 * cc.w;
     if (abs(invw) < 1e-20) { invw = 1e-20; }
     float p0 = l0 * ca.w / invw;
@@ -454,7 +461,7 @@ void hal_raster_resolve(vec4 winner, vec2 pix, vec2 jit, float fragile,
     float front = (ar < 0.0) ? 1.0 : 0.0;
     float frag2 = fragile;
     CVG_CODE
-    ids = vec4(b.x, b.y, 1.0 - b.x - b.y, ba.w);
+    ids = vec4(b.x, b.y, b.z, ba.w);
     aux = vec4(winner.w, front, b.z, frag2);
     lin = vec4(lb, 0.0);
 }
@@ -825,17 +832,23 @@ def kernel_uniforms(opts, depth_bits, flat):
 
 def simulate_raster(sx, sy, iw, z, bw, src, tri_map, width, height,
                     cull='NONE', depth_bits=32, refer=False, opts=None,
-                    flat_depth=None, want_cvg=False):
+                    flat_depth=None, want_cvg=False, images=None):
     """Run the kernel through Halcyon's own front-end, tile by tile.
 
     Returns (tri (H,W) int32, bary (H,W,3), zndc (H,W), front (H,W) bool,
     b2 (H,W), lin (H,W,3), mark (H,W) bool) -- the G-buffer the driver's
     dispatch would produce, computed without a driver. bary[..., 2]
-    carries the CPU's own third barycentric (from aux), not 1-b0-b1;
-    `lin` carries the screen-linear barycentrics (the affine warp's
-    interpolants); `mark` the referral flags when `refer`. The per-tile
-    shape keeps the kernel's loop bound uniform across lanes, which is
-    the one thing the front-end's SIMT model requires.
+    carries the CPU's own third barycentric (from aux, as gbuffer_into
+    reads it); `lin` carries the screen-linear barycentrics (the affine
+    warp's interpolants); `mark` the referral flags when `refer`. The
+    per-tile shape keeps the kernel's loop bound uniform across lanes,
+    which is the one thing the front-end's SIMT model requires.
+
+    R257: `images` (a dict) receives the kernel's outputs as the driver's
+    images hold them -- 'ids', 'aux' and 'lin', each (H, W, 4) float32,
+    every pixel written as the compute shell writes it -- so the ids image
+    can be held against gbuffer.pack_ids whole, its third channel too
+    (the tuple above never showed ids.z).
 
     R251: `opts` (a RasterOpts) selects the depth encoding -- under one,
     the `zndc` plane returned holds the KEYS (aux.x), which the host
@@ -871,6 +884,17 @@ def simulate_raster(sx, sy, iw, z, bw, src, tri_map, width, height,
     clear_key = None
     if opts is not None and getattr(opts, 'clear', None) is not None:
         clear_key = np.asarray(opts.clear[0], np.float32)
+    raw = None
+    if images is not None:
+        # an empty tile's pixels as the kernel writes an uncovered one
+        # (a tile is skipped below only without a clear, so the key is 1)
+        raw = {'ids': np.zeros((height, width, 4), np.float32),
+               'aux': np.zeros((height, width, 4), np.float32),
+               'lin': np.zeros((height, width, 4), np.float32)}
+        raw['ids'][:, :, 3] = -1.0
+        raw['aux'][:, :, 0] = 1.0
+        raw['aux'][:, :, 1] = 1.0
+        images.update(raw)
 
     tex = {'hal_rc': Texture(corners, colorspace='Non-Color',
                              filt='NEAREST', wrap='EXTEND'),
@@ -923,6 +947,10 @@ def simulate_raster(sx, sy, iw, z, bw, src, tri_map, width, height,
             b2[yy, xx] = aux[:, 2]
             lin[yy, xx, :] = lin_o[:, :3]
             mark[yy, xx] = aux[:, 3] > 0.5
+            if raw is not None:
+                raw['ids'][yy, xx] = ids
+                raw['aux'][yy, xx] = aux
+                raw['lin'][yy, xx] = lin_o
             if cvg_out is not None:
                 cvg_out[yy, xx] = np.rint(outs['Cvg'][:, 0]).astype(np.uint8)
     if want_cvg:
@@ -1248,9 +1276,11 @@ def gbuffer_into(gbuf, ids, aux, lin=None, opts=None, depth_bits=24,
 
     Covered pixels carry the winner; empty ones keep the CPU's own init
     values -- depth +inf (the transparent pass depth-tests against it),
-    zndc 1.0, front True. b2 comes from aux, where the kernel put the
-    CPU's OWN third barycentric rather than 1-b0-b1. `lin` (the affine
-    variant's third image) fills bary_lin when the gbuf carries one.
+    zndc 1.0, front True. b2 comes from aux, where the kernel has always
+    put the CPU's OWN third barycentric (R257: ids.z carries the same
+    value now, where it carried 1-b0-b1; this reads aux as before, so a
+    caller's ids image need not fill z). `lin` (the affine variant's third
+    image) fills bary_lin when the gbuf carries one.
 
     R251: under `opts.enc` aux.x holds the z-buffer's CODE; it lands in
     `gbuf.zkey` and `depth` / `zndc` receive `raster.decode_key` of it --
@@ -1369,6 +1399,9 @@ def raster_into_gbuffer(mesh, vp, width, height, gbuf, cull='NONE',
             ids, aux = out['ids'], out['aux']
             ids[pys, pxs, 0] = r_b[:, 0]
             ids[pys, pxs, 1] = r_b[:, 1]
+            # R257: the ids image carries the third now, so a replayed
+            # pixel's is the replay's too (aux.z below, as before)
+            ids[pys, pxs, 2] = r_b[:, 2]
             ids[pys, pxs, 3] = r_tri.astype(np.float32)
             aux[pys, pxs, 0] = np.where(r_tri >= 0, r_z, 1.0)
             aux[pys, pxs, 1] = r_front.astype(np.float32)

@@ -1173,10 +1173,15 @@ def gpu_compute(out):
     tri = np.round(ids[:, :, 3]).astype(np.int32)
     diff_tri = int((tri != g.tri).sum())
     cov = g.tri >= 0
-    ib = np.stack([g.bary[:, :, 0], g.bary[:, :, 1],
-                   1.0 - g.bary[:, :, 0] - g.bary[:, :, 1]], -1)
-    d_b = float(np.abs(ids[:, :, :3][cov] - ib[cov]).max()) if cov.any() \
-        else 0.0
+    # R257: the ids image carries fill()'s three barycentrics (its third
+    # was 1 - b0 - b1), so the comparison is with the G-buffer's own; and
+    # the count beside the largest gap says on how many pixels this
+    # driver's arithmetic is not fill()'s to the last bit
+    same_tri = cov & (tri == g.tri)
+    d_b = float(np.abs(ids[:, :, :3][cov] - g.bary[cov]).max()) \
+        if cov.any() else 0.0
+    n_b = int((ids[:, :, :3][same_tri] != g.bary[same_tri]).any(
+        axis=-1).sum())
     d_z = float(np.abs(aux[:, :, 0][cov] - g.zndc[cov]).max())
     d_f = int((aux[:, :, 1][cov] > 0.5).astype(bool).sum()
               - g.front[cov].sum()) if cov.any() else 0
@@ -1184,6 +1189,8 @@ def gpu_compute(out):
             'triangles')
     _p(out, f'  DIFFERING PIXELS: {diff_tri} of {w * h} (triangle ids)')
     _p(out, f'  bary max diff   : {d_b:.9f}')
+    _p(out, f'  bary last bit   : {n_b} of {int(same_tri.sum())} covered '
+            'pixels differ from fill() in any bit')
     _p(out, f'  zndc max diff   : {d_z:.9f}')
     _p(out, f'  front mismatch  : {d_f}')
     _p(out, f'  CPU rasterise   : {t_cpu * 1000.0:7.1f} ms')

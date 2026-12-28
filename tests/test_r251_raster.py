@@ -28,7 +28,7 @@ from ..presets.library import PRESETS
 from . import featurematrix as FM
 from .scenebuild import _mesh_concat, cube, demo_scene, look_at_matrix, \
     plane, sphere
-from .test_render import _prev_engine, base_settings
+from .test_render import _kernel_is_fill, _prev_engine, base_settings
 
 FAILS = []
 
@@ -76,10 +76,12 @@ def _cpu_gbuf(sc, vp, w, h, opts, depth_bits=24, flat_depth=None,
 
 def _twin(sc, vp, w, h, opts, label, depth_bits=24, flat_depth=None,
           refer=False, cull='NONE', zkey_bitwise=False):
-    """The TR:16091 bar (zero differing ids, bary < 1e-5, zndc < 1e-6,
-    identical front) between `rasterize` and `simulate_raster`; under an
-    encoding the key plane and the host-decoded zndc are held BITWISE.
-    Returns (gbuf, sim tuple)."""
+    """The TR:16091 bar (zero differing ids, zndc < 1e-6, identical
+    front) between `rasterize` and `simulate_raster`, and the barycentrics
+    BITWISE (R257: the bar was 1e-5, see the check; test_render's
+    `_kernel_is_fill` states the one exception a fusing NumPy is granted
+    on clipped triangles); under an encoding the key plane and the
+    host-decoded zndc are held BITWISE. Returns (gbuf, sim tuple)."""
     g = _cpu_gbuf(sc, vp, w, h, opts, depth_bits=depth_bits,
                   flat_depth=flat_depth, cull=cull)
     sx, sy, iw, z, bw, src, tmap = CRA.raster_inputs_for(
@@ -93,10 +95,13 @@ def _twin(sc, vp, w, h, opts, label, depth_bits=24, flat_depth=None,
           '(zero differing ids)', d == 0, f'{d} of {w * h} differ')
     cov = g.tri >= 0
     if cov.any() and d == 0:
-        db = float(np.abs(bary[cov] - g.bary[cov]).max())
         df = int((front[cov] != g.front[cov]).sum())
-        check(f'{label}: barycentrics agree to the ulp (< 1e-5)', db < 1e-5,
-              f'{db:.2e}')
+        # R257: every label of this pack measured one ULP here (1.19e-07,
+        # one 5.96e-08) under a bar of 1e-5. The kernel's resolve formed
+        # its third screen weight as a quotient where fill() multiplies
+        # by the reciprocal; it is the product now and the bar is the bits
+        ok, law, detail = _kernel_is_fill(bary, g.bary, g, bw, src, tmap)
+        check(f'{label}: barycentrics are the fill\'s {law}', ok, detail)
         check(f'{label}: front flags identical', df == 0, str(df))
         if zkey_bitwise:
             same_key = bool(np.array_equal(zndc[cov], g.zkey[cov]))
