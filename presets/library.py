@@ -2835,6 +2835,9 @@ PRESERVED = frozenset({
     # output plumbing (Blender's own border, the drawn rect), never a look
     'viewport_camera_frame', 'use_border', 'border_min_x', 'border_min_y',
     'border_max_x', 'border_max_y',
+    # R255: how the viewport draws a moving view is the machine's
+    # business, like the device it draws on
+    'viewport_realtime',
 }) | DEVICE_KEYS
 
 

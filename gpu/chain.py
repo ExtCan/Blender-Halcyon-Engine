@@ -90,6 +90,9 @@ class Frame:
             img = np.concatenate([img, np.ones(img.shape[:2] + (1,),
                                                np.float32)], 2)
         self._source_tex = device.upload(img)
+        # R255: the picture coming back up after a CPU stage (the
+        # real-time viewport's record follows it through the hop)
+        device.note(self._source_tex, 'frame_up')
         self.uploads += 1
         return self._source_tex
 

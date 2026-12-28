@@ -26,7 +26,23 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install NumPy
         run: python -m pip install --upgrade pip numpy
+      - name: The NumPy this job runs
+        run: python -c "import numpy; print(numpy.__version__); numpy.show_config()"
       - name: Run the suite
-        run: python -m halcyon.tests.run_all
+        # -u and the fault handler: a run that dies mid-suite leaves its
+        # last line and, on a native fault, the Python stack of every
+        # thread in the log. Windows / 3.11 exits with code 1 inside the
+        # dense render of test_high_poly_shadow_maps_build_in_parallel_
+        # and_exact with neither, so that one job also keeps a heartbeat
+        # (tests/run_all._heartbeat) and the next step prints its end
+        env:
+          HALCYON_SUITE_HEARTBEAT: ${{ (runner.os == 'Windows' && matrix.python == '3.11') && 'halcyon_heartbeat.log' || '' }}
+        run: python -X faulthandler -u -m halcyon.tests.run_all
+      - name: Where the suite was when it stopped
+        if: failure() && runner.os == 'Windows' && matrix.python == '3.11'
+        shell: bash
+        run: |
+          ls -l halcyon_heartbeat.log || true
+          tail -n 160 halcyon_heartbeat.log || true
       - name: Check every module compiles
         run: python -m compileall -q halcyon

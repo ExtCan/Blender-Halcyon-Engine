@@ -206,6 +206,57 @@ def _lobe_vote(job, mat):
     return lambda: fn(mat)
 
 
+def _principled_alpha_refusal(mat, st, layer, secondary):
+    """R256: why the Alpha of a Principled BSDF alone on the Surface
+    keeps this pass off the driver, or None.
+
+    Structural -- the node's sockets and links, the material's own alpha
+    fields, the Transparency mode -- because the sixteen probed
+    fragments of a texture-driven Alpha can all be opaque. What each
+    kind of pass does with the alpha:
+
+    * a TRANSPARENT-LAYER pass emits the alpha chain and the layer
+      compositor blends it -- the road a master shader's Opacity rides
+      (measured for this node against the CPU's layers, ray-traced ones
+      included: test_r256_principled (A)). Nothing to refuse here; the
+      layer loop's own fences (Clip+Blend with a per-pixel alpha, a
+      refraction that would lerp per pixel) still name themselves.
+    * a HIT pass reads rgb alone: inert there.
+    * the OPAQUE pass writes alpha one. Transparency None forces every
+      alpha to one after shading, on both devices; the surface is solid
+      and the socket is inert. Screen Door keeps or drops each pixel
+      against the ordered map: a constant Alpha bakes into that chain, a
+      per-pixel one is the keep/drop cliff the constancy loop refuses by
+      name. Under Sorted and A-Buffer the pass is the CPU's only for a
+      material on the PUNCH-THROUGH road -- flagged see-through (the
+      split's predicate) AND liftable into the z-pass (scene.clip_road:
+      Alpha Mode Clip, or a chain that provably yields 0 or 1): then
+      render._promote_clip has resolved its visibility before shading
+      and the shading law forces alpha to one at every promoted pixel.
+      A flagged material off that road has no fragment in the opaque
+      G-buffer at all (its surface is layers), and one nobody flagged
+      would need the opaque target to blend: refused, by name.
+    """
+    if mat is None or secondary or layer:
+        return None
+    from .material import principled_surface
+    ps = principled_surface(getattr(mat, 'graph', None))
+    if ps is None or ps['alpha'] is None:
+        return None
+    mode = str(getattr(st, 'transparency', 'SORTED'))
+    if mode in ('NONE', 'STIPPLE'):
+        return None
+    from ..core.scene import clip_road, material_see_through
+    if material_see_through(mat) is not None and \
+            clip_road(mat)[0] is not None:
+        return None
+    return ('a Principled BSDF with an Alpha the opaque pass would have '
+            'to blend, which the deferred target does not do (a material '
+            'flagged see-through blends as transparent layers, or cuts '
+            'out under Alpha Mode Clip, on the driver; Transparency NONE '
+            'shades it solid)')
+
+
 def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                     secondary=False):
     """Run the CPU's own closure path on real fragments of material `mi`.
@@ -302,6 +353,30 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                      if bool(np.any(np.asarray(w) > 1e-6))}
             offside = sorted(kinds - {'DIFFUSE', 'TRANSPARENT',
                                       'HALCYON'})
+            # R256: a Principled BSDF alone on the Surface, read from
+            # its sockets and links (material.principled_surface) --
+            # never from the weights these sixteen fragments carry. Its
+            # EMISSION lobe is a term the pass adds itself, and where
+            # the pass folds the two lobes per pixel (a linked Metallic
+            # can weigh the diffuse lobe to nothing HERE and not a
+            # pixel further on) there is no slot to route: the one
+            # chain is the Base Color both lobes read
+            from .material import principled_surface
+            _pb = principled_surface(mat.graph)
+            if _pb is not None and _pb['emission']:
+                offside = [k for k in offside if k != 'EMISSION']
+            elif _pb is not None and 'EMISSION' in offside and \
+                    'Emission Strength' in _pb['linked']:
+                # ...and the one emission the pass does not add: a LINKED
+                # Emission Strength (the only way this node hands over an
+                # EMISSION lobe principled_surface did not count). Under
+                # its own name, the one the emitter gives it on the
+                # frames whose sixteen probed fragments read no Strength
+                from .emit import PRINCIPLED_LINKED_EMISSION
+                return None, None, ('a Principled BSDF with '
+                                    + PRINCIPLED_LINKED_EMISSION)
+            if _pb is not None and _pb['lobes']:
+                offside = [k for k in offside if k != 'GLOSSY']
             if offside == ['GLOSSY']:
                 # THE SPECULAR SLOT ROUTING (queued since the node
                 # shelf round): a lone GLOSSY lobe's colour chain IS
@@ -326,6 +401,22 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                     'only the diffuse chain -- this material shades on '
                     'the CPU exactly (Convert to Halcyon Shader puts it '
                     'on the driver)')
+            # R255: ...and the ONE chain must be that slot's colour. For
+            # a single shader node it is; under a blend of shader nodes
+            # (a Mix or an Add Shader, the Max compound materials) with
+            # one of Blender's own BSDF nodes among its leaves it is only
+            # when the blend weighs to one and every such leaf is the
+            # slot's lobe at full weight (material.lobe_route_block: a
+            # Mix of a Glossy and a Diffuse BSDF had shaded the average
+            # of their colours on the driver, 0.45 from the CPU's frame)
+            if _pb is not None and _pb['lobes']:
+                route_slot = 'diffuse'
+            from .material import lobe_route_block
+            _blk = lobe_route_block(
+                mat.graph, ev.cache,
+                'specular' if route_slot == 'specular' else 'diffuse')
+            if _blk is not None:
+                return None, None, _blk
     if mat is not None and getattr(mat, 'shadeless', False):
         return None, None, 'shadeless materials take the early CPU path'
     from ..core.render import bi_sss_params
@@ -350,13 +441,20 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
         # a bent normal qualifies exactly when the frame shader will bend
         # it identically: the master node's Normal chain, which the
         # assembler emits. Any other source of one still shades on the CPU.
-        from .material import master_faceted, master_normal_linked
+        from .material import master_faceted, surface_normal_linked
         _g = getattr(mat, 'graph', None) if mat is not None else None
         # R242: Max's Faceted bends it to the stored face normal, which
         # the assembler substitutes (hal_triaux) exactly as the CPU does
-        if not master_normal_linked(_g) and not master_faceted(_g):
+        # R256: ...and so does the Normal chain of a Principled BSDF
+        # alone on the Surface (material.principled_rights: read from
+        # the node, and the assembler emits that very chain). A lobe's
+        # Normal anywhere else -- another BSDF node, a Principled under
+        # a blend -- still shades on the CPU
+        if not surface_normal_linked(_g) and not master_faceted(_g):
             return None, None, ('the graph bends the shading normal outside '
-                                "the master shader's Normal socket")
+                                "the master shader's Normal socket (or "
+                                "that of a Principled BSDF alone on the "
+                                "Surface)")
     from ..core import combine as _CBR
     rate = str(_CBR.rate_for_model(model, st, mat)
                or RATE_FOR_MODEL.get(model, st.shading_rate))
@@ -407,6 +505,9 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                             'an Env hole (the world along the view ray, '
                             'alpha 0); the frame shades on the CPU')
     stipple_mode = str(getattr(st, 'transparency', 'SORTED')) == 'STIPPLE'
+    _awhy = _principled_alpha_refusal(mat, st, layer, secondary)
+    if _awhy is not None:
+        return None, None, _awhy
     for name, inert in INERT_FIELDS:
         if layer or secondary:
             # a transparent-layer pass EMITS the alpha chain (these
@@ -490,7 +591,11 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
             # Screen Door thresholds it against the ordered map -- a
             # keep/drop CLIFF where a driver's last-bit rounding flips
             # whole pixels. Cliffs refuse by name here.
-            return None, None, ('a per-pixel Opacity under Screen Door '
+            # (R256: a Principled BSDF's socket is called Alpha)
+            from .material import principled_node as _pbn
+            _sock = 'Alpha' if _pbn(getattr(mat, 'graph', None)) \
+                is not None else 'Opacity'
+            return None, None, (f'a per-pixel {_sock} under Screen Door '
                                 'is a keep/drop cliff; the frame shades '
                                 'on the CPU, by name')
         if name in perpix:
@@ -526,10 +631,20 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
             return None, None, f'{name} varies across the frame; only the '                                f'base colour may vary per pixel'
         arr = np.asarray(field)
         bake[name] = float(arr.reshape(-1)[0])
-    ok, _spread = _constant(surf.ambient)
-    if not ok:
-        return None, None, 'ambient level varies across the frame'
-    bake['ambient'] = float(np.asarray(surf.ambient)[0])
+    if 'ambient' in perpix:
+        # R256: the lobes block of a Principled BSDF alone on the
+        # Surface decides the ambient level per pixel (the diffuse share
+        # of the covered surface), and the glossy slot's colour where
+        # the lobe weighs nothing -- both from the MATERIAL's own
+        # values, the ones closure_to_surface starts every surface from
+        bake['pb_ambient'] = float(np.float32(mat.ambient_level))
+        bake['pb_specular'] = tuple(
+            float(v) for v in np.asarray(mat.specular, np.float32)[:3])
+    else:
+        ok, _spread = _constant(surf.ambient)
+        if not ok:
+            return None, None, 'ambient level varies across the frame'
+        bake['ambient'] = float(np.asarray(surf.ambient)[0])
     if mat is not None and not mat.graph:
         bake['diffuse'] = tuple(float(v) for v in np.asarray(surf.diffuse)[0])
     elif mat is None:
@@ -1178,6 +1293,12 @@ def _mat_sig(m):
             # and the alpha road are plan gates (Env hole, Clip+Blend)
             str(getattr(m, 'blend_mode', 'INHERIT')),
             str(getattr(m, 'alpha_mode', 'BLEND')),
+            # R256: the exporter's alpha evidence is a plan gate now
+            # (_principled_alpha_refusal reads the split's predicate),
+            # and the Clip Threshold is a literal of the stipple and
+            # layer chains
+            bool(getattr(m, 'has_alpha', False)),
+            round(float(getattr(m, 'alpha_clip', 0.5)), 6),
             hash(repr(graph)) if graph else None)
 
 
@@ -1618,8 +1739,13 @@ def _pack_dstab(job, rows):
     return arr
 
 
-def plan_frame(job, gbuf, use_cache=True):
+def plan_frame(job, gbuf, use_cache=True, hit_only=False):
     """Decide whether this frame can shade on the GPU, and build its passes.
+
+    R255: `hit_only` answers from the plan cache or not at all -- (None,
+    why, None) on a miss, nothing planned. The real-time viewport's
+    motion frames run on the main thread, where a re-plan (seconds on a
+    heavy file) must never start; a miss sends them back to the worker.
 
     Returns (passes, why, shadow_atlases). `passes` is a list of
     (mat_id, name, source, binds) -- one full-screen pass per material
@@ -1756,7 +1882,11 @@ def plan_frame(job, gbuf, use_cache=True):
                 h_atlases['hal_shadowpack'] = h_pack
                 hit = (h_passes, h_why, h_atlases)
             return hit
+        if hit_only:
+            return None, 'no cached plan covers this frame', None
         PLAN_STATS['miss'] += 1
+    elif hit_only:
+        return None, 'the plan cache is off', None
 
     st = job.settings
     scene = job.scene
@@ -2416,12 +2546,52 @@ def plan_frame(job, gbuf, use_cache=True):
         """Why one material keeps a ray-traced frame off the GPU, or None."""
         # a master Normal chain no longer refuses: _ray_context evaluates
         # the bend with the CPU's own closure code for the ray pixels
-        refracts = float(bake.get('opacity', 1.0)) < 0.999 and \
-            getattr(st, 'ray_refraction', True) and job.bvh is not None
+        refr_on = getattr(st, 'ray_refraction', True) and \
+            job.bvh is not None
+        from .material import principled_surface
+        _ps = principled_surface(graph)
+        if refr_on and 'opacity' in per_pixel_fields(graph):
+            # R256: the CPU refracts wherever a shaded point's opacity
+            # is below 0.999 and lerps by THAT point's opacity
+            # (_add_raytraced); the ray plan lerps by one opacity per
+            # material, read from the bake -- where a per-pixel opacity
+            # is not, so the plan traced no refraction at all. A master
+            # shader's textured Opacity drew 1.5 off the CPU's frame on
+            # every pixel of the object under Transparency None, and a
+            # chain that only says 0 or 1 did the same in its holes. ONE
+            # case keeps the road it had, because no shaded point of it
+            # can refract: a master's chain that provably yields 0 or 1,
+            # split and promoted (Sorted / A-Buffer: the camera's
+            # fragments are the opaque ones), at a ray depth where a hit
+            # spawns nothing -- the shell-fur road
+            from ..core.scene import (alpha_chain_is_binary, clip_socket,
+                                      material_see_through)
+            _m = scene.materials[mi] if mi < len(scene.materials) else None
+            _k, _nd, _sk = clip_socket(_m) if _m is not None \
+                else (None, None, None)
+            _opaque = (
+                _ps is None and _k == 'node'
+                and alpha_chain_is_binary(_m, _nd, str(_sk))
+                and str(getattr(st, 'transparency', 'NONE'))
+                in ('SORTED', 'ABUFFER')
+                and material_see_through(_m) is not None
+                and int(ray_depth) < 2)
+            if not _opaque:
+                _sock = 'Alpha' if _ps is not None else 'Opacity'
+                return (f"'{_mat_name(mi)}' refracts through a per-pixel "
+                        f'{_sock} on the CPU (the ray plan lerps by one '
+                        'opacity per material)')
+        refracts = float(bake.get('opacity', 1.0)) < 0.999 and refr_on
         if refracts:
             if 'ior' in per_pixel_fields(graph):
                 return f"'{_mat_name(mi)}' refracts through a per-pixel " \
                        'IOR on the CPU'
+            if _ps is not None and \
+                    {'Base Color', 'Metallic'} & _ps['linked']:
+                # R256: decided from the node's links -- sixteen
+                # fragments of a texture can agree on one colour
+                return f"'{_mat_name(mi)}' tints its refraction by a " \
+                       'base colour that varies per pixel'
             if 'diffuse_flat' not in bake:
                 return f"'{_mat_name(mi)}' tints its refraction by a " \
                        'base colour that varies per pixel'
@@ -3403,7 +3573,7 @@ def _ray_context(job, gbuf, py, px):
     from ..core import mathx as M
     from ..core.nodeeval import GraphEvaluator
     from ..core.render import closure_to_surface
-    from .material import master_normal_linked
+    from .material import surface_normal_linked
 
     ctx = job.context(gbuf.tri[py, px], gbuf.bary[py, px], px, py,
                       np.ones(py.size, bool), None, 0, True)
@@ -3415,7 +3585,7 @@ def _ray_context(job, gbuf, py, px):
         mat = job.scene.materials[int(mi)] \
             if int(mi) < len(job.scene.materials) else None
         graph = getattr(mat, 'graph', None) if mat is not None else None
-        if not master_normal_linked(graph):
+        if not surface_normal_linked(graph):
             continue
         sel = np.nonzero(m == mi)[0]
         sub = job.context(gbuf.tri[py[sel], px[sel]],
@@ -3454,7 +3624,7 @@ def _ray_blocks(job, gbuf, mats):
     import time as _time
     from ..core import mathx as M
     from ..core.render import closure_to_surface
-    from .material import master_normal_linked
+    from .material import surface_normal_linked
     cache = getattr(job, '_hal_ray_blocks', None)
     if cache is None or cache.get('__gbuf') is not gbuf:
         cache = {'__gbuf': gbuf}
@@ -3479,7 +3649,7 @@ def _ray_blocks(job, gbuf, mats):
                     if mi < len(job.scene.materials) else None
                 graph = getattr(mat, 'graph', None) \
                     if mat is not None else None
-                if ev is not None and master_normal_linked(graph):
+                if ev is not None and surface_normal_linked(graph):
                     cl, _disp = ev.evaluate_surface()
                     _surf, _model, nrm = closure_to_surface(
                         cl, ctx, job.settings, mat, _lobe_vote(job, mat))
@@ -4431,7 +4601,7 @@ def _hit_surface(job, tris, bary):
     from ..core import mathx as M
     from ..core.nodeeval import GraphEvaluator
     from ..core.render import closure_to_surface
-    from .material import master_normal_linked
+    from .material import surface_normal_linked
 
     tris = np.asarray(tris, np.int32)
     ctx = job.context(tris, bary, None, None,
@@ -4444,7 +4614,7 @@ def _hit_surface(job, tris, bary):
         mat = job.scene.materials[int(mi)] \
             if int(mi) < len(job.scene.materials) else None
         graph = getattr(mat, 'graph', None) if mat is not None else None
-        if not master_normal_linked(graph):
+        if not surface_normal_linked(graph):
             continue
         sel = np.nonzero(m == mi)[0]
         sub = job.context(tris[sel], bary[sel], None, None,
@@ -5060,6 +5230,12 @@ SWEEPS = (('reflective', _reflection_rays, _composite_reflections),
           ('refractive', _refraction_rays, _composite_refractions))
 
 
+# R255: how many bytes of corner-light images a recorded frame may leave
+# on its record for the real-time kit's probe (a record lives until the
+# kit is armed, a few moments).
+VLIGHT_KEEP_BYTES = 128 << 20
+
+
 def _vlight_image(job, spec):
     """The corner-light texture for one vertex-rate pass, padded square.
 
@@ -5481,6 +5657,14 @@ def shade_frame(job, gbuf, region=None):
                       f'pass: {why}')
     all_passes = passes
     passes = [p for p in passes if int(p[0]) in present]
+    if device.recording():
+        # R255: a frame being RECORDED for the real-time viewport
+        # (gpu/realtime.py) draws every planned pass. The record is
+        # replayed under other cameras, and a material that is off
+        # screen in this frame may fill the next one; a pass with no
+        # pixel writes nothing, so the frame itself is bit-identical
+        # (R248's own argument, read the other way)
+        passes = list(all_passes)
     ids = GB.pack_ids(gbuf)                    # camera-dependent: every frame
     side_holder = {}
 
@@ -5498,6 +5682,7 @@ def shade_frame(job, gbuf, region=None):
     prepass_tex = {}               # (mat_id, sampler name) -> height texture
     try:
         tex_ids = device.upload(ids)
+        device.note(tex_ids, 'ids', ids)
         # R249: the ink pass reads this frame's ids texture too (the
         # G-buffer holds it; a later drop is safe -- every draw that
         # reads it is followed by a readback that proves it executed)
@@ -5517,6 +5702,7 @@ def shade_frame(job, gbuf, region=None):
             # by name to every pass and height pre-pass that wants them
             tex_shadows['hal_gb_idslin'] = device.upload(
                 GB.pack_ids_lin(gbuf))
+            device.note(tex_shadows['hal_gb_idslin'], 'idslin')
         all_binds = [b for _mi, _n2, _s2, b in
                      (passes + (rplan['secondary'] if rplan else []))]
         for b in list(all_binds):
@@ -5526,11 +5712,13 @@ def shade_frame(job, gbuf, region=None):
             # Pixel Size: camera-dependent, packed per frame like the
             # footprint field, bound by name through tex_shadows
             tex_shadows['hal_vscreen'] = device.upload(_pack_vscreen(job))
+            device.note(tex_shadows['hal_vscreen'], 'vscreen')
         if any('hal_reyes' in (b.get('samplers') or ()) for b in all_binds):
             # R251 C119 (MAT-B): a VALUE (it depends on the camera, which
             # the plan signature excludes): uploaded per frame beside
             # hal_vlight, bound by name to every pass that declares it
             tex_shadows['hal_reyes'] = device.upload(REYES.image(job))
+            device.note(tex_shadows['hal_reyes'], 'reyes')
         tex_images = _gather_pass_textures(all_binds, job.textures,
                                            device.upload_cached)
         # the footprint field: the CPU's analytic UV derivatives for every
@@ -5539,6 +5727,7 @@ def shade_frame(job, gbuf, region=None):
         tex_uvgrad = None
         if any((b or {}).get('needs_uvgrad') for b in all_binds):
             tex_uvgrad = device.upload(_uvgrad_field(job, gbuf))
+            device.note(tex_uvgrad, 'uvgrad')
         # R251 (TEX-2): the CPU-decided LOD fields (hal_lodq /
         # hal_lod_WxH), one upload per distinct key per frame
         tex_lod = {}
@@ -5547,16 +5736,27 @@ def shade_frame(job, gbuf, region=None):
                 if _un not in tex_lod:
                     tex_lod[_un] = device.upload(
                         _lod_field(job, gbuf, job.settings, _lk))
+                    device.note(tex_lod[_un], 'lod', _un)
         # vertex-rate passes: the CPU lights the corners (worker side --
         # cheap, that is the point of the rate) and the values cross as
         # one small texture per material. Fresh each frame: the corners
         # move with the lights, and caching them is a later economy
         vlight_tex = {}
+        # R255: a RECORDED frame leaves each image on its note -- the
+        # real-time kit's corner-light probe (gpu/realtime._settle_vlight)
+        # compares it with a moved camera's instead of running this
+        # lighting a second time. Bounded: past VLIGHT_KEEP_BYTES the
+        # record holds none and the probe recomputes
+        _vkeep = VLIGHT_KEEP_BYTES if device.recording() else 0
         for _vmi, _vn, _vs, binds in passes:
             spec = binds.get('vlight')
             if spec:
-                vlight_tex[int(_vmi)] = device.upload(
-                    _vlight_image(job, spec))
+                _vimg = _vlight_image(job, spec)
+                vlight_tex[int(_vmi)] = device.upload(_vimg)
+                _vkeep -= int(_vimg.nbytes)
+                device.note(vlight_tex[int(_vmi)], 'vlight',
+                            (int(_vmi), _vn, spec,
+                             _vimg if _vkeep >= 0 else None))
     except Exception as exc:                                    # noqa: BLE001
         # R250: an unexpected exception here is a reason AND a traceback
         # (the field's 'object() takes no arguments' named nothing)
@@ -5652,6 +5852,8 @@ def shade_frame(job, gbuf, region=None):
                     himg = _cpu_height_image(job, gbuf, mat_id,
                                              pbinds['node'])
                     prepass_tex[(mat_id, uname)] = device.upload(himg)
+                    device.note(prepass_tex[(mat_id, uname)], 'cpu_height',
+                                name)
                 except Exception as exc:                        # noqa: BLE001
                     for t in prepass_targets:
                         t.free()
@@ -6090,4 +6292,12 @@ def shade_frame(job, gbuf, region=None):
     except AttributeError:
         if _keep_target:
             target.free()
+    # R255: what the real-time viewport needs to replay this frame under
+    # another camera -- nothing when no record is open
+    device.mark('shade', {
+        'job': job, 'width': int(w), 'height': int(h), 'region': region,
+        'passes': passes, 'atlases': atlases, 'mesh_key': mkey,
+        'sky_shader': _sky_draw[0] if (_sky_drawn and _sky_draw) else None,
+        'sky_why': '' if _sky_drawn else str(_sky_why or ''),
+        'resident': bool(_keep_target)})
     return out, hit

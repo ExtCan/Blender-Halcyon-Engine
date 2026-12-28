@@ -13,7 +13,13 @@ Every emitter here is checked against the NumPy evaluator by running the
 generated GLSL through Halcyon's own front-end and comparing outputs.
 """
 
+import re
+
 FLOAT, VEC2, VEC3, VEC4 = 'float', 'vec2', 'vec3', 'vec4'
+
+#: R257: a bare GLSL name (a temp, a varying) -- Emitter.cast swizzles
+#: one directly and binds anything else to a temp first
+_IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 
 #: socket type in the exported graph -> GLSL type
 SOCKET_TYPE = {'VALUE': FLOAT, 'RGBA': VEC4, 'VECTOR': VEC3,
@@ -65,6 +71,12 @@ class Emitter:
         #                            diffuse slot a bare side must drop OUT
         #                            of the mix (the CPU normalises the
         #                            colour by its weight), which zero is not
+        self.principled_rights = {}  # R256: id(node) -> the sockets
+        #                            the PASS carries beside the Base
+        #                            Color for a Principled BSDF alone on
+        #                            the Surface; set ONLY by
+        #                            assemble_frame (e_bsdf_principled
+        #                            refuses the rest by name)
         self.mark_values = False   # R174: wrap graph constants in hal_MV()
         #                            markers so the material-texel lifter
         #                            can pull them out of the source; set
@@ -88,7 +100,17 @@ class Emitter:
         if to_t == FLOAT:
             if from_t == VEC4:
                 return f'dot(({var}).rgb, vec3(0.2126, 0.7152, 0.0722))'
-            return f'dot({var}, vec3(0.2126, 0.7152, 0.0722))'
+            # R257: a THREE-wide value read as a number is the mean of
+            # its components -- to_value in core/nodeeval.py, and
+            # Blender's own vector-to-float link -- where this read its
+            # Rec.709 luminance, which is what a COLOUR (four wide)
+            # reads as. Texture Coordinate's UV on a Halcyon Shader's
+            # Diffuse Level was 0.51 from the CPU's frame, and every
+            # number socket of every node took this road. NumPy's row
+            # mean is ((x + y) + z) / 3 in float32 (mathx.sum3 keeps
+            # the same order), so this is the CPU's statement
+            v = var if _IDENT.match(var) else self.tmp(VEC3, var)[0]
+            return f'((({v}.x + {v}.y) + {v}.z) / 3.0)'
         if to_t == VEC3:
             if from_t == FLOAT:
                 return f'vec3({var})'
@@ -483,24 +505,58 @@ VECMATH_SCALAR = {
 }
 
 
+def _vector_math_output(node, index):
+    """R257: which of Vector Math's two values an output IS -- 'Vector',
+    'Value', or '' for one the evaluator cannot name either. The same
+    order eval_output asks in: the serialized name, the identifier,
+    then the renamed alias."""
+    outs = node.get('outputs') or []
+    o = outs[index] if index < len(outs) else {}
+    nm = o.get('name')
+    for k in (nm, o.get('identifier'), {'Val': 'Value'}.get(nm)):
+        if k in ('Vector', 'Value'):
+            return k
+    return ''
+
+
 def e_vector_math(em, node, _i):
     op = str(prop(node, 'operation', 'ADD')).upper()
     a = em.input_indexed(em, node, 'Vector', 0, VEC3) if False else \
         _input_indexed(em, node, 'Vector', 0, VEC3)
     b = _input_indexed(em, node, 'Vector', 1, VEC3)
+    # R257: the node has TWO outputs and this handed both the same
+    # thing. n_vector_math gives a vector operation's Value the LENGTH
+    # of its result and a scalar operation's Vector zero; here Value
+    # under Add was the sum itself (a vec3, read as its luminance by a
+    # number socket) and Vector under Dot Product was the dot product
+    # (a float, splatted into a colour). An output neither side can
+    # name keeps the operation's own result, as before
+    out = _vector_math_output(node, _i)
     if op in VECMATH_SCALAR:
+        if out == 'Vector':
+            return em.tmp(VEC3, 'vec3(0.0)')
         return em.tmp(FLOAT, VECMATH_SCALAR[op].format(a=f'({a})', b=f'({b})'))
     if op in VECMATH_UNARY:
-        return em.tmp(VEC3, VECMATH_UNARY[op].format(a=f'({a})'))
-    if op in VECMATH:
-        return em.tmp(VEC3, VECMATH[op].format(a=f'({a})', b=f'({b})'))
-    if op == 'SCALE':
+        res = em.tmp(VEC3, VECMATH_UNARY[op].format(a=f'({a})'))
+    elif op in VECMATH:
+        res = em.tmp(VEC3, VECMATH[op].format(a=f'({a})', b=f'({b})'))
+    elif op == 'SCALE':
         s = _input_indexed(em, node, 'Scale', 0, FLOAT)
-        return em.tmp(VEC3, f'({a}) * ({s})')
-    if op == 'MULTIPLY_ADD':
+        res = em.tmp(VEC3, f'({a}) * ({s})')
+    elif op == 'MULTIPLY_ADD':
+        # R257: a * b + c, the evaluator's statement since this round
+        # (n_vector_math). Until then it had no Multiply Add and handed
+        # its first vector on, so this branch drew another picture than
+        # the CPU's: 0.73 from its frame as a colour on the test object,
+        # found measuring this node's two outputs
         c = _input_indexed(em, node, 'Vector', 2, VEC3)
-        return em.tmp(VEC3, f'({a}) * ({b}) + ({c})')
-    raise Unsupported(f'VectorMath {op}')
+        res = em.tmp(VEC3, f'({a}) * ({b}) + ({c})')
+    else:
+        raise Unsupported(f'VectorMath {op}')
+    if out == 'Value':
+        # mathx.length: sqrt(max(x*x + y*y + z*z, 0))
+        return em.tmp(FLOAT, f'length({res[0]})')
+    return res
 
 
 def e_invert(em, node, _i):
@@ -973,6 +1029,141 @@ def e_bsdf_metallic(em, node, _i):
 
 
 def e_bsdf_specular(em, node, _i):
+    return em.tmp(VEC4, em.input(node, 'Base Color', VEC4))
+
+
+def _principled_socket(node, *names):
+    """A Principled socket by any of its spellings (4.x renamed several:
+    Specular -> Specular IOR Level, Transmission -> Transmission Weight),
+    or None when the node does not have it."""
+    for name in names:                # in n_principled's own order
+        for sock in node.get('inputs', ()):
+            if sock.get('name') == name or sock.get('identifier') == name:
+                return sock
+    return None
+
+
+def _principled_scalar(sock, fallback):
+    if sock is None:
+        return fallback
+    v = sock.get('default')
+    try:
+        if hasattr(v, '__len__'):
+            v = v[0]
+        return float(fallback if v is None else v)
+    except (TypeError, ValueError, IndexError):
+        return fallback
+
+
+#: R256: the one emission of a Principled BSDF alone on the Surface that
+#: the frame pass does not add. n_principled gives a batch the EMISSION
+#: lobe when ANY of its fragments reads a Strength above 1e-6 -- a decision
+#: per batch, which no per-pixel expression is the twin of (a fragment at
+#: Strength -1 glows negatively in a batch that holds a positive one and
+#: not at all in a batch that holds none). Refused under this name by the
+#: emitter below and by the frame probe (gpu/shade._probe_material, where
+#: its sixteen fragments see the lobe first)
+PRINCIPLED_LINKED_EMISSION = ('a linked Emission Strength (an unlinked one '
+                              'shades on the driver)')
+
+
+def e_bsdf_principled(em, node, _i):
+    """R255: Blender's own default material node, where it IS the
+    spec/gloss pair.
+
+    Until 1.93 the node had no emitter at all, so one Principled material
+    -- which is to say any scene nobody converted -- sent the whole frame
+    of a Device: GPU render to CPU shading, and the real-time viewport
+    could never arm for it. Nothing new had to be ported: n_principled
+    writes a DIFFUSE lobe in the Base Color and a GLOSSY lobe that runs
+    from white to the Base Color with Metallic; closure_to_surface folds
+    them into the diffuse and the specular slot; and the frame probe
+    (gpu/shade._probe_material) already bakes everything but the diffuse
+    colour for exactly that pair -- the road the Specular BSDF rides.
+    What the emitter owes is the Base Color chain.
+
+    The probe holds its constancy rules on sixteen fragments. What could
+    put ANOTHER lobe, or a second per-pixel value, somewhere those
+    sixteen do not look is therefore refused here, from the node's own
+    sockets, by name -- and the material shades on the CPU exactly as it
+    did (Convert to Halcyon Shader puts any of these on the driver):
+
+    * Transmission (a GLASS lobe), Emission Strength above zero (an
+      EMISSION lobe beside the others), Alpha linked or below 1 (a
+      TRANSPARENT lobe whose chain this emitter does not write);
+    * a LINKED Metallic, Roughness, Specular, Anisotropic or Normal --
+      each drives a field the pass bakes as one number;
+    * a linked Base Color under a Metallic strictly between 0 and 1:
+      the glossy lobe's colour would follow the texture as well, and the
+      pass carries ONE chain. At Metallic 1 there is no diffuse lobe
+      left, so the probe routes that one chain to the specular slot (the
+      Metallic BSDF's road) and a textured metal shades on the driver;
+    * a Metallic outside 0 to 1, which n_principled does not clamp.
+
+    R256: ...UNLESS the frame pass carries it. For a Principled BSDF
+    alone on the Surface material.assemble_frame writes more than this
+    one chain -- the Normal chain, the opacity of a linked Alpha, the two
+    lobes folded per pixel (material._principled_block), the emission --
+    and tells this emitter which of the fences above it has taken over
+    (`em.principled_rights`, from material.principled_rights: the node's
+    sockets and links again, never a sampled value). The chain this
+    emitter writes is still the Base Color and nothing else. A leaf of a
+    blend, a Reroute's far end, a height pass, a world: none is ever
+    handed a right, and every fence stands. What stays refused for the
+    lone node too: Transmission, a linked Anisotropic, a linked Emission
+    Strength.
+
+    The sockets n_principled does not read (Subsurface, Coat, Sheen, the
+    IOR of an opaque surface ...) change nothing on either device.
+    """
+    def linked(sock):
+        return sock is not None and bool(sock.get('link'))
+
+    def refuse(what):
+        raise Unsupported(f'a Principled BSDF with {what}')
+
+    # R256: what the PASS carries for this very node (set by
+    # material.assemble_frame from material.principled_rights, for a
+    # Principled BSDF alone on the Surface). No Emitter but the frame
+    # pass's grants any, and a leaf of a blend is never granted one
+    granted = getattr(em, 'principled_rights', None) or {}
+    rights = granted.get(id(node), ())
+
+    trans = _principled_socket(node, 'Transmission Weight', 'Transmission')
+    if linked(trans) or _principled_scalar(trans, 0.0) > 1e-4:
+        refuse('Transmission (a glass lobe)')
+    # (n_principled adds the lobe only where BOTH 4.x sockets exist)
+    estr = _principled_socket(node, 'Emission Strength')
+    ecol = _principled_socket(node, 'Emission Color')
+    if estr is not None and ecol is not None and 'Emission' not in rights \
+            and (linked(estr) or _principled_scalar(estr, 0.0) > 1e-6):
+        if linked(estr) and id(node) in granted:
+            # the lone node: an unlinked Strength above 0 is the pass's.
+            # A linked one decides the lobe's presence per BATCH on the
+            # CPU (n_principled: any fragment above 1e-6), which no
+            # per-pixel expression is the twin of
+            refuse(PRINCIPLED_LINKED_EMISSION)
+        refuse('Emission (Emission Strength above 0)')
+    alpha = _principled_socket(node, 'Alpha')
+    if (linked(alpha) or _principled_scalar(alpha, 1.0) < 1.0) \
+            and 'Alpha' not in rights:
+        refuse('Alpha (linked or below 1)')
+    for names in (('Metallic',), ('Roughness',),
+                  ('Specular IOR Level', 'Specular'), ('Anisotropic',),
+                  ('Normal',)):
+        if linked(_principled_socket(node, *names)) \
+                and names[0] not in rights:
+            refuse(f'a linked {names[0]}')
+    base = _principled_socket(node, 'Base Color')
+    metal = _principled_scalar(_principled_socket(node, 'Metallic'), 0.0)
+    if 'lobes' not in rights:
+        if not -1e-6 <= metal <= 1.0 + 1e-6:
+            # n_principled does not clamp it: past 1 the highlight's
+            # colour leaves the Base Color the routed chain would carry
+            refuse('Metallic outside 0 to 1')
+        if linked(base) and metal > 1e-6 and abs(metal - 1.0) > 1e-6:
+            refuse('a linked Base Color under Metallic between 0 and 1 '
+                   '(the highlight would follow the texture as well)')
     return em.tmp(VEC4, em.input(node, 'Base Color', VEC4))
 
 
@@ -1637,6 +1828,17 @@ def e_vertex_color(em, node, _i):
     if name and name != getattr(em, 'color_name', ''):
         raise Unsupported(f"colour layer '{name}' is not in the G-buffer; "
                           f"the active layer '{em.color_name}' is")
+    # R256: the node has TWO outputs and they are two values
+    # (n_vertex_color: the layer's colour, and its alpha channel alone).
+    # This handed the colour for both, so a scalar socket fed by the
+    # Alpha output read the colour's LUMINANCE on the driver (Emitter.cast)
+    # where the CPU reads the alpha: a Halcyon Shader's Diffuse Level
+    # from a painted layer's alpha drew 1.0 off the CPU's frame. By the
+    # output's serialized name, as the evaluator resolves it; by position
+    # only in a graph that names none.
+    out = _o_name(node, _i)
+    if out == 'Alpha' or (not out and _i == 1):
+        return em.tmp(FLOAT, 'hal_vcol.a')
     return em.tmp(VEC4, 'hal_vcol')
 
 
@@ -3853,7 +4055,12 @@ def e_hair_info(em, node, index):
     o = (outs[index] if index < len(outs) else {}).get('name', '')
     strand = bool((em.graph or {}).get('strand'))
     if o == 'Tangent Normal':
-        return em.tmp(VEC3, 'hal_N')
+        # R257: FOUR wide, as n_hair_info hands it on (to_color of the
+        # normal, alpha one). A number socket reads a four-wide value as
+        # its luminance on the CPU, and that is what this vec3 read as
+        # too until Emitter.cast took a three-wide value's mean -- so
+        # the output is typed as what it is
+        return em.tmp(VEC4, 'vec4(hal_N, 1.0)')
     if not strand:
         return em.tmp(FLOAT, '0.0')
     sw = {'Is Strand': None, 'Intercept': 'hal_vcol.r',
@@ -5663,6 +5870,7 @@ EMITTERS = {
     'ShaderNodeWireframe': e_wireframe,
     'ShaderNodeBsdfMetallic': e_bsdf_metallic,
     'ShaderNodeEeveeSpecular': e_bsdf_specular,
+    'ShaderNodeBsdfPrincipled': e_bsdf_principled,       # R255
     'ShaderNodeBsdfTransparent': e_bsdf_transparent,
     'ShaderNodeMixShader': e_mix_shader,
     'ShaderNodeAddShader': e_add_shader,
