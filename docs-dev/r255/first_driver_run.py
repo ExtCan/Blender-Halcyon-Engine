@@ -44,7 +44,9 @@ the run only reads its state between frames.
 
 The script reads names inside the add-on that are not an interface
 (Viewport._rt_kit, device._STATE, realtime.LAST): it is written for
-1.93.0 and will need its names checked against a later tree.
+1.93.0 (7c8c313 and e9c8458, which both call themselves 1.93.0: every
+result holds the digest of gpu/realtime.py) and will need its names
+checked against a later tree.
 
 Environment, inside Blender:
     RT_FB   the screen file of an `Xvfb -fbdir` display: screen grabs are
@@ -127,8 +129,13 @@ def summarise(run):
                        f"z bits={ra.get('depth_bits')}; orientation "
                        f"{f['session'].get('flip')}")
     spy = r.get('spy', {})
-    for t, share, gap, flip in spy.get('ids_share', []):
-        out.append(f"  trial G-buffer @{t} s: another triangle on "
+    for rec in spy.get('ids_share', []):
+        t, share, gap, flip = rec[:4]
+        # the fifth field (a later tree than 7c8c313): the trial was
+        # handed the mesh, so its share is of surface points
+        what = 'another surface point' if len(rec) > 4 and rec[4] \
+            else 'another triangle'
+        out.append(f"  trial G-buffer @{t} s: {what} on "
                    f"{share * 100:.4f}% of pixels, barycentric gap "
                    f"{gap:.6f}, orientation {flip}")
     for a in spy.get('arm', [])[:1]:
@@ -604,6 +611,7 @@ def session_facts():
             'refused': [str(v) for v in (s.get('refused') or {}).values()],
             'slow': [list(v) for v in (s.get('slow') or {}).values()],
             'heavy': [list(v) for v in (s.get('heavy') or {}).values()],
+            'voting': [list(v) for v in (s.get('voting') or {}).values()],
             'misses': s.get('misses')}
 
 
@@ -666,16 +674,20 @@ def install_spy():
     o_ids, o_diff, o_arm = RT._ids_share, RT._differ_share, RT.arm
     o_step, o_draw = view_cls._rt_step, engine_cls.view_draw
 
-    def ids_share(hw, cpu):
-        r = o_ids(hw, cpu)
+    def ids_share(*args, **kw):
+        # (hw, cpu) in 7c8c313; (hw, cpu, mesh, vp) after it, where the
+        # share is of surface points when a mesh is handed over
+        r = o_ids(*args, **kw)
+        mesh = args[2] if len(args) > 2 else kw.get('mesh')
         SPY['ids_share'].append((round(now() - T0, 4), float(r[0]),
                                  float(r[1]),
                                  (DEV._STATE.get('realtime') or {}).get(
-                                     'flip')))
+                                     'flip'), mesh is not None))
         return r
 
-    def differ_share(a, b, tol=RT.TRIAL_TOL):
-        r = o_diff(a, b, tol)
+    def differ_share(*args, **kw):
+        r = o_diff(*args, **kw)
+        a, b = args[0], args[1]
         aa, bb = np.asarray(a, np.float32), np.asarray(b, np.float32)
         mx = None
         if aa.shape[:2] == bb.shape[:2]:
@@ -687,7 +699,10 @@ def install_spy():
                                     list(aa.shape)))
         return r
 
-    def arm(rec, frame_last, chain_last, out, prior=None):
+    def arm(*args, **kw):
+        rec = args[0]
+        chain_last = args[2] if len(args) > 2 else kw.get('chain_last')
+        prior = args[4] if len(args) > 4 else kw.get('prior')
         t = now()
         try:
             for _tex, kind, payload in rec.notes.values():
@@ -697,7 +712,7 @@ def install_spy():
             n_read = sum(1 for ev in rec.events if ev[0] == 'read')
         except Exception:                                       # noqa: BLE001
             n_draw = n_read = -1
-        kit, why = o_arm(rec, frame_last, chain_last, out, prior=prior)
+        kit, why = o_arm(*args, **kw)
         SPY['arm'].append({
             't': round(t - T0, 4),
             'ms': round((now() - t) * 1000.0, 2),
@@ -708,15 +723,17 @@ def install_spy():
                            RT._cpu_stages(dict(chain_last or {}))]})
         return kit, why
 
-    def rt_step(self, engine=None):
+    def rt_step(self, *args, **kw):
         t = now()
-        r = o_step(self, engine)
+        r = o_step(self, *args, **kw)
         SPY['rt_step'].append((round(t - T0, 5),
                                round((now() - t) * 1000.0, 3),
                                bool(r), ticks()))
         return r
 
     def view_draw(self, context, depsgraph):
+        # Blender calls this one itself and reads its signature: it must
+        # stay (self, context, depsgraph)
         t = now()
         r = o_draw(self, context, depsgraph)
         vp = getattr(self, '_vp', None)
@@ -728,6 +745,7 @@ def install_spy():
             None if vp is None else bool(vp.busy)))
         return r
 
+    SPY['o_ids'] = o_ids
     RT._ids_share = ids_share
     RT._differ_share = differ_share
     RT.arm = arm
@@ -1421,6 +1439,21 @@ def in_blender(argv):
     pkg = find_addon()
     log(f"Halcyon {A['version'].version_string()} as '{pkg}' from "
         f"{os.path.dirname(A['version'].__file__)}")
+    try:
+        # the version alone does not say which tree this is: the digest
+        # of gpu/realtime.py does
+        import hashlib
+        with open(A['realtime'].__file__, 'rb') as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        RESULT['addon'] = {
+            'version': A['version'].version_string(),
+            'realtime_sha256': digest,
+            'trial_by_surface_point': hasattr(A['realtime'], 'POINT_PX')}
+        log(f"gpu/realtime.py sha256 {digest[:16]}; the trial compares "
+            + ('surface points' if hasattr(A['realtime'], 'POINT_PX')
+               else 'triangles and barycentrics'))
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
     gen = [None]
 
     def finish():
