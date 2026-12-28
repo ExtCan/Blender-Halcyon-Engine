@@ -360,9 +360,22 @@ def prepare_textures(scene, settings):
     and the second waits for that mark -- for that key, and for nothing
     else. The rules that keep the waiting safe:
 
-    - a render converts everything it marked BEFORE it waits for
-      anything, so whoever is waited on is converting, never waiting:
-      no ring of renders each waiting on the next;
+    - a thread that holds a mark never waits. A render converts
+      everything it marked BEFORE it waits for anything; and a call
+      made from inside a conversion -- which runs while the mark of
+      the call it is made from still stands -- waits for nothing at
+      all: what another render is converting it converts again,
+      unmarked, as it does the image its own thread is converting. So
+      whoever is waited on is converting, never waiting: no ring of
+      renders each waiting on the next.
+      (R255, third review: the first half alone was the rule, and the
+      second was not true. A call from inside a conversion did wait
+      for another render's mark, with its outer mark standing: two
+      renders that each made such a call for the image the other was
+      converting waited on each other for ever, two marks standing,
+      and every later render that needed either image with them. No
+      production path makes such a call; the rule is stated for the
+      case the third rule below provides for, and now holds for it);
     - a mark comes down whichever way its conversion ends. One that
       raises wakes its waiters and leaves nothing behind; each of them
       then finds neither texture nor mark and converts for itself (or
@@ -432,8 +445,11 @@ def _tex_claim(todo, got):
     of the very array goes into `got`; of the rest, what nobody is
     converting is marked as this render's -- `mine`, [(item, mark)] --
     and what another render is converting is `theirs`, to be waited
-    for."""
+    for: unless this thread already holds a mark, and then it is
+    `mine` too, unmarked (a thread that holds a mark never waits)."""
     mine, theirs = [], []
+    me = threading.get_ident()
+    inside = None
     for item in todo:
         key, _buf, px, ckey = item
         cached = _TEX_CACHE.get(ckey)
@@ -442,13 +458,21 @@ def _tex_claim(todo, got):
             _TEX_CACHE[ckey] = _TEX_CACHE.pop(ckey)
             got[key] = cached
             continue
+        if inside is None:
+            # asked at the first image that is not cached, so before
+            # this call has left a mark of its own: a mark of this
+            # thread's that stands now is the mark of a call further up
+            # its stack, and this call is made from inside a conversion
+            inside = any(f.owner == me for f in _TEX_FLIGHT.values())
         flight = _TEX_FLIGHT.get(ckey)
         if flight is None:
             _TEX_FLIGHT[ckey] = flight = _TexFlight(px)
             mine.append((item, flight))
-        elif flight.owner == threading.get_ident():
-            # this very thread is converting it further up its own stack:
-            # waiting would be waiting for itself
+        elif inside:
+            # this very thread is converting it further up its own stack
+            # (waiting would be waiting for itself), or another render is
+            # -- and may be waiting, inside its own conversion, for the
+            # image this thread's outer call has marked
             mine.append((item, None))
         else:
             theirs.append((item, flight))
@@ -525,6 +549,82 @@ def _tex_release(marks):
         flight.done.set()
 
 
+def _tex_can_be_asked(tex, src, superseded):
+    """(under _TEX_LOCK) Whether anybody can ask again for the cached
+    texture `tex`, tied to its array by `src`: only somebody who holds
+    that very array can (_tex_is_of). True, False, or None where it
+    cannot be told. `superseded`: the frame in hand brought a newer
+    array of this image under these settings.
+
+    R255 (third review). The entry of a converted copy holds its array
+    weakly, so "the array died" says that nobody can. A texture that IS
+    its array holds it, and the weak tie can never fail: the second
+    review superseded those by name instead, which cost two live scenes
+    each other's texture, and the bound of 32 could not tell a live
+    scene's texture from a dead one's. The reference count can. Such a
+    texture's own references are its pixels, the first level of its mip
+    chain and the array kept beside its digest (mathx.held_digest); one
+    more than those is somebody else -- a scene, the pixel cache, a
+    render inside its preparation. A reference nobody listed here reads
+    as somebody else, so the one mistake to be made is keeping a
+    texture whose array something keeps alive anyway. Where there is no
+    count to be had (another interpreter) or the tie is not weak (it
+    holds the array itself, so that array says nothing) the second
+    review's rule stands: superseded by name, else not told."""
+    if src is None:
+        return None                      # (no tie: emptied by hand)
+    px = src()
+    if px is None:
+        return False
+    n = None
+    if isinstance(src, weakref.ref):
+        if tex.pixels is not px:
+            return True
+        n = M.refs_beside_the_callers(px)
+    if n is None:
+        return False if superseded else None
+    return n > _tex_own_refs(tex, px)
+
+
+def _tex_own_refs(tex, px):
+    """How many references the texture `tex`, which IS the array `px`,
+    holds on it: its pixels, the first level of its mip chain, the
+    array kept beside its digest."""
+    own = 1
+    mips = tex.mips
+    if mips and mips[0] is px:
+        own += 1
+    memo = tex._digest
+    if memo is not None and memo[0] is px:
+        own += 1
+    return own
+
+
+def texture_cache_refs():
+    """{id(array): how many references the cache's own textures hold on
+    it}, for every exported array that a cached texture IS.
+
+    R255 (third review). compat's pixel cache asks, when its budget is
+    spent, which of its arrays somebody else still holds (dropping one
+    of those frees nothing). The textures counted here are not
+    somebody else: this cache keeps such a texture only WHILE somebody
+    else holds its array (_tex_can_be_asked), and the pixel cache is
+    one of them -- each would keep the array for the other's sake, and
+    neither bound would ever bind. So the pixel cache takes these out
+    of its count. The answer holds no array (an id is the array's only
+    while the asker holds it, and the pixel cache does)."""
+    out = {}
+    with _TEX_LOCK:
+        for k, tex in _TEX_CACHE.items():
+            src = None if isinstance(k, str) else _TEX_SRC.get(k)
+            if not isinstance(src, weakref.ref):
+                continue
+            px = src()
+            if px is not None and tex.pixels is px:
+                out[id(px)] = out.get(id(px), 0) + _tex_own_refs(tex, px)
+    return out
+
+
 def _tex_settle(got, used, order=None, fresh=()):
     """(under _TEX_LOCK) The end of a preparation: the bound on what
     the cache keeps, and the frame's textures -- in the scene's own
@@ -550,22 +650,65 @@ def _tex_settle(got, used, order=None, fresh=()):
     # prepared Texture IS the exported array (core/texture keeps the
     # array it is given), so the entry itself kept the array alive and
     # 32 earlier frames of a movie texture, or strokes of a painted one,
-    # stayed among the 32: 2 GB for a 2048-pixel image, where 1.92.0
-    # kept none. So a NEWER array of the same image under the same
+    # stayed among the 32: 2 GB for a 2048-pixel image. (Third review:
+    # this said "where 1.92.0 kept none". 1.92.0 held between none and
+    # 29 of them, emptying its cache every thirty frames -- 1.9 GB at
+    # its peak for the same movie; the first fix made that a constant
+    # 32.) So a NEWER array of the same image under the same
     # settings supersedes the entries of it that the frame in hand does
     # not use, whoever keeps the old array alive.)
+    # (R255, third review: two things the bound and that rule cost.
+    # The rule took the CONVERTED copies too, which need none -- their
+    # entry holds its array weakly and goes when the array dies. Two live
+    # scenes with their own array under one image name (two rendered
+    # viewports of a movie or sequence texture, which Blender is read
+    # for on every export) therefore deleted each other's texture at
+    # every preparation, for ever: 20 of 20 warm preparations converted a
+    # 1024-pixel image again, 88 ms each under sRGB decoding and mips,
+    # where 1.92.0 converted none.
+    # And the bound of 32, older, counted every texture the frame in
+    # hand does not use, so any other render's frame -- a material
+    # thumbnail of a scene with one image -- cost a larger scene all but
+    # 32 of its textures: 17 of 49 made again after every thumbnail.
+    # Both asked the wrong question. What matters of an entry the frame
+    # does not use is whether anybody can ask for it again, and only
+    # somebody who holds its very array can (_tex_is_of):
+    # - nobody holds the array: the entry goes at once. For a converted
+    #   copy that is the weak tie; for a texture that IS its array the
+    #   entry's own references are told from everybody else's
+    #   (_tex_can_be_asked), so a movie texture's earlier frames still
+    #   go with their scenes, whatever the settings;
+    # - somebody does -- a scene that is alive, compat's pixel cache --
+    #   and will ask again: the newest texture of each such array is
+    #   kept and is not counted among the 32, which now bound only the
+    #   textures of an array under OTHER settings than its newest.
+    # What the cache holds beyond the frame's own is therefore one
+    # prepared texture per array that something else keeps alive, and
+    # those 32. Where the interpreter cannot count references the old
+    # rule stands for a texture that is its own array: superseded by
+    # name, and counted.)
     stale = []
-    for k in list(_TEX_CACHE):
+    newest = None
+    for k in reversed(list(_TEX_CACHE)):         # most recently used first
         if isinstance(k, str) or k in used:
             continue
-        src = _TEX_SRC.get(k)
-        if (src is not None and src() is None) or \
-                (fresh and (k[0], k[3]) in fresh):
+        asked = _tex_can_be_asked(_TEX_CACHE[k], _TEX_SRC.get(k),
+                                  bool(fresh) and (k[0], k[3]) in fresh)
+        if asked is None:
+            stale.append(k)
+        elif not asked:
             del _TEX_CACHE[k]
             _TEX_SRC.pop(k, None)
         else:
-            stale.append(k)
-    for k in stale[:max(len(stale) - TEX_CACHE_STALE, 0)]:
+            if newest is None:
+                # (image, array) of the frame's own textures: a texture
+                # of one of those under other settings is not its newest
+                newest = {(u[0], u[1]) for u in used}
+            if (k[0], k[1]) in newest:
+                stale.append(k)
+            else:
+                newest.add((k[0], k[1]))
+    for k in stale[TEX_CACHE_STALE:]:
         del _TEX_CACHE[k]
         _TEX_SRC.pop(k, None)
     for k in [k for k in _TEX_SRC if k not in _TEX_CACHE]:
@@ -6387,7 +6530,9 @@ def render(scene, settings=None, progress=None, band=None):
     # road below only ever sees what stayed translucent. (Runs after
     # the g-buffer cache stores its clean opaque copy: promotion is
     # deterministic and re-applies on every hit.)
+    _clip_stage = False         # whether THIS frame ran it (the report)
     if frags is not None and transparent is not None and transparent.size:
+        _clip_stage = True
         clip_sub, transparent, _clip_plans = _clip_partition(
             scene, mesh, st, transparent,
             affine=gbuf.bary_lin is not None)
@@ -6445,14 +6590,24 @@ def render(scene, settings=None, progress=None, band=None):
                                   for k, v in _LR.items()))
         _shadow_coarseness_note(scene, gbuf, proj, rh)
         _shadow_bias_note(scene, st)
-        _sp = LAST_SPLIT
+        # R255 (third review): the two report dictionaries are the
+        # module's, and every render clears and refills them. They were
+        # read here field by field: another render's clear between a
+        # .get() that found a key and the ['...'] that followed it was a
+        # KeyError that took this render's frame (two of 5,671 frames
+        # with four renders at once and the interpreter switching every
+        # microsecond; 1.92.0 lost one of 8,623 the same way). Each is
+        # copied once, and the copy is read with .get(): a report another
+        # render replaced meanwhile prints less, and costs no frame
+        _sp = dict(LAST_SPLIT)
         if _sp.get('see_through'):
+            _rs = dict(_sp.get('reasons') or {})
             named = '; '.join(f'{n}: {w}' for n, w
-                              in list(_sp['reasons'].items())[:6])
-            more = len(_sp['reasons']) - 6
-            print(f"[Halcyon] transparency: {_sp['see_through']} of "
-                  f"{_sp['materials']} materials are see-through "
-                  f"({_sp['tris_see_through']} of {_sp['tris']} "
+                              in list(_rs.items())[:6])
+            more = len(_rs) - 6
+            print(f"[Halcyon] transparency: {_sp.get('see_through')} of "
+                  f"{_sp.get('materials')} materials are see-through "
+                  f"({_sp.get('tris_see_through')} of {_sp.get('tris')} "
                   f'triangles) -- {named}'
                   + (f' (+{more} more)' if more > 0 else ''))
             if opaque is not None and opaque.size == 0:
@@ -6463,16 +6618,26 @@ def render(scene, settings=None, progress=None, band=None):
                       'meant to be solid, set their blend mode to '
                       'Opaque (or Transparency to None) and the frame '
                       'goes back through the z-buffer')
-        _cl = LAST_CLIP
+        # R255 (a Coded Shader's discard): ...and LAST_CLIP is "what the
+        # last frame's punch-through stage did", which is this frame's
+        # only when this frame ran the stage. Nothing clears it
+        # otherwise, so an Opaque or a Screen Door frame after a Sorted
+        # Blend one printed the earlier frame's lines as its own (found
+        # when a discard gave them one more line to repeat; older than
+        # 1.93). The record itself is left as it was: clearing it for
+        # every frame would hand one more kind of render the chance to
+        # empty it under another's (the composite still reads `refused`
+        # from it)
+        _cl = dict(LAST_CLIP) if _clip_stage else {}
         if _cl.get('materials'):
             print('[Halcyon] punch-through: '
-                  f"{_cl['materials']} material(s) resolved "
+                  f"{_cl.get('materials')} material(s) resolved "
                   f"{_fmt_frags(_cl.get('fragments', 0))} fragments in "
                   'the z-pass '
                   f"({_fmt_frags(_cl.get('kept', 0))} kept, "
                   f"{_fmt_frags(_cl.get('promoted', 0))} pixels won) -- "
                   'those layers never reach the blend road'
-                  + (f"; cache {_cl['cache']}"
+                  + (f"; cache {_cl.get('cache')}"
                      if _cl.get('cache') in ('HIT', 'MISS') else ''))
         for _nm in (_cl.get('auto') or ()):
             print(f"[Halcyon] punch-through: '{_nm}' has provably "
@@ -8841,13 +9006,6 @@ def _split_by_alpha(scene, mesh, st=None):
     and then never shading it is what made both modes render nothing.
     """
     LAST_SPLIT.clear()
-    # R255: ...and the punch-through instrument with it. LAST_CLIP was
-    # cleared only by a frame that RAN the clip stage (_clip_partition),
-    # or one that resolved a material by absence (below), so an Opaque
-    # or Screen Door frame after a Sorted Blend one printed the earlier
-    # frame's `punch-through:` lines as its own. Found when a discard
-    # gave those lines one more to repeat; older than 1.93
-    LAST_CLIP.clear()
     if mesh.mat_index is None:
         return None, np.zeros(0, np.int32)
     from .scene import material_is_absent as _absent
@@ -9092,19 +9250,28 @@ _CLIP_CACHE = {}
 _CLIP_CAP = 6
 
 
-#: in a chain's `reads`: the chain holds an Object Info node, or a
-#: Coded Shader (every other entry is the name of an image)
-_CLIP_OBJECT_TABLE = ('object table',)
+#: in a chain's `reads`: the chain holds a Coded Shader, a node that
+#: reads the frame's lamp list, or one that runs the whole light loop
+#: (every other entry is the name of an image)
 _CLIP_PROGRAMS = ('programs',)
+_CLIP_LAMPS = ('lamps',)
+_CLIP_LIGHT_LOOP = ('light loop',)
+
+#: the nodes that read the frame's lamps (nodeeval.n_u16_light_meter,
+#: and the Max Falloff's Shadow / Light, which calls it)
+_CLIP_LAMP_NODES = frozenset({'HALCYON_LightMeterNode',
+                              'HALCYON_MaxFalloffNode'})
 
 
-def _clip_node_reads(d, reads):
+def _clip_node_reads(d, reads, evaluated=True):
     """Into `reads`: what one node of an alpha chain reads that its own
     description does not hold -- the images it names (its `image`
-    property; a Coded Shader's image uniforms), the scene's object
-    table (an Object Info node) and the material's compiled programs (a
-    Coded Shader: its source is the program's, not a property of the
-    node)."""
+    property; a Coded Shader's image uniforms) and the material's
+    compiled programs (a Coded Shader: its source is the program's, not
+    a property of the node); and, of a node the resolve runs
+    (`evaluated`: the ones the alpha socket is fed from, or every node
+    behind the output of a material a program can discard), the frame's
+    lamp list (a Light Meter) or the whole light loop (Shader to RGB)."""
     img = (d.get('props') or {}).get('image')
     if img is not None:
         reads.add(img)
@@ -9112,27 +9279,130 @@ def _clip_node_reads(d, reads):
         if sk.get('is_image') and sk.get('image') is not None:
             reads.add(sk['image'])
     bid = d.get('bl_idname')
-    if bid == 'ShaderNodeObjectInfo':
-        reads.add(_CLIP_OBJECT_TABLE)
-    elif bid == 'HALCYON_CodeNode':
+    if bid == 'HALCYON_CodeNode':
         reads.add(_CLIP_PROGRAMS)
+    elif evaluated:
+        if bid in _CLIP_LAMP_NODES:
+            reads.add(_CLIP_LAMPS)
+        elif bid == 'ShaderNodeShaderToRGB':
+            reads.add(_CLIP_LIGHT_LOOP)
 
 
-def _clip_group_bits(group, reads):
+def _clip_group_bits(group, reads, evaluated=True):
     """Every node INSIDE a node group, described as _clip_fingerprint
     describes a chain's own nodes, the groups inside it included."""
     out = []
     for nid, d in ((group or {}).get('nodes') or {}).items():
         if reads is not None:
-            _clip_node_reads(d, reads)
+            _clip_node_reads(d, reads, evaluated)
         out.append((str(nid), d.get('bl_idname', ''),
                     repr(sorted((d.get('props') or {}).items())),
                     tuple((sk.get('name'), repr(sk.get('default')),
                            tuple(sk.get('link') or ()))
                           for sk in d.get('inputs', ())),
-                    _clip_group_bits(d['group'], reads)
+                    _clip_group_bits(d['group'], reads, evaluated)
                     if d.get('group') else ()))
     return tuple(sorted(out))
+
+
+def _clip_alpha_fed(nodes, nd, sockname):
+    """The ids of the nodes the socket `sockname` of the surface node
+    `nd` is fed from, through any chain of links: the nodes a resolve
+    evaluates (the description of a chain holds the surface node's
+    other inputs too, which it does not)."""
+    todo = [sk['link'][0] for sk in nd.get('inputs', ())
+            if sk.get('name') == sockname and sk.get('link')]
+    fed = set()
+    while todo:
+        nid = todo.pop()
+        if nid in fed or nid not in nodes:
+            continue
+        fed.add(nid)
+        todo.extend(sk['link'][0] for sk in nodes[nid].get('inputs', ())
+                    if sk.get('link'))
+    return fed
+
+
+def _clip_handed(job, st):
+    """What EVERY evaluation of an alpha chain is handed beside the
+    chain's own nodes, as a key: the dials the evaluator and the
+    shading context read from the settings, and the scene's objects as
+    the context gathers them.
+
+    R255 (third review). The memo's key held what a chain NAMES (its
+    images, its programs, the object table under an Object Info node),
+    and a resolve is handed more than its nodes name: with a still
+    camera Mip Bias 0 -> 3 kept 1,139 of 19,200 px of the cut-out from
+    before, Generated Space Object -> World 1,887, an edited Texture
+    Space 1,716, and a Pass Index read by a Random Per Object node
+    (no Object Info in the chain) 3,326. Now, whatever the nodes are:
+
+    - Mip Bias (every trilinear sample of an image), Generated Space
+      (which box Generated coordinates are measured in), Seed and Ray
+      Bias (an Ambient Occlusion node's rays, the Roughness node's
+      grain);
+    - the box Generated coordinates are measured in -- the default
+      vector of every procedural texture -- in the space the dial
+      names, the objects' inverse matrices (Object coordinates) and
+      the four per-object tables (location, colour, pass index, random:
+      Object Info, Random Per Object and whichever node reads them
+      next);
+    - the names the mesh's UV and colour layers answer to (a UV Map or
+      Color Attribute node asks by name; the arrays themselves are in
+      the G-buffer key's mesh part, every byte).
+
+    The object part is digested once per job and kept on it: 3
+    microseconds for the demo scene's three objects, 19 for 500 and
+    0.12 ms for 5,000 (0.6 MB of tables), beside the matrices and
+    tables themselves, which every frame builds from the object list
+    anyway (the shading contexts read the same ones). A replayed frame
+    of the demo scene was 79 microseconds in this function and is 88."""
+    obj = getattr(job, '_clip_objects', None)
+    space = str(getattr(st, 'generated_space', 'OBJECT'))
+    if obj is None or obj[0] != space:
+        box = job.object_bounds() if space == 'WORLD' \
+            else job.object_generated_frame()
+        tabs = job.object_tables()
+        obj = job._clip_objects = (space, tuple(
+            (a.shape, M.content_digest(a))
+            for a in (box[0], box[1], job.object_matrices())
+            + (tabs or ())))
+    mesh = job.scene.mesh
+    return (float(getattr(st, 'tex_mip_bias', 0.0) or 0.0), space,
+            int(getattr(st, 'seed', 0) or 0),
+            float(getattr(st, 'ray_bias', 0.0) or 0.0), obj[1],
+            tuple(getattr(mesh, 'uv_names', None) or ()),
+            getattr(mesh, 'color_name', None))
+
+
+def _clip_lamps(job):
+    """The frame's lamps as a key, for a chain that reads them (a Light
+    Meter node, the Max Falloff's Shadow / Light): every field of every
+    lamp the Light Limit kept, in the frame's order, and whether there
+    is a tree for the meter's occlusion ray. Once per job (about 22
+    microseconds a lamp)."""
+    sig = getattr(job, '_clip_lamps', None)
+    if sig is None:
+        import dataclasses
+        lamps = []
+        for l in job.lights:
+            names = [f.name for f in dataclasses.fields(l)] \
+                if dataclasses.is_dataclass(l) else sorted(vars(l))
+            vals = []
+            for k in names:
+                v = getattr(l, k, None)
+                px = getattr(v, 'pixels', None)
+                if isinstance(v, np.ndarray):
+                    v = (v.shape, M.content_digest(v))
+                elif isinstance(px, np.ndarray):
+                    # (a slide: an image, never printed element by element)
+                    v = (px.shape, M.held_digest(v, px))
+                else:
+                    v = repr(v)
+                vals.append((k, v))
+            lamps.append(tuple(vals))
+        sig = job._clip_lamps = (tuple(lamps), job.bvh is None)
+    return sig
 
 
 def _clip_fingerprint(scene, clip_tris, plans, reads=None):
@@ -9160,6 +9430,16 @@ def _clip_fingerprint(scene, clip_tris, plans, reads=None):
         else:
             g = getattr(mat, 'graph', None) or {}
             nodes = g.get('nodes', {}) or {}
+            # which of the nodes described below a resolve EVALUATES
+            # (third review: a Light Meter or a Shader to RGB is read by
+            # it only where it runs): the ones the alpha socket is fed
+            # from -- and, for a material a program can discard, every
+            # one behind the output, since its resolve runs the whole
+            # surface and whatever feeds a program can decide its
+            # discard. (`fed` is None for it: a 'discard' plan has no
+            # alpha socket to follow)
+            fed = None if cut else (_clip_alpha_fed(nodes, nd, str(extra))
+                                    if reads is not None else ())
             bits = []
             stack = [(nd.get('id'), None)] if kind == 'node' else []
             if cut:
@@ -9178,7 +9458,7 @@ def _clip_fingerprint(scene, clip_tris, plans, reads=None):
                                     tuple(sk.get('link') or ()))
                                    for sk in d.get('inputs', ()))))
                 if reads is not None:
-                    _clip_node_reads(d, reads)
+                    _clip_node_reads(d, reads, cut or nid in fed)
                 if d.get('group'):
                     # R255 (second review): a node group's inner tree
                     # hangs under the group node, not among the chain's
@@ -9186,7 +9466,8 @@ def _clip_fingerprint(scene, clip_tris, plans, reads=None):
                     # changed INSIDE a group of the chain kept the key
                     # (3,326 of 19,200 px served from before the edit)
                     bits.append((nid, 'the group, inside',
-                                 _clip_group_bits(d['group'], reads)))
+                                 _clip_group_bits(d['group'], reads,
+                                                  cut or nid in fed)))
                 for sk in d.get('inputs', ()):
                     if sk.get('link'):
                         stack.append((sk['link'][0], None))
@@ -9260,35 +9541,45 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
         # the object in the entry (_clip_tied: an address alone can be
         # another texture's later), with the dials every sample of one
         # reads from the settings (texture.sample_opts: the fraction
-        # bits alone moved 3 px); for a chain that holds an Object Info
-        # node, the scene's object table; and for one that holds a
-        # Coded Shader, the programs of its material (the bake of the
-        # anime ramp keys them the same way, nodeeval._programs_sig)
+        # bits alone moved 3 px); and for a chain that holds a Coded
+        # Shader, the programs of its material (the bake of the anime
+        # ramp keys them the same way, nodeeval._programs_sig).
+        # R255 (third review): and what every evaluation is HANDED,
+        # whatever its nodes name (_clip_handed: four dials of the
+        # settings, the objects' Generated box, matrices and tables --
+        # the object table was here for an Object Info node only, and a
+        # Random Per Object node read it unkeyed); the frame's lamps for
+        # a chain that reads them (a Light Meter). A chain that runs the
+        # whole light loop (Shader to RGB in front of the alpha socket)
+        # reads the lamps, their shadows, the world and every lighting
+        # dial: no key here holds those, so that frame is resolved, not
+        # replayed, and the report says "cache off"
         reads = set()
         fp = _clip_fingerprint(job.scene, clip_tris, plans, reads)
-        table = progs = dials = None
-        if _CLIP_OBJECT_TABLE in reads:
-            reads.discard(_CLIP_OBJECT_TABLE)
-            tabs = job.object_tables()
-            table = None if tabs is None else tuple(
-                (a.shape, M.content_digest(a)) for a in tabs)
+        progs = dials = lamps = None
         if _CLIP_PROGRAMS in reads:
             reads.discard(_CLIP_PROGRAMS)
             from .nodeeval import _programs_sig
             progs = tuple(
                 _programs_sig(getattr(job.scene.materials[mi], 'programs',
                                       None)) for mi in sorted(plans))
+        if _CLIP_LAMPS in reads:
+            reads.discard(_CLIP_LAMPS)
+            lamps = _clip_lamps(job)
+        replay = _CLIP_LIGHT_LOOP not in reads
+        reads.discard(_CLIP_LIGHT_LOOP)
         textures = job.textures or {}
         named = tuple((name, textures.get(name))
                       for name in sorted(reads, key=str))
         if named:
             from .texture import sample_opts
             dials = tuple(sorted(sample_opts(st).items()))
-        key = (ckey, fp, int(job.scene.frame), float(job.scene.time),
-               float(st.alpha_threshold),
-               tuple((name, id(tex)) for name, tex in named), dials,
-               table, progs)
-        hit = _CLIP_CACHE.get(key)
+        if replay:
+            key = (ckey, fp, int(job.scene.frame), float(job.scene.time),
+                   float(st.alpha_threshold),
+                   tuple((name, id(tex)) for name, tex in named), dials,
+                   progs, _clip_handed(job, st), lamps)
+        hit = _CLIP_CACHE.get(key) if key is not None else None
         if hit is not None and not _clip_tied(hit, named):
             del _CLIP_CACHE[key]         # (a dead texture's address)
             hit = None
@@ -9303,7 +9594,7 @@ def _promote_clip(job, gbuf, vp, st, clip_tris, plans, snap, flat_depth,
             LAST_CLIP.update(hit['stats'])
             LAST_CLIP['cache'] = 'HIT'
             return
-    LAST_CLIP['cache'] = 'MISS' if ckey is not None else 'off'
+    LAST_CLIP['cache'] = 'MISS' if key is not None else 'off'
 
     # the clip depth pass: its own buffer, seeded at the TOLERANT limit
     # of the opaque depth so coplanar shell-meets-skin contacts promote

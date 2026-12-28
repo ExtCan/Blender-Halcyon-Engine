@@ -45,6 +45,7 @@ did not move (marked "unchanged").
 
     python -m halcyon.tests.test_r255_discard
 """
+import contextlib
 import inspect
 import io
 import re
@@ -829,17 +830,26 @@ def test_c1_a_material_that_discards_is_see_through():
           and float(np.abs(full - _hole('SORTED'))[rows[0]:rows[1]].max())
           > 0.05, f'{int((band != full[rows[0]:rows[1]]).any(axis=-1).sum())}'
           ' pixels differ')
-    # the console's punch-through lines are read off LAST_CLIP, and a
-    # frame that runs no such pass has none to print
-    _cpu(_cut_graph(), _with_programs({'code': FIRST}), transparency='SORTED')
-    ran = dict(R.LAST_CLIP)
-    _cpu(_cut_graph(), _with_programs({'code': FIRST}), transparency='NONE')
-    check('the punch-through report is the frame\'s own: an Opaque frame '
-          'after a Sorted Blend one reports no pass',
-          ran.get('materials') == 1 and ran.get('discards') == ['P1']
-          and not R.LAST_CLIP.get('materials')
-          and not R.LAST_CLIP.get('discards')
-          and not R.LAST_CLIP.get('promoted'), str(dict(R.LAST_CLIP)))
+    # the console's punch-through lines are printed off LAST_CLIP, "what
+    # the last frame's punch-through stage did": a frame that runs no
+    # such stage has none of its own to print
+    def said(mode):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _cpu(_cut_graph(), _with_programs({'code': FIRST}),
+                 transparency=mode)
+        return [ln for ln in out.getvalue().splitlines()
+                if 'punch-through:' in ln]
+    ran = said('SORTED')
+    check('the console names a material that is cut by its discard alone',
+          len(ran) == 2 and 'resolved' in ran[0]
+          and "'P1' is cut by a Coded Shader's discard alone" in ran[1],
+          str(ran)[:200])
+    after = [said(mode) for mode in ('NONE', 'STIPPLE')]
+    check('... and the report is the frame\'s own: an Opaque or a Screen '
+          'Door frame after it prints no punch-through line',
+          bool(R.LAST_CLIP.get('materials')) and after == [[], []],
+          str(after)[:200])
 
 
 def test_c2_the_z_pass_promotes_no_discarded_fragment():
@@ -918,6 +928,52 @@ def test_c3_the_z_pass_memo_holds_what_the_discard_reads():
           memo == 'MISS' and np.array_equal(three, cold)
           and not np.array_equal(three, one) and n3 == n_cold != n1,
           f'memo {memo}; promoted {n1} before, {n3} after, {n_cold} cold')
+    # the resolve of such a material runs its whole surface, so what
+    # feeds the program is the resolve's to key wherever it sits: a
+    # Light Meter on a uniform of the program, which is on no alpha
+    # chain. (The memo's key asks which nodes a resolve runs before it
+    # keys the frame's lamps: the ones behind the alpha socket, for a
+    # material that cannot discard.)
+    meter = {'id': 'lm', 'bl_idname': 'HALCYON_LightMeterNode',
+             'props': {'shadows': False},
+             'inputs': [P._sk('Exposure', 'VALUE', 1.0)],
+             'outputs': [{'name': 'Color', 'type': 'RGBA'},
+                         {'name': 'Fac', 'type': 'VALUE'}]}
+    dark = FIRST.replace('in vec2 vUV;', 'uniform float lit;\nin vec2 vUV;') \
+        .replace('vUV.x > 0.5', 'lit < 0.5')
+    lit_code = dict(_code(dark, carry=False), inputs=[
+        {'name': 'Lit', 'type': 'VALUE', 'uniform': 'lit', 'default': 1.0,
+         'link': ['lm', 1]}])
+    n_ball = int(_ball().sum())
+    for label, opacity, flags in (
+            ('cut by its discard alone', 1.0, {}),
+            ('Alpha Clip at Opacity 0.8, and a discard', 0.8,
+             dict(alpha_mode='CLIP', alpha_clip=0.5, **BELOW))):
+        sc = demo_scene(st, with_texture=True)
+        sc.materials[1] = Material(
+            name='P1', index=sc.materials[1].index,
+            graph=P._lone(_linked(P._with(P._master('m'), Opacity=opacity),
+                                  Diffuse_Color=['code', 0]),
+                          lit_code, meter))
+        sc.materials[1].programs = {'code': compile_shader(dark)}
+        for k, v in flags.items():
+            setattr(sc.materials[1], k, v)
+        one, _c, n1 = frame(cold=True)
+        two, memo, _n = frame()
+        check(f'{label}, its condition a Light Meter\'s: the lit fragments '
+              'stay, and an unchanged frame is replayed',
+              memo == 'HIT' and np.array_equal(one, two)
+              and 50 < n1 < n_ball, f'memo {memo}, {n1} pixels promoted')
+        for lamp in sc.lights:
+            lamp.energy = lamp.energy * 0.02
+        three, memo, n3 = frame()
+        cold, _c, n_cold = frame(cold=True)
+        check(f'{label}: every lamp dimmed to 2 % is a new resolve, the '
+              'cold frame to the bit', memo == 'MISS'
+              and np.array_equal(three, cold) and n3 == n_cold < n1,
+              f'memo {memo}; promoted {n1} before, {n3} after, {n_cold} '
+              'cold')
+    sc = demo_scene(st, with_texture=True)
     # a program on the Displacement's chain is the surface's too
     disp = FIRST.replace('out vec4 Color', 'out float H') \
         .replace('Color = vec4(0.75, 0.3, 0.2, 1.0)', 'H = 0.0')

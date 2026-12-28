@@ -28,25 +28,25 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   shaded on the card at all. It has one now, and testing it turned up blends
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
-  are `tests/test_r255_realtime.py` (82 tests),
-  `tests/test_r255_principled.py` (17 tests),
+  are `tests/test_r255_realtime.py` (89 tests),
+  `tests/test_r255_principled.py` (20 tests),
   `tests/test_r255_alpha_threshold.py` (11 tests) and
   `tests/test_r255_discard.py` (18 tests), registered in
   `tests/run_all.py`. The whole suite on this tree:
-  16,550 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,666 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,582 checks in all; fifteen of them are the GLSL reference
+  before (16,698 checks in all; fifteen of them are the GLSL reference
   compiler's, and are notes on a machine without one).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
-  here), "What reading the fixes found" (the fixes were reviewed too), "The
-  Alpha Threshold at every shading rate" (the one question those readings
+  here), "What reading the fixes found" (the fixes were reviewed too),
+  "What a third reading found", "What the first field tests found", "The
+  Alpha Threshold at every shading rate" (the one question the readings
   left open, answered), "A Coded Shader's discard reaches the frame" (a
   defect found on the way and first left, fixed), "What changes when you
-  update" and "Not right yet".
-  The numbers were measured on
+  update" and "Not right yet". The numbers were measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
   the strict GLSL front-end and its simulator behind `tests/fakedevice` --
@@ -542,7 +542,9 @@ its fix. The write-up's section 6b has the measurements.
   locked, and pixels that were read are never thrown away for a
   bookkeeping failure. At the default texture settings the texture cache
   kept 32 earlier frames of a movie texture alive (2 GB for a 2048-pixel
-  one, where 1.92.0 kept none): a newer array of an image supersedes them.
+  one; 1.92.0 held between none and 29 of them, emptying its cache every
+  thirty frames -- this said "where 1.92.0 kept none" until the third
+  reading measured it): a newer array of an image supersedes them.
 - **Said by the wrong name.** Chromatic Aberration alone was handed back
   as "'lens distortion' runs on the CPU"; the stage is named by the dial
   that is on.
@@ -575,6 +577,130 @@ for bit, and 2 engage ONE 8-bit step (0.004) from it, where a blended
 colour sits exactly on a half step of the texel under Decal by texel alpha
 at the Face rate (the same on 1.92.0: see "Not right yet"). On
 the tree this reading began with, seven engaged apart, by up to 2.8.
+
+#### What a third reading found
+
+Two more readers were set on the fixes nobody had read twice: the CPU road's
+caches, and the late changes to the materials and the viewport. Each worked
+on a frozen copy of the tree with scripts of their own. They reported
+eighteen findings; three are major, and all three are older than this
+release. Fourteen are closed here, each with a test that fails without its
+fix; the four that are not are named under "Not right yet". The agents
+fixing them were stopped half way by a usage limit: what they had committed
+was run again before it was kept, and four of the fourteen were finished by
+this entry's author.
+
+- **The punch-through memo replayed a cut-out from before a change it did
+  not know of.** Its key held what an alpha chain names; the resolve is
+  handed more. With a still camera, at rest and on a repeated F12, on both
+  devices and on 1.92.0 too: a changed Mip Bias kept stripes the cold frame
+  no longer had on 1,139 of 19,200 pixels, Generated Space 1,887, an
+  object's Texture Space 1,716, a Pass Index read by Random Per Object
+  3,326. The key holds what every resolve is handed: those dials, Seed and
+  Ray Bias, the objects' Generated boxes, matrices and tables whatever the
+  nodes are, the names the mesh's layers answer to, and the lamps for a
+  chain that reads them (`test_s22`).
+- **Device GPU kept a plan made for another texture size.** The plan's
+  signature read a texture every 173rd texel -- of a 64-pixel one, its
+  first texel alone -- and held no Texture Size Limit, while the mip,
+  summed-area and level samplers bake the texture's size into the pass.
+  Texture Size Limit 0 to 32 under a still camera: 1,610 of 4,800 pixels
+  from the CPU device's frame, and garbage under Summed Area (worst 63.8).
+  On 1.92.0 too. Each texture is keyed by what a pass bakes and by its
+  exact content, and Texture Size Limit, Texture Colours, the naive gamma
+  and the wrap default joined the settings signature.
+- **The texture cache made a scene's textures again for another render's
+  sake.** "A newer array of an image supersedes the older ones" took
+  another live scene's texture of the same image name (two viewports of a
+  movie texture: 20 of 20 warm preparations converted a 1024-pixel image
+  again, 88 ms each), and "the 32 most recently used" counted textures the
+  frame in hand does not use (17 of a scene's 49 made again after any
+  other render's frame, a material thumbnail among them). An entry whose
+  array nobody holds goes at once; the newest texture of an array somebody
+  holds is kept and not counted (`test_o13`).
+- **The pixel cache dropped images of the scene in hand** when another
+  export had come between, which this entry had said it never does: after
+  a material thumbnail a scene past the budget read 2 of its 49 images out
+  of Blender again. An array somebody outside the caches holds stays, and
+  so does what the last two exports read (`test_o15`).
+- **A packed image painted and saved between two exports was served as
+  first read**: a packed image has no file stamp. The key holds the size
+  of each packed file (`test_o14`, on the same premise as the Generated
+  image's test: how Blender marks a saved image, which nothing here can
+  confirm).
+- **The Anime ramp's bake did not see inside a node group**: a ramp image
+  sampled in a group, repainted whole, kept its bake on 4,096 of 4,096
+  texels. On 1.92.0 too. The signature walks the groups (`test_s23`).
+- **Two renders could wait on each other for ever** when each asked, from
+  inside a texture conversion, for the image the other was converting. No
+  path in the add-on makes such a call; the rule the docstring gave did
+  not hold for it. A thread that holds a mark never waits (`test_o16`).
+- **Two renders at once could still lose a frame** in the transparency
+  and punch-through reports, which every render clears and refills: a
+  clear between two reads was a KeyError (2 of 5,671 frames with four
+  renders at once; 1.92.0 lost one of 8,623 the same way). Each report is
+  read once (`test_o17`).
+- **Forty materials whose shader is picked per view no longer armed the
+  real-time road, and the reason blamed the triangle count.** Reading the
+  vote costs about 0.7 ms a material a frame. The refusal says how many
+  materials have their shader picked per view, what reading that costs
+  and the budget, and is remembered by that count.
+- **A rest across a flip of the vote armed nothing** when the kit was
+  still armed: the kit was released for "the frame plan changed" and none
+  was built from the refine in hand. It is.
+- **A Mix or Add Shader with a bare socket on the side an outer compound
+  holds at an end** still fell back through the text of a Python error (7
+  of 996 trees; the frame was the CPU's already). It is named.
+- **Three of this round's checks failed on the macOS runners.** The
+  suite's stand-in for the hardware G-buffer and the frame's own raster
+  project the same vertices in two calls of different shapes, and Apple's
+  BLAS rounds a last bit by where a row sits in its array: barycentrics
+  9e-5 apart against a limit of 1e-6, one pixel of a vertex-snap frame,
+  and a kit refused because 3 % of an 80 x 60 frame's pixels changed
+  triangle along the floor's shared diagonal. The first two checks now
+  hold what they claim. The third was the product's: the trial counted
+  pixels whose TRIANGLE differs, and a pixel centre on an edge two
+  triangles of one surface share is either's -- on a real driver as well.
+  It counts pixels whose surface POINT differs.
+- **Tests that could not fail**: the tie rule of the vote's signature and
+  the second half of the empty-socket rule each have the row that fails on
+  their mutant.
+
+#### What the first field tests found
+
+The pre-release was tried on the owner's machine: the first time any of
+this ran in Blender, on a graphics card.
+
+- **The road draws on a driver.** A new default scene on Device GPU arms,
+  and the panel reads `on -- 2ms a moving frame`: the geometry pass
+  compiles, the orientation trial agrees with the CPU's G-buffer, the
+  replay is the refine.
+- **The first real scene was refused, by name.** 321,719 triangles in a
+  2827 x 879 viewport, the RenderMan preset's values, ray tracing on, a
+  Bryce sky over an infinite ocean. Its line read `this frame navigates on
+  drafts (the sky draws on the CPU (the Bryce Sky Lab is evaluated on the
+  CPU))`, and behind the sky stand its ray-traced reflections (one material
+  at Reflection 3.0 on 70 % of the triangles). The scene was rebuilt from
+  its .blend for the suite's stand-ins -- there is still no Blender here --
+  and gives that very line; with a plain sky and the reflections at 0 it
+  arms. What the road refuses is what real scenes are made of, and its
+  viewport was no faster to move through than on 1.92.0.
+- **With the sky plain and ray tracing off it was refused by the trial
+  itself**: `the hardware G-buffer differs from the CPU's on 0.4% of pixels
+  (barycentric gap 0.307)`. The trial held the barycentrics of every pixel
+  to 0.02, by their largest gap in the frame. A driver snaps vertices to a
+  sub-pixel grid; across a triangle a few hundredths of a pixel wide that
+  moves the barycentrics by tenths, and the point they name by nothing a
+  pixel can show. The default scene's large triangles never met it. The
+  trial now asks, of every pixel both G-buffers cover, whether the two name
+  one surface point, within two pixels' width at that depth (`test_b1`: a
+  sample point 0.4 of a pixel away is taken, one six pixels away refused;
+  the row fails under the old rule). With that the same scene, same
+  settings, armed on the owner's machine: `on -- 15 ms a moving frame` at
+  321,719 triangles in a 2827 x 879 viewport -- "HUGE difference".
+- **Any change to the scene drops the frame rate until the view rests.**
+  An edit drops the kit, as "Not right yet" says; in use it is the first
+  thing noticed.
 
 #### The Alpha Threshold at every shading rate (both devices)
 
@@ -672,9 +798,9 @@ seventeen mutants of the change fails one of them).
 Measuring the Alpha Threshold turned up a defect as old as the Coded Shader
 node, filed under "Not right yet" and left: a `discard` compiled and cut
 nothing, in any transparency mode, at any shading rate, on either device.
-It cuts now. `tests/test_r255_discard.py` holds it (18 tests, 151 checks;
+It cuts now. `tests/test_r255_discard.py` holds it (18 tests, 156 checks;
 every test but the one that pins what was decided to leave fails on the
-tree before this, and each of 39 mutants of the change fails one of them).
+tree before this, and each of 41 mutants of the change fails one of them).
 
 - **What was wrong.** The compiler has always returned the mask of the
   fragments that left a program at a `discard`, and the node has always
@@ -752,7 +878,10 @@ tree before this, and each of 39 mutants of the change fails one of them).
   there, and the memo of the pass holds what that reads: everything behind
   the output node (the Displacement's chain included) and the material's
   programs, so a discard's condition edited under a still camera is a new
-  resolve.
+  resolve. The third reading's key asks which nodes a resolve runs before
+  it keys the frame's lamps; for such a material that is every node behind
+  the output, so a lamp dimmed under a Light Meter that feeds the program
+  is a new resolve too.
 - **A discarded layer fragment draws nothing.** A see-through material that
   blends (an Opacity of 0.5) shades its layers per pixel on the pixel road,
   and the statement is theirs too.
@@ -792,13 +921,16 @@ tree before this, and each of 39 mutants of the change fails one of them).
   both devices, and on the CPU device no other did; the 192 of a program
   with no discard are the same bits on both devices; the two devices are
   within 0.0000065 of each other in every case, before (on the uncut
-  picture) and after. The tables are in `docs-dev/r255/realtime.md`, 6d.
+  picture) and after. The tables are in `docs-dev/r255/realtime.md`, 6e.
 - **The punch-through report is the frame's own.** Found while testing
-  this change and older than 1.93: the console's `punch-through:` lines and the
-  instrument behind them (`render.LAST_CLIP`) were cleared only by a frame
-  that ran the pass, so an Opaque or Screen Door frame after a Sorted
-  Blend one repeated the earlier frame's counts. They are cleared with the
-  split, for every frame.
+  this change and older than 1.93: the console's `punch-through:` lines are
+  printed from the record of the last frame that ran the pass
+  (`render.LAST_CLIP`), and nothing asked whether that frame was this one,
+  so an Opaque or Screen Door frame after a Sorted Blend one repeated the
+  earlier frame's counts. A frame prints them only when it ran the pass
+  itself. The record is left as it was: emptying it for every frame would
+  give one more kind of render the chance to empty it under another's
+  (the third reading's item on two renders at once, above).
 
 #### What changes when you update
 
@@ -906,10 +1038,38 @@ tree before this, and each of 39 mutants of the change fails one of them).
 - **The console** names, once each, why a frame navigates on drafts, names
   a material that is cut by its discard alone, and no longer repeats an
   earlier frame's punch-through counts on a frame that ran no such pass.
+- **Device GPU plans a frame again when a texture's size or the Texture
+  Size Limit changes** (the third reading): the frame it drew before was
+  wrong where a sampler bakes the size.
+- **The texture cache keeps the textures of every scene that is alive**,
+  where it kept the frame's own and 32 more: a scene of many images beside
+  a material thumbnail converts nothing again, and a texture nobody can ask
+  for again goes at once.
 
 #### Not right yet
 
-- **No driver has drawn the real-time road.** What a card can still say: its
+- **Scenes the road refuses navigate on drafts, as on 1.92.0.** A sky
+  evaluated on the CPU (the Bryce sky, the painted backdrop, the starfield,
+  the physical sky, a world node graph, the infinite ground plane),
+  ray-traced reflections, see-through surfaces and the looks named above
+  each keep a scene off the road, and the first real scene it met has two
+  of them. A road for such scenes -- the frame at rest re-projected onto
+  the geometry while the view moves -- is being built and is not in this
+  entry.
+- **Back on the view the hardware target holds, the screen can be given
+  another view's parked draft**: after the kit handed a view back, for as
+  long as the refine at rest takes, and while a worker is busy (the third
+  reading: 4,800 of 4,800 pixels of a 40 x 30 draft in its walk). Found,
+  not fixed here.
+- **An Anime Shader seen from behind is lit on Device GPU where the CPU
+  device shades it**, under Two-Sided Lighting (the default): 1.02 apart on
+  every such pixel, on 1.92.0 too (the third reading). Found, not fixed
+  here. Four rows the third reading asked of the tests are not written
+  either (a Coded Shader's image in an alpha chain, a value two groups
+  down, two exports of one clean image, the parked texture's key).
+- **One driver has drawn the real-time road, on one scene** (a default
+  scene on the owner's machine: "What the first field tests found"). What
+  other cards and backends can still say: its
   fill rule against the CPU's on shared edges, the depth it writes (scaled
   by a power of two so that the far side beats the clear: exact in the float
   depth buffer a Blender offscreen has), whether every backend honours a

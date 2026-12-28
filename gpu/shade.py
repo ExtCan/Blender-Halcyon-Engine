@@ -1411,13 +1411,32 @@ def _vote_sig(job):
 
     A vote that cannot be read (lobe_rank answers None and has said why)
     is the word 'unread': the CPU then votes batch by batch, which no
-    plan can follow, and _probe_material refuses that material by name."""
+    plan can follow, and _probe_material refuses that material by name.
+
+    R255 (third review): the read is TIMED, and the job keeps the figure
+    (job.vote_read: how many materials the gate named, the seconds that
+    reading them took). This function runs on the main thread in every
+    moving frame of the real-time road -- 0.6 ms for each material it
+    names, one evaluation of the graph at 64 points -- and a kit refused
+    for what its frame costs there said "at N triangles" of a cost the
+    triangles have no part in (gpu/realtime._over_budget reads this).
+    Nothing of it is read twice in one frame: the job remembers each
+    material's vote (ShadeJob.lobe_rank), and the plan's probe and the
+    CPU's own batches are answered from that (a refine that plans 20
+    such materials asks 60 times and reads 20). Between frames nothing
+    is kept: every moving frame is another view, and whether a weight
+    reads the eye is not asked of the tree."""
+    from time import perf_counter
+
     from .material import lobe_vote_gate
     out = []
+    named = 0
+    t0 = perf_counter()
     for m in (getattr(job.scene, 'materials', None) or ()):
         if not lobe_vote_gate(getattr(m, 'graph', None)):
             out.append(None)
             continue
+        named += 1
         rank = job.lobe_rank(m)
         if not rank:
             out.append('unread')
@@ -1425,6 +1444,76 @@ def _vote_sig(job):
         w = rank['masters']
         out.append((tuple(sorted(range(len(w)), key=lambda i: -w[i])),
                     bool(rank['spec'] > rank['hw'])))
+    took = perf_counter() - t0
+    try:
+        # (asked again of the same job the votes are remembered: the
+        # figure kept is the one that read them)
+        seen = getattr(job, 'vote_read', None)
+        if seen is None or took > seen[1]:
+            job.vote_read = (named, took)
+    except Exception:                                           # noqa: BLE001
+        pass
+    return tuple(out)
+
+
+def _tex_sig(job):
+    """The prepared textures' part of the plan signature: for each one,
+    what a pass bakes of it and what it holds. R255 (third review).
+
+    It was the sum of every 173rd texel in both axes -- of a texture of
+    173 pixels or less, texel (0, 0) alone -- and no size, under a
+    settings signature that held neither Texture Size Limit nor Texture
+    Colours. Every sampler bakes the texture's width and height into the
+    pass text, the mip and level samplers its level table too
+    (material._texture_sampler, _atlas_head, _mip_sampler, _sat_sampler),
+    and the chroma key the colourspace (_colorkey_lines). So a plan made
+    for one size was served for another whenever the first texel stayed:
+    the floor's 64-pixel checker under Texture Size Limit 0 -> 32, a
+    still camera, was 1,610 of 4,800 pixels from the CPU device's frame
+    under Trilinear + Mipmaps (worst 1.112) and 1,876 under Summed Area
+    (worst 63.8: the table's two halves read at the old size's offsets);
+    the image swapped for its 128-pixel version, 1,671 and 1,175. For as
+    long as the signature matched, and on 1.92.0 too.
+
+    Now each texture is keyed by what a pass bakes -- its name, width,
+    height and colourspace -- and by exactly what it holds: the
+    preparation tag (the content laws it was prepared under,
+    core/render._tex_convert) and the digest of every prepared texel,
+    taken once per texture and remembered on it (mathx.held_digest; the
+    upload keys read the same memo, so a plan and its uploads cannot
+    disagree about which texture they were made for). The strided sum
+    stays beside them for the one thing a remembered digest cannot see,
+    an edit made IN PLACE to a prepared array, exactly as far as it ever
+    saw one. (A sum that is not a number is left out of the key: it
+    equals nothing, itself included, and a texture with such a texel
+    where the sum reads was planned afresh at every frame.)
+
+    A texture that cannot be keyed raises, and its frame is planned
+    afresh and not cached (plan_frame): the sum's own failure used to
+    drop EVERY texture from the signature, in silence.
+
+    On the main thread at every moving frame of the real-time road, so
+    it is counted: 1.5 microseconds a texture where the sum alone was
+    1.0 (11 prepared textures 16.6 for 11.4, 43 of them 63.0 for 43.1;
+    the whole signature 182 for 176 and 231 for 212, best of 2,800 on
+    the machine that wrote this)."""
+    out = []
+    for k, v in (getattr(job, 'textures', None) or {}).items():
+        px = getattr(v, 'pixels', None)
+        if px is None:
+            continue
+        h, w = np.shape(px)[:2]
+        prep = getattr(v, 'prep', None)
+        try:
+            hash(prep)
+        except TypeError:
+            prep = repr(prep)
+        spot = float(np.asarray(px)[::173, ::173].sum())
+        out.append((str(k), int(getattr(v, 'width', w)),
+                    int(getattr(v, 'height', h)),
+                    str(getattr(v, 'colorspace', '')), prep,
+                    _held_digest(v, px), spot if spot == spot else None))
+    out.sort(key=lambda e: e[0])
     return tuple(out)
 
 
@@ -1457,6 +1546,20 @@ def _plan_sig(job, mkey):
         'tex_clamp_mode', 'tex_colorkey', 'tex_colorkey_range',
         'tex_mip_select', 'tex_lod_sharpen', 'tex_lod_source', 'tex_lod_k',
         'tex_lod_l',
+        # R255 (third review): ...and the four laws of the preparation
+        # (core/render.prepare_textures' own key) that were in no part of
+        # this signature. Texture Size Limit decides the SIZE every
+        # sampler bakes (_tex_sig has the frames: 1,610 of 4,800 pixels
+        # after 0 -> 32). Texture Colours and the naive input gamma
+        # decide the texels the probe reads, and the second the
+        # colourspace the chroma key's threshold is baked for. The wrap
+        # default is what a prepared texture answers a sampler that names
+        # no wrap (none does today: nothing drawn moved for it). Each
+        # texture carries the first three in its own key as well (the
+        # preparation tag); a law of the preparation is named here
+        # whichever textures the frame holds
+        'tex_max_size', 'tex_quantize', 'input_gamma_naive',
+        'tex_wrap_default',
         # R253: the Generated-coordinate road is a BAKE the plan reads
         # (the object-space line or the legacy world line); a moved
         # object re-plans through obgen_sig below (the baked frame, the
@@ -1598,17 +1701,11 @@ def _plan_sig(job, mkey):
     except Exception:                                           # noqa: BLE001
         obgen_sig = None
     obcol_sig = obcol_sig + (obgen_sig,)
-    # R216: image CONTENT joins the signature (a strided sum per image)
-    # -- an image sequence advancing, or a repainted texture, must
-    # re-plan so the mip atlases re-upload; a name alone hid both
-    tex_sig = ()
-    try:
-        tex_sig = tuple(sorted(
-            (str(k), float(np.asarray(v.pixels)[::173, ::173].sum()))
-            for k, v in (getattr(job, 'textures', {}) or {}).items()
-            if getattr(v, 'pixels', None) is not None))
-    except Exception:                                           # noqa: BLE001
-        tex_sig = ()
+    # R216: image CONTENT joins the signature -- an image sequence
+    # advancing, or a repainted texture, must re-plan; a name alone hid
+    # both. R255 (third review): and what a pass BAKES of each texture
+    # (_tex_sig)
+    tex_sig = _tex_sig(job)
     clock = (int(getattr(scene, 'frame', 0)),
              round(float(getattr(scene, 'time', 0.0)), 6)) \
         if _scene_time_dependent(scene) else None

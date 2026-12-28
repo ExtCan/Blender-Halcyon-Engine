@@ -455,6 +455,26 @@ def _input_indexed(em, node, name, index, gtype):
                 # a bare shader socket under the emission route: no
                 # lobe, no light (see Emitter.bare_shader_zero)
                 return 'vec4(0.0, 0.0, 0.0, 1.0)'
+            if sock.get('default') is None and gtype == VEC4:
+                # R255 (third review): a shader socket nothing is linked
+                # to holds no value at all, and em.const(None) was
+                # float(None): the material fell back to the CPU, with
+                # the CPU's frame bit for bit, through the text of a
+                # Python error ("float() argument must be a string or a
+                # real number, not 'NoneType'"). The route rule names a
+                # bare side of a Mix or Add Shader, but it walks only
+                # the sides that carry weight, and the emitters of an
+                # outer compound write both of theirs: a Mix Shader with
+                # an empty socket on the side a Max Blend holds at an end
+                # (7 of 996 trees) came here unnamed. Named here, in the
+                # rule's own words, wherever it is reached
+                what = {'ShaderNodeMixShader': 'a Mix Shader',
+                        'ShaderNodeAddShader': 'an Add Shader'}.get(
+                    str(node.get('bl_idname', '')),
+                    f"a {node.get('bl_idname', 'shader node')}")
+                raise Unsupported(
+                    f'{what} with an empty side: the frame pass has no '
+                    'colour chain for a side that is not linked')
             return em.const(sock.get('default'), gtype)
         seen += 1
     return em.const(0.0 if gtype == FLOAT else (0, 0, 0, 1), gtype)
