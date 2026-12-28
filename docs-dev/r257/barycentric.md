@@ -26,8 +26,10 @@ front-end. **No Blender and no graphics card were available. Not one line of
 this round has run on a driver, hardware or software.** What that leaves
 open is under "Not proven, and what is left".
 
-Machine: four cores, Python 3.13.18, NumPy 2.5.3. "HEAD" is ca3bb01
-(1.94.0, R256), the commit this branch starts from. Frames are the suite's
+Machine: Linux on x86-64, four cores, Python 3.13.18, NumPy 2.5.3. The
+repository's CI then ran the suite on Linux, Windows and macOS (arm64), and
+what macOS found is section 8. "HEAD" is ca3bb01 (1.94.0, R256), the commit
+this branch starts from. Frames are the suite's
 demo scene (Floor, Ball, Box) at 64 x 48 unless a line says otherwise, and
 "apart" is the largest difference of any channel of any pixel between the
 CPU device's frame and the GPU road's.
@@ -158,7 +160,9 @@ so the three agree on empty texels for the first time.
   the suite already made (demo scene, both cull modes, mixed winding, exact
   depth ties, near-plane clipping, the depth encodings, Painter's, jitter):
   each measured 1.19e-07 (one 5.96e-08) under a bar of 1e-5, and each
-  measures 0 now.
+  measures 0 now. That is on x86-64; on arm64 two of the 23 are one float
+  step apart on clipped triangles, for a reason in the CPU fill itself
+  (section 8).
 - The tie referral's replay (`raster_into_gbuffer`) patched `ids.xy`,
   `ids.w` and `aux` at a replayed pixel. It patches `ids.z` too.
 - `simulate_raster` takes `images=`, a dict that receives the kernel's
@@ -281,7 +285,7 @@ is found whether or not it failed.
 | --- | --- | --- |
 | HEAD | 15,933 | 32 |
 | this tree's engine, HEAD's tests | 15,933 | the same 32 |
-| this tree as committed (the pins below, the new module) | 15,990 | the same 32 |
+| this tree as committed (the pins below, the new module, section 8's restatement) | 15,992 | the same 32 |
 
 The 32 are one check in 32 places, "the 1.89.0 zip is beside the package"
 (see Neutrality). With the engine changed and no test touched, **no check
@@ -328,6 +332,11 @@ kernel rows of section 3:
 - `tests/test_r251_raster.py`, `_twin`. "barycentrics agree to the ulp
   (< 1e-5)" is "the fill's bit for bit" on the 17 kernel twins of the
   raster pack.
+- Both of those "bit for bit" pins are stated by one helper,
+  `tests/test_render._kernel_is_fill`, which holds a machine whose NumPy
+  fuses the batched fill's sum to the bits off the clipped triangles and
+  to two float steps on them (section 8). On x86-64 it is the bits
+  everywhere, and the checks read as above.
 - `tests/test_r251_texture.py`. Two allowances made for this cause are
   withdrawn: `frame_bar(..., allow_px=1)` on the summed-area frame ("all
   but at most 1 texel-edge pixel(s)") holds every pixel to the bar, and so
@@ -341,14 +350,15 @@ Every one of these is a pin made tighter. None was loosened, and none was
 changed to make a failing check pass: before the edits above the changed
 tree failed nothing HEAD did not.
 
-**New:** `tests/test_r257_barycentric.py`, 9 tests, 56 checks, registered in
-`tests/run_all.py`. On HEAD every one of the nine fails (34 failing
+**New:** `tests/test_r257_barycentric.py`, 10 tests, 58 checks, registered
+in `tests/run_all.py`. On HEAD every one of the ten fails (36 failing
 checks): P the pack and its readers, F the frames of section 4, K the
 kernel (its ids image against the pack byte for byte, at defaults and under
 snapping at 16 bits; the screen-linear image; a referral replay whose
 marked pixels the stand-in driver wrecks first), T the real-time road (the
-geometry pass's text run by the front-end, and the fake hardware picture
-against the packed ids byte for byte).
+geometry pass's text run by the front-end; the fake hardware picture's
+empty texels and third channel against the packed ids; and the twin's
+picture, called directly, against the pack of its own fill byte for byte).
 
 **Figures that rose, each inside its bar.** 28. Fifteen are small moves on
 values under 2.5e-05 (the largest: a Smoke material's twin from 1.8e-05 to
@@ -376,7 +386,82 @@ samples, sizes 0.5 and 3) the pixels past 1e-4 are 443 on HEAD and 454 on
 this tree and the summed gap 0.197 and 0.193. The term's own disagreement
 is older than this round and is listed below.
 
-## 8. Found and not changed
+## 8. What the first CI run found: arm64
+
+The suite above ran on one machine. Pushed, it ran on six: Linux, Windows
+and macOS, two Pythons each. Linux agreed with section 7 on both (the same
+32 lines, NumPy 2.4.6 and 2.5.5). macOS, the only arm64 machine, failed
+five checks that `main` does not fail there. Two were R255's and failed the
+same way in that round's own macOS run, before this round existed
+(`test_r255_realtime`: "triangle for triangle, barycentric for barycentric",
+gap 9.3e-05, and the vertex-snap row of the replay). Three were this
+round's, and each was a pin of mine that said more than is true on that
+machine:
+
+**The CPU fill has two forms of one sum, and arm64 rounds them apart.** The
+loop fill writes a fragment's barycentrics as the sequential statement
+`p0 * a + p1 * b + p2 * c`, and so does the kernel. `fill_batched` writes
+the same sum as `np.einsum('nk,nkc->nc', P, bwt)`. On x86-64 NumPy's einsum
+multiplies and then adds; an arm64 build fuses the two. With one-hot corner
+weights every product is exact and the two forms are the same bits on any
+machine. With fractional weights, which only a triangle the near plane
+clipped has, the fused sum is one float step beside the sequential one.
+That was shown here without an arm64 machine, by running the same six
+frames with the fill's einsum replaced by a fused one:
+
+| frame of `test_the_compute_rasteriser_is_fill` | clipped triangles (their pixels) | kernel against fill, einsum as on x86-64 | einsum fused | macOS, as CI printed it |
+| --- | --- | --- | --- | --- |
+| the demo scene | 1 (5,655) | 0 | 0 | 0 |
+| back-face culling | 1 (5,655) | 0 | 0 | 0 |
+| front-face culling | 1 (0) | 0 | 0 | 0 |
+| mixed winding | 1 (5,655) | 0 | **5.96e-08 on 303 pixels** | **5.96e-08** |
+| exact depth ties | 0 | 0 | 0 | 0 |
+| near-plane clipped geometry | 10 (11,799) | 0 | **5.96e-08 on 934 pixels** | **5.96e-08** |
+
+Every differing pixel is on a clipped triangle, in both frames. So the two
+pins that failed ("mixed winding: bary bit for bit", "near-plane clipped
+geometry: bary bit for bit") were wrong to ask for the bits there: on that
+machine the CPU rasteriser's own two paths are a step apart on those
+pixels, and the kernel sides with the loop. The pins now state the law for
+both kinds of machine (`tests/test_render._kernel_is_fill`): the bits
+wherever this NumPy's einsum is the sequential statement, which a probe
+decides the way `core/raster._fetch_probe` decides its shortcut; elsewhere
+the bits on every pixel off the clipped triangles, and two float steps on
+them. The same helper states the kernel checks of the new module and the
+17 twins of the raster pack, which happened to pass on macOS and were no
+better founded. Run under the fused stand-in, all of them pass with the
+second wording; on x86-64 they read "bit for bit" as before.
+
+**`core/raster.py` is not changed.** Writing `fill_batched`'s sum as the
+statement would make the CPU device's two paths agree on arm64 and would
+move Device: CPU pictures there, which this round must not do; and the
+einsum is on the fill's hot path. It is listed below.
+
+**The third was a claim that was R255's to make.** The new module compared
+the fake hardware picture of a recorded frame with the refine's packed ids
+byte for byte. The twin projects the batch's un-indexed vertex array and
+the refine the mesh's; on x86-64 the two projections are the same bits, on
+arm64 they are not (910 texels differ), which is what R255's own check
+measures as its gap of 9.3e-05. That part is not this round's and is not
+this round's to pin. What is this round's, and holds on any machine, is now
+what the test says: the empty texels are the same four numbers in both
+pictures, the third channel is the fill's own, and (a new test, `t3`) the
+twin called directly hands over byte for byte what `pack_ids` packs from
+the G-buffer its own fill made. The count of covered texels that are the
+packed bits is printed (all of them on x86-64).
+
+Nothing was skipped or loosened to get there: on x86-64 every one of these
+checks asks for exactly what it asked before, and on arm64 each asks for
+the most that is true.
+
+What ran where: Linux (Python 3.11 with NumPy 2.4.6, 3.13 with 2.5.5) and
+Windows (3.13) fail exactly what `main` fails there and nothing of this
+branch's; the ten new tests pass on all of them. The restated checks were
+run on x86-64 as it is and under the fused stand-in. **They have not yet
+run on an arm64 machine**: the macOS jobs of the commit that carries them
+are the first.
+
+## 9. Found and not changed
 
 - **An Area lamp's own lighting term on the driver's road** differs from
   the CPU's by up to 2.3e-03 on one or two covered pixels in a hundred
@@ -394,6 +479,15 @@ is older than this round and is listed below.
 - **`hal_raster_resolve` still declares `float l2 = 1.0 - l0 - l1;`** before
   it assigns the product. The value is dead; the line is left so that the
   kernel's text changes in the two statements that matter and nowhere else.
+- **On arm64 the CPU rasteriser's batched path stores a clipped triangle's
+  barycentrics one float step from its loop path's** (section 8): NumPy's
+  einsum fuses there. It is the CPU device's picture on that machine and it
+  is older than this round. Whether the two paths should be one statement
+  is a decision about Device: CPU on arm64.
+- **Two checks of `test_r255_realtime` fail on macOS** in this branch as in
+  R255's own run (section 8). The fake device's twin of the geometry pass
+  and the refine project differently shaped vertex arrays, and an arm64
+  BLAS does not give the two the same last bits.
 
 ## Neutrality
 

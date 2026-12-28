@@ -16143,6 +16143,72 @@ void main() {
               'vScreenUV' in str(exc), str(exc))
 
 
+def _fill_sum_is_sequential():
+    """R257: is this NumPy's einsum the statement the compute kernel writes?
+
+    core/raster.fill_batched sums a fragment's corner weights with
+    np.einsum('nk,nkc->nc'); the kernel, and the loop fill, write the
+    sequential float32 statement p0 * a + p1 * b + p2 * c. On x86-64 the
+    two are the same bits. A NumPy whose einsum FUSES the multiply and the
+    add (arm64 builds do) lands one float step beside the statement
+    wherever the weights are fractional -- and they are fractional only
+    on a triangle the near plane clipped: with one-hot weights every
+    product is exact and both forms give the same bits on any machine.
+    Probed, not assumed, the way core/raster._fetch_probe decides its own
+    shortcut. (Found by this round's first CI run: two frames of the test
+    below were one step apart on macOS and nowhere else.)
+    """
+    rng = np.random.default_rng(1929)
+    P = rng.random((4096, 3), dtype=np.float32)
+    B = rng.random((4096, 3, 3), dtype=np.float32)
+    seq = (P[:, 0, None] * B[:, 0] + P[:, 1, None] * B[:, 1]
+           + P[:, 2, None] * B[:, 2])
+    return bool(np.array_equal(np.einsum('nk,nkc->nc', P, B), seq))
+
+
+def _clipped_pixels(g, bw, src, tmap):
+    """The covered pixels of `g` whose winning triangle the clipper cut:
+    the only fragments whose corner weights `bw` are fractional. `src`
+    and `tmap` are gpu/craster.raster_inputs_for's (the G-buffer stores
+    the SOURCE triangle, mapped as the packer maps it)."""
+    frac = ~np.isin(np.asarray(bw), (0.0, 1.0)).all(axis=(1, 2))
+    ids = np.asarray(src, np.int64)
+    if tmap is not None:
+        ids = np.asarray(tmap, np.int64)[ids]
+    return np.isin(g.tri, np.unique(ids[frac])) & (g.tri >= 0)
+
+
+#: two float32 steps of a number below one: the widest a fused three-term
+#: sum can sit from the sequential one
+_TWO_FLOAT_STEPS = 1.2e-07
+
+
+def _kernel_is_fill(kernel, fill, g, bw, src, tmap):
+    """R257: (ok, law, detail) for the kernel's barycentrics `kernel`
+    (H, W, 3) held against the fill's `fill` over the fill's G-buffer `g`.
+
+    The law is the BITS wherever it can be: on every pixel where this
+    NumPy's einsum is the sequential statement, and elsewhere on every
+    pixel off the triangles the near plane clipped. On those triangles a
+    fusing NumPy is granted two float steps, and the law's wording says
+    which of the two this machine is held to.
+    """
+    cov = g.tri >= 0
+    apart = (np.asarray(kernel) != np.asarray(fill)).any(axis=2) & cov
+    gap = float(np.abs(np.asarray(kernel) - np.asarray(fill))[cov].max()) \
+        if cov.any() else 0.0
+    if _fill_sum_is_sequential():
+        return not apart.any(), 'bit for bit', f'{gap:.2e}'
+    clipped = _clipped_pixels(g, bw, src, tmap)
+    off = int((apart & ~clipped).sum())
+    return (off == 0 and gap <= _TWO_FLOAT_STEPS,
+            'bit for bit off the triangles the near plane clipped, within '
+            'two float steps on them (this NumPy\'s einsum fuses the '
+            'batched fill\'s sum there)',
+            f'{gap:.2e}; {int(apart.sum())} px apart, {off} of them off '
+            f'the clipped triangles ({int(clipped.sum())} px on them)')
+
+
 def test_the_compute_rasteriser_is_fill():
     """The compute kernel picks the same triangle fill() picks, everywhere.
 
@@ -16156,7 +16222,10 @@ def test_the_compute_rasteriser_is_fill():
     mixed winding must set the same front flags. Depth agrees to the ulp
     (float32 both sides, same operation order), and since R257 the
     barycentrics are fill()'s bits: the one statement that was not in the
-    same order, the resolve's third screen weight, is.
+    same order, the resolve's third screen weight, is. One place is left
+    where the machine decides: fill_batched's einsum over a clipped
+    triangle's corner weights (`_kernel_is_fill` states the law for both
+    kinds of machine).
     """
     from ..core import raster
     from ..core.scene import Camera, MeshData
@@ -16182,14 +16251,15 @@ def test_the_compute_rasteriser_is_fill():
               f'{d} of {w * h} differ')
         cov = g.tri >= 0
         if cov.any() and d == 0:
-            db = float(np.abs(bary[cov] - g.bary[cov]).max())
             dz = float(np.abs(zndc[cov] - g.zndc[cov]).max())
             df = int((front[cov] != g.front[cov]).sum())
             # R257: the fill's bits, where the bar was 1e-5 ("to the
             # ulp": every label here measured 1.19e-07). The kernel's
             # resolve formed its third screen weight as a quotient; it
             # is the fill's product now
-            check(f'{label}: bary bit for bit', db == 0.0, f'{db:.2e}')
+            ok, law, detail = _kernel_is_fill(bary, g.bary, g, bw, src,
+                                              tmap)
+            check(f'{label}: bary {law}', ok, detail)
             check(f'{label}: depth exact-ish', dz < 1e-6, f'{dz:.2e}')
             check(f'{label}: front flags identical', df == 0, str(df))
         return g
@@ -16262,10 +16332,9 @@ def test_the_compute_rasteriser_is_fill():
     cov = g_cpu.tri >= 0
     # R257: the bits, where the bar was 1e-5 (the resolve divided for its
     # third screen weight, one ULP beside the fill's product)
-    check('reconstructed bary is the CPU\'s own, bit for bit',
-          bool(np.array_equal(g_rec.bary[cov], g_cpu.bary[cov])),
-          f'{int((g_rec.bary[cov] != g_cpu.bary[cov]).any(axis=1).sum())} '
-          f'of {int(cov.sum())} px differ')
+    ok, law, detail = _kernel_is_fill(g_rec.bary, g_cpu.bary, g_cpu, bw,
+                                      src, tmap)
+    check(f'reconstructed bary is the CPU\'s own, {law}', ok, detail)
     check('the ids image the kernel wrote is what pack_ids packs from the '
           'G-buffer rebuilt from it',
           ids.tobytes() == GB.pack_ids(g_rec).tobytes())

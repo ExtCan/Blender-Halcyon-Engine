@@ -34,7 +34,16 @@ Each test below fails on the tree before this round:
                              fill's product (it divided)
     (T) real time            the geometry pass writes its interpolant
                              whole, and the fake device's twin of it hands
-                             the replay the picture pack_ids uploads
+                             over the picture pack_ids packs from the
+                             twin's own fill, byte for byte
+
+One law in (K) turns on the machine. The batched CPU fill sums a clipped
+triangle's corner weights with np.einsum, and a NumPy that fuses the
+multiply and the add there (arm64) stores a barycentric one float step
+beside the sequential statement the kernel writes. Where it does, the bits
+are required off the clipped triangles and two float steps granted on
+them; test_render's `_kernel_is_fill` probes which machine this is. On
+x86-64 every check of (K) is the bits. This round's first CI run found it.
 
 Nothing here has run on a driver: the frames are the fake device's (the
 pass's own GLSL through the simulator, float32) and the kernel is run by
@@ -56,6 +65,7 @@ from . import test_r255_principled as P55
 from . import test_r255_realtime as RT55
 from . import test_r256_principled as P56
 from .scenebuild import demo_scene
+from .test_render import _fill_sum_is_sequential, _kernel_is_fill
 from ..core import raster
 from ..core import render as R
 from ..core.settings import RenderSettings
@@ -260,14 +270,38 @@ def test_f3_a_painted_metallic_under_the_console_combines():
 
 
 def _kernel(sc, vp, snap=0.0, depth_bits=24, refer=False, opts=None):
-    """The kernel's images for the demo scene, run by the front-end."""
+    """(the kernel's images for the demo scene, run by the front-end; the
+    tuple simulate_raster returns; the corner weights and triangle maps
+    `_kernel_is_fill` reads the clipped triangles from)."""
     sx, sy, iw, z, bw, src, tmap = CRA.raster_inputs_for(
         sc.mesh, vp, W, H, depth_bits=depth_bits, snap=snap, opts=opts)
     im = {}
     sim = CRA.simulate_raster(sx, sy, iw, z, bw, src, tmap, W, H,
                               depth_bits=depth_bits, refer=refer, opts=opts,
                               images=im)
-    return im, sim
+    return im, sim, (bw, src, tmap)
+
+
+def _ids_image_is_the_pack(label, image, g, clip):
+    """One check: a kernel ids image against pack_ids of the fill's
+    G-buffer `g`. Byte for byte where this machine's fill sums as the
+    kernel does; where its einsum fuses, the triangle and the empty texels
+    byte for byte and the barycentrics by `_kernel_is_fill`'s law."""
+    want = GB.pack_ids(g)
+    if _fill_sum_is_sequential():
+        return check(f'{label}: the ids image is byte for byte what '
+                     'pack_ids packs from the fill\'s G-buffer',
+                     image.tobytes() == want.tobytes(),
+                     f'{int((image != want).any(axis=2).sum())} texels '
+                     'differ')
+    cov = g.tri >= 0
+    ok, law, detail = _kernel_is_fill(image[:, :, :3], want[:, :, :3], g,
+                                      *clip)
+    return check(f'{label}: the ids image is what pack_ids packs from the '
+                 'fill\'s G-buffer: the triangle and the texels nothing '
+                 f'covers byte for byte, the barycentrics {law}',
+                 ok and np.array_equal(image[:, :, 3], want[:, :, 3])
+                 and np.array_equal(image[~cov], want[~cov]), detail)
 
 
 def test_k1_the_kernels_ids_image_is_the_pack_byte_for_byte():
@@ -282,29 +316,23 @@ def test_k1_the_kernels_ids_image_is_the_pack_byte_for_byte():
                       ('under Vertex Snapping at 16 bits',
                        {'snap': 1.0, 'depth_bits': 16})):
         sc, vp, g = _fill(lin=True, **kw)
-        im, sim = _kernel(sc, vp, **kw)
+        im, sim, clip = _kernel(sc, vp, **kw)
         tri, bary = sim[0], sim[1]
-        cov = g.tri >= 0
         same = int((tri != g.tri).sum()) == 0
         check(f'{label}: the kernel picks the fill\'s triangle at every '
               'pixel', same, f'{int((tri != g.tri).sum())} differ')
         if not same:
             continue
-        check(f'{label}: its three barycentrics are the fill\'s bit for bit',
-              np.array_equal(bary[cov], g.bary[cov]),
-              f'{int((bary[cov] != g.bary[cov]).any(axis=1).sum())} of '
-              f'{int(cov.sum())} covered pixels differ')
-        packed = GB.pack_ids(g)
-        check(f'{label}: the ids image is byte for byte what pack_ids '
-              'packs from the fill\'s G-buffer',
-              im['ids'].tobytes() == packed.tobytes(),
-              f'{int((im["ids"] != packed).any(axis=2).sum())} texels differ')
+        ok, law, detail = _kernel_is_fill(bary, g.bary, g, *clip)
+        check(f'{label}: its three barycentrics are the fill\'s {law}', ok,
+              detail)
+        _ids_image_is_the_pack(label, im['ids'], g, clip)
         check(f'{label}: aux carries the same third (gbuffer_into reads it '
               'there)', np.array_equal(im['aux'][:, :, 2], im['ids'][:, :, 2]))
-        check(f'{label}: the screen-linear image is the fill\'s bit for bit',
-              np.array_equal(im['lin'][cov][:, :3], g.bary_lin[cov]),
-              f'{int((im["lin"][cov][:, :3] != g.bary_lin[cov]).any(axis=1).sum())} '
-              'pixels differ')
+        ok, law, detail = _kernel_is_fill(im['lin'][:, :, :3], g.bary_lin, g,
+                                          *clip)
+        check(f'{label}: the screen-linear image is the fill\'s {law}', ok,
+              detail)
 
 
 def test_k2_a_replayed_pixel_carries_the_replays_third():
@@ -334,7 +362,8 @@ def test_k2_a_replayed_pixel_carries_the_replays_third():
         mark = im['aux'][:, :, 3] > 0.5
         im['ids'][mark, :3] = 0.25
         im['aux'][mark, 2] = 0.25
-        seen.update(im, marks=int(mark.sum()), refer=refer)
+        seen.update(im, marks=int(mark.sum()), refer=refer,
+                    clip=(bw, src, tmap))
         src_final = np.asarray(src, np.int64)
         if tmap is not None:
             src_final = np.asarray(tmap, np.int64)[src_final]
@@ -356,13 +385,11 @@ def test_k2_a_replayed_pixel_carries_the_replays_third():
     check('the kernel marked pixels and the referral replayed every one',
           seen['marks'] > 0 and CRA.LAST_REFERRED['count'] == seen['marks'],
           f'{seen["marks"]} marked')
-    cov = g_cpu.tri >= 0
-    check('the G-buffer that comes out is the CPU fill\'s: triangles and '
-          'barycentrics bit for bit',
-          np.array_equal(g.tri, g_cpu.tri)
-          and np.array_equal(g.bary[cov], g_cpu.bary[cov]),
-          f'{int((g.bary[cov] != g_cpu.bary[cov]).any(axis=1).sum())} '
-          'pixels differ')
+    ok, law, detail = _kernel_is_fill(g.bary, g_cpu.bary, g_cpu,
+                                      *seen['clip'])
+    check('the G-buffer that comes out is the CPU fill\'s: the triangles, '
+          f'and the barycentrics {law}',
+          np.array_equal(g.tri, g_cpu.tri) and ok, detail)
     check('the patched ids image is byte for byte what pack_ids packs from '
           'it (a replayed pixel carries the replay\'s third)',
           seen['ids'].tobytes() == GB.pack_ids(g).tobytes(),
@@ -397,7 +424,17 @@ def test_t1_the_geometry_pass_writes_its_interpolant_whole():
                   'no_perspective' if lin else 'smooth', 'VEC3', 'hal_b'))
 
 
-def test_t2_the_fake_twin_hands_the_replay_the_packed_picture():
+def test_t2_the_fake_twin_keeps_step_with_the_pack():
+    """The stand-in driver's geometry pass on a recorded frame, against
+    the refine's own packed ids. Two things are this round's and hold on
+    any machine: a texel nothing covers is the same four numbers in both,
+    and the third channel is the fill's own. That the two FILLS land on the
+    same barycentrics at all is test_r255_realtime's test_b1: the twin
+    projects the batch's vertex array, the refine the mesh's, and an arm64
+    BLAS does not give the two the same last bits. So how many covered
+    texels are the packed bits is printed here, not required; on x86-64 it
+    is all of them, and the picture is then the packed ids byte for
+    byte."""
     st = RT55._settings(backface_cull=True)
     sc = RT55._scene(st)
     with fakedevice.installed():
@@ -409,21 +446,63 @@ def test_t2_the_fake_twin_hands_the_replay_the_packed_picture():
             return
         out = device.Target(RT55.W, RT55.H)
         cpu = np.asarray(kit.cpu_ids, np.float32)
-        calibrated = _quiet(RTM._calibrate, kit, out) is None
+        calibrated = _quiet(RTM._calibrate, kit, out)
         ok, info = _quiet(kit.draw, None, out, read_ids=True)
         hw = np.asarray(info['ids'], np.float32) if ok else None
         kit.release()
-    if not check('the geometry pass draws and calibrates', ok and calibrated):
+    if not check('the geometry pass draws', ok, str(info if not ok else '')):
         return
     cov = cpu[:, :, 3] >= 0.0
-    check('the hardware picture is the packed ids byte for byte, the '
-          'texels nothing covers included', hw.tobytes() == cpu.tobytes(),
-          f'{int((hw != cpu).any(axis=2).sum())} texels differ')
+    n = int(cov.sum())
+    same = (hw == cpu).all(axis=2)
+    check('a texel nothing covers is the packed ids\' own four numbers, '
+          '(0, 0, 0, -1), in the hardware picture',
+          bool((~cov).any()) and np.array_equal(hw[~cov], cpu[~cov]),
+          f'{int((~same & ~cov).sum())} of {int((~cov).sum())} differ')
     rebuilt = (1.0 - hw[:, :, 0] - hw[:, :, 1]).astype(np.float32)
     apart = int((rebuilt != hw[:, :, 2])[cov].sum())
-    check('... and its third channel is the fill\'s own, not 1 - x - y',
-          apart > int(cov.sum()) // 2, f'{apart} of {int(cov.sum())} covered '
-          'pixels carry a third the subtraction does not give')
+    check('its third channel is the fill\'s own, not 1 - x - y',
+          apart > n // 2,
+          f'{apart} of {n} covered pixels carry a third the subtraction '
+          f'does not give; {int((same & cov).sum())} of {n} covered texels '
+          'are the packed ids bit for bit'
+          + ('' if calibrated is None else f' (calibration: {calibrated})'))
+
+
+def test_t3_the_twins_picture_is_the_pack_of_its_own_fill():
+    """The same pass called directly, against pack_ids of the G-buffer the
+    same fill makes from the same arrays. One function, one machine, one
+    set of inputs: byte for byte wherever it runs, empty texels included.
+    It is the twin's half of the contract: what it hands a replay is what
+    the standard road uploads for the G-buffer the twin itself made."""
+    sc, vp, _g = _fill()
+    tris = np.asarray(sc.mesh.tris, np.int64)
+    n = int(tris.shape[0])
+    pos = np.ascontiguousarray(
+        np.asarray(sc.mesh.verts, np.float32)[tris].reshape(-1, 3))
+    tc = np.stack([np.repeat(np.arange(n, dtype=np.float32), 3),
+                   np.tile(np.float32([0.0, 1.0, 2.0]), n)], 1)
+    vp32 = np.asarray(vp, np.float32)
+    flat = np.arange(n * 3, dtype=np.int32).reshape(n, 3)
+    for label, snap, bits in (('at defaults', 0.0, 24),
+                              ('under Vertex Snapping at 16 bits', 1.0, 16)):
+        uniforms = {'hal_m0': vp32[0], 'hal_m1': vp32[1], 'hal_m2': vp32[2],
+                    'hal_m3': vp32[3], 'hal_view': (W, H, snap, 0.0),
+                    'hal_zq': RTM.zq_steps(bits), 'hal_yflip': 1.0}
+        got = RTM.simulate_mesh_pass('HAL_RT_IDS',
+                                     {'pos': pos, 'hal_tc': tc}, uniforms,
+                                     {}, W, H, {'cull': 'NONE'})
+        gb = raster.GBuffer(W, H)
+        raster.rasterize(pos, flat, vp32, W, H, cull='NONE', snap=snap,
+                         depth_bits=bits, gbuf=gb,
+                         opts=raster.RasterOpts(pixel_shift=0.0))
+        want = GB.pack_ids(gb)
+        check(f'{label}: the twin\'s picture is byte for byte what pack_ids '
+              'packs from the G-buffer its own fill makes',
+              int((gb.tri >= 0).sum()) > 1000
+              and got.tobytes() == want.tobytes(),
+              f'{int((got != want).any(axis=2).sum())} of {W * H} texels '
+              'differ')
 
 
 # ---------------------------------------------------------------------- main

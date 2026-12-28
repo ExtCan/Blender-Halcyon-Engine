@@ -33,14 +33,16 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   kernel, and it is fixed too (below). The three divergences are within
   0.000002 of the CPU's frame, against a bar of 0.0001. The write-up, with
   every table, is `docs-dev/r257/barycentric.md`; the tests are
-  `tests/test_r257_barycentric.py` (9 tests, 56 checks; every test fails on
-  1.94.0), registered in `tests/run_all.py`.
+  `tests/test_r257_barycentric.py` (10 tests, 58 checks; every test fails
+  on 1.94.0), registered in `tests/run_all.py`.
 - **How to read this.** "The CPU's frame" below means: the frame of the
   suite's demo scene on the GPU device is within 0.0001 of the CPU
   device's. **Neither Blender nor a graphics card was available to this
   round, as to the last two: all of it has run on the simulator behind
   `tests/fakedevice` and on the compute kernel's own text in the same
-  simulator, and not one line of it on a driver.**
+  simulator, and not one line of it on a driver.** The figures are from
+  Linux on x86-64; the repository's CI then ran the suite on Windows and
+  macOS too, and what the arm64 Macs showed is under "Not right yet".
 
 #### What draws the CPU device's picture now (Device: GPU)
 
@@ -145,6 +147,22 @@ and the widest frame is 0.000005.
   0.0020 to 0.0023) while twenty-four came closer (0.0011 to 0.0005,
   0.0008 to 0.0002) and the population stayed what it was (443 pixels past
   0.0001 over eight ray-shadowed configurations before, 454 after).
+- **On an arm64 machine the CPU rasteriser's two paths store a clipped
+  triangle's barycentrics one float step apart.** Its batched path sums the
+  corner weights with NumPy's `einsum`, which fuses the multiply and the
+  add on arm64 and not on x86-64; its loop path, and the compute kernel,
+  write the sequential statement. Only triangles the near plane clipped
+  have fractional weights, so only their pixels differ (0.00000006). CI
+  found it on macOS, where two of the kernel pins this round had tightened
+  to the bits failed; an emulated fused sum reproduces both figures on
+  x86-64. The CPU rasteriser is not changed (that would move Device: CPU
+  pictures on those machines); the pins now ask for the bits wherever this
+  NumPy sums as the kernel does and off the clipped triangles elsewhere,
+  and for two float steps on them.
+- **Two checks of the real-time road's tests fail on macOS**, in this
+  release as in 1.93.0's own run: the stand-in geometry pass and the refine
+  project differently shaped vertex arrays, and an arm64 BLAS does not give
+  the two the same last bits (a barycentric gap of 0.00009).
 - **Five of the seven older faults 1.94.0 listed are still open**, and read
   the same on both releases: Radiosity, and ambient occlusion, at Shading
   Rate Vertex or Face; Normal Source: Face at Shading Rate Vertex; an image
@@ -169,13 +187,16 @@ and the widest frame is 0.000005.
   (0.000004, now the bits) and its count of pixels whose position differed
   (now none allowed); the two kernel-against-rasteriser barycentric bars
   of `test_render` and `test_r251_raster` (0.00001 "to the ulp", now the
-  bits, on 23 scenes); the rebuilt-G-buffer bar beside them; the two
+  bits on 23 scenes, with the arm64 exception above stated in the check
+  itself); the rebuilt-G-buffer bar beside them; the two
   texel-edge allowances of `test_r251_texture` (one pixel each, now none);
   and the mapped soft-shadow bar of `test_r254_map_soft`, which 1.92 had
   raised to 0.0005 for a receiver on a tile border "on the road whose
   position differs in its last bits" and is 0.0001 again.
-- **With those and the new module: 15,990 checks pass, and the same 32
-  fail.**
+- **With those and the new module: 15,992 checks pass, and the same 32
+  fail**, on Linux. CI ran the suite on Windows and macOS too: Windows
+  fails what it fails on `main` and nothing else; macOS failed three of
+  this round's checks until they were restated as above.
 
 ## [1.94.0] — 2026-12-06
 
