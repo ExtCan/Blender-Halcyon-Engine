@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its @@CHECKS@@-check test suite.
+without Blender for its 16,561-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-@@CHECKS@@-check suite that runs without Blender · about 159,000 lines
-of Python and NumPy (289,000 with the tests), no compiled dependencies.
+16,561-check suite that runs without Blender · about 161,000 lines
+of Python and NumPy (292,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -117,7 +117,9 @@ material pass the deferred road plans (every engine model at every rate,
 every Console Emulation Shader type and option, the cel masters), the mapped
 and traced shadow functions of every lamp kind, the post stages, the sky pass
 and the rasteriser's fragment road with the Khronos front-end as desktop GLSL
-4.30:
+4.30, and since 1.95 the real-time road's geometry passes -- the four ids
+programs and the cut-out program of each of a set of scenes, each as a vertex
+and a fragment stage compiled and linked:
 
     HALCYON_GLSLANG=/path/to/glslang python3 -m halcyon.tests.glsl_strict
 
@@ -1702,8 +1704,12 @@ road is doing in this session: on and at how many milliseconds a frame, which
 feature keeps this frame on drafts (see *GPU support* for the list), or why it
 stood down. Every material of the frame has to shade on the GPU. Since 1.93
 Blender's own Principled BSDF does, and since 1.94 with its normal, roughness,
-metallic and specular maps and its emission; a frame with an alpha cut-out or
-a blended material shades there too, and still navigates on drafts. It does
+metallic and specular maps and its emission. Since 1.95 a frame with **alpha
+cut-outs** navigates too: under Transparency: Sorted and A-Buffer the card
+draws the cut-out materials (Alpha: Clip, on a Halcyon Shader or a Principled
+BSDF) with an alpha test of its own, so the holes move with the view. A
+**blended** material is sorted layers, and such a frame still navigates on
+drafts, with the material's name in the line. It does
 nothing on Device: CPU (the default device), and any edit, frame change or settings change drops the
 record until the next frame at rest. **No hardware driver has drawn this road
 yet**: the round that wrote it had neither Blender nor a graphics card. So it
@@ -1956,7 +1962,17 @@ driver road and compares the two frames across textured and constant inputs,
 shadows on, off and ray-traced, the shading rates and a set of light models;
 checks each remaining fence by its refusal text; pins the two cut-out corners
 of the CPU device and the Screen Door corners of the driver road the round
-found; and arms the real-time road on scenes of such materials.
+found; and arms the real-time road on scenes of such materials. One module
+holds 1.95: `tests/test_r257_cutouts.py` arms a scene of cut-out materials
+under Transparency: Sorted and A-Buffer and holds its moving frame to the
+standard road's at another camera, bit for bit, with the same triangle on
+every pixel of the hardware G-buffer; does the same for cut-outs that share a
+plane and for a frame with no opaque surface; holds the new fragment stage to
+the CPU cut-out stage's own answers, fragment for fragment, and its written
+depth to the stage's tolerant limit on every draw; pins the blended layers
+and every cut-out fence by its refusal text; and holds the door's real bodies
+(a pass that clears nothing, a pass that is its clear, the batch cache under
+programs that change with every edit) to the stand-in `gpu` module.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2243,7 +2259,7 @@ of this has run on a hardware GPU yet.
   (Punch-Through), shaded as sorted layers under Alpha: Blend, solid under
   Transparency: None, one stipple under Screen Door where it is a constant.
   What the pass writes is decided from the node's sockets and links, never
-  from the values a few fragments read. @@FRAMES@@ frames on the simulator
+  from the values a few fragments read. 248 frames on the simulator
   are within 0.000015 of the CPU device's; the tables are in
   `docs-dev/r256/principled.md`. **Refusing by name, shading on the
   CPU:** Transmission; a linked Anisotropic; a linked Emission Strength; a
@@ -2277,8 +2293,28 @@ of this has run on a hardware GPU yet.
   barycentrics, triangle id, the z-buffer's own rounding of depth -- and each
   recorded draw is submitted again with the camera's uniforms replaced. The
   picture is not read back; one pixel is, which is how the driver says the
-  frame has executed. **Frames the hardware does not redraw keep the draft
-  road, by name:** see-through surfaces, Screen Door transparency and a
+  frame has executed. **Alpha cut-outs are drawn by the geometry pass
+  itself** (1.95). Under Transparency: Sorted and A-Buffer the CPU resolves a
+  cut-out material in the z-buffer, with an alpha test per fragment; the
+  hardware does the same: after the opaque triangles, every cut-out triangle
+  of the frame is drawn into the same target and depth buffer by one more
+  pass, in triangle order, whose fragment stage looks up the triangle's
+  material, evaluates that material's alpha (the chain the layer pass emits,
+  read from the attribute atlas the frame passes read), applies the CPU
+  stage's tests in its order -- for a Principled BSDF the value the shading
+  law tests, then the global Alpha Threshold, then the material's Clip
+  Threshold -- and discards what fails. A cut-out is never culled, and is
+  kept where it is nearer than the CPU's tolerant limit of the opaque depth,
+  so a card lying on a floor is kept; of two cut-outs at one depth the
+  lowest triangle stays, as on the CPU. A constant alpha is decided once:
+  drawn whole, or not drawn. **Frames the hardware does not redraw keep the
+  draft road, by name:** blended see-through layers (the line names the
+  materials that are layers), cut-outs under Painter's algorithm, a cut-out
+  whose alpha a geometry pass cannot evaluate (an image filtered by its
+  screen footprint; Window coordinates, a per-frame value, a Bump or a coded
+  shader behind the alpha), more cut-out images than one pass binds textures
+  for (the driver's own limit, sixteen at the least, two of them the pass's
+  tables), Screen Door transparency and a
   transparent film; ray-traced reflections and the CPU's environment and fog
   composites; a render region, Camera Frame Only, supersampling; Near Clip:
   Reject, the ordering table's size limit, jittered samples, N64 coverage,
@@ -2406,7 +2442,12 @@ size and the Area lamp's contour: llvmpipe compiled and drew them, no hardware
 driver has.
 
 Not run on any driver, hardware or software: 1.93's Real-Time Navigation and
-its Principled emitter, and 1.94's Principled maps. The rounds that wrote
+its Principled emitter, 1.94's Principled maps, and 1.95's cut-out pass (a
+generated fragment stage with `discard` and a branch on the triangle's
+material, drawn on top of the opaque pass under one depth buffer; the
+Khronos reference compiler has compiled and
+linked the real-time road's geometry programs, which is a compile and not a
+draw). The rounds that wrote
 them had neither Blender nor a graphics card, so every statement about them
 rests on the strict GLSL front-end, its NumPy simulator and the fake device.
 The emitter is a few lines over arithmetic the Specular BSDF already runs on
@@ -2676,7 +2717,7 @@ is the fastest way to tell me what happened.
   through an instanced collection are read live at every F12.
 
 **Real-Time Navigation and Blender's own materials carry open items too
-(1.93, 1.94).**
+(1.93, 1.94, 1.95).**
 
 - **No driver has drawn the real-time road.** What a card can still say: its
   fill rule against the CPU's on shared edges, the depth precision left after
@@ -2700,12 +2741,23 @@ is the fastest way to tell me what happened.
   for such a scene until the material is converted (Convert to Halcyon
   Shader, Convert to Anime / Cartoon / Game). All of the Principled work has
   run on the simulator only.
-- **An alpha cut-out or a blended material keeps a moving view on drafts.**
-  Such a frame shades on the GPU at F12 and at rest since 1.94, and the
-  real-time road still declines it under Transparency: Sorted and A-Buffer
-  (`see-through surfaces (...)`): the hardware's geometry pass has no alpha
-  test, for a Halcyon Shader's cut-out as for a Principled BSDF's. Under
-  Transparency: None the surfaces are solid and the frame arms.
+- **A blended material keeps a moving view on drafts.** Its surface is
+  layers, sorted and composited on the CPU, and the real-time road declines
+  the frame under Transparency: Sorted and A-Buffer by the material's name
+  (`see-through surfaces (...)`). Under Transparency: None the surfaces are
+  solid and the frame arms.
+- **An alpha cut-out navigates since 1.95, and no card has drawn it.** What
+  a driver can still make of the cut-out pass, each of which the first-use
+  trial compares with the CPU's picture before a moving frame is shown: the
+  depth offset that stands for the CPU's tolerant limit, in float32 (at 24
+  Z-Buffer Bits the card's tolerance comes out one z step shorter than the
+  CPU's at about a third of the depths, never more; at 16 bits the two agree;
+  with no z steps a decision within 3e-7 of the limit can go either way); a
+  hole's edge on a texel edge, which is the card's own interpolation to
+  decide; and a second pass into the same depth buffer, which was read in
+  Blender's source and not run. Cut-outs under Painter's algorithm, under
+  affine texturing, with an image filtered by its screen footprint, or with
+  more images between them than one pass binds stay on drafts, by name.
 - **A cut-out is the material's Alpha: Clip (Punch-Through)**, in the Halcyon
   Material panel. At the default, Blend, an alpha is sorted layers, shaded
   once per layer; Blender's own blend mode is not read.
@@ -3401,7 +3453,8 @@ halcyon/
     emit.py        193 node emitters (the Principled BSDF's since 1.93.0)
     realtime.py    Real-Time Navigation: the finished frame's record
                    replayed under a moving camera, the hardware G-buffer,
-                   the first-use trial, the audits (1.93.0)
+                   the first-use trial, the audits (1.93.0); the cut-out
+                   pass, an alpha test in the geometry pass (1.95.0)
     procedural.py  the pattern, media and Max map libraries as GLSL,
                    twin by twin
     glsl_shading.py  the reflectance models in GLSL
@@ -3463,6 +3516,8 @@ halcyon/
     test_r255_realtime.py  test_r255_principled.py
                  and 1.94.0's: a Principled BSDF's maps on the driver:
     test_r256_principled.py
+                 and 1.95.0's: alpha cut-outs on the real-time road:
+    test_r257_cutouts.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)

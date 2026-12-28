@@ -5225,6 +5225,59 @@ def per_pixel_fields(graph):
     return out
 
 
+def _value_socket(em, node, name, owner):
+    """One scalar socket of `node` bound to a float in the Emitter's
+    body, as ev.input(node, name, VALUE) reads it; returns the variable.
+
+    An unlinked socket is the value the evaluator reads, a linked one
+    the chain's -- except a VECTOR output (a three-component value, by
+    the emitter's type or by the source socket's own), which the
+    evaluator reads as the mean of its components and Emitter.cast as
+    their luminance. That refuses, by name (`owner` says whose socket it
+    is) -- and so does an output the graph declares a number for which
+    the emitter hands a colour. (R256 wrote this inside
+    _principled_block; R257 lifted it out, statement for statement, for
+    the cut-out's alpha test, which reads the same sockets.)"""
+    sock = _socket(node, name)
+    if sock is None:
+        expr = '0.0'            # ev.input of a socket the node lacks
+    else:
+        link = sock.get('link')
+        if link:
+            var, vt = em.output(link[0], link[1])
+            outs = (em.nodes.get(link[0]) or {}).get('outputs') or ()
+            declared = outs[link[1]].get('type') \
+                if isinstance(link[1], int) and 0 <= link[1] < len(outs) \
+                else None
+            if vt == 'vec3' or declared == 'VECTOR':
+                raise Unsupported(
+                    f'{owner} with a vector output wired '
+                    f'into {name} (the CPU reads the mean of its '
+                    f'components there, the pass their luminance)')
+            if vt != 'float' and declared == 'VALUE':
+                # an output the graph declares a NUMBER for which
+                # the emitter hands a colour: an emitter that does
+                # not tell its outputs apart (the Color Attribute
+                # node's Alpha did until this round: the colour's
+                # luminance on the driver, 0.86 off the CPU's frame
+                # through this very socket). The cast below would
+                # read a luminance where the evaluator reads the
+                # output's own value
+                raise Unsupported(
+                    f'{owner} with a number output the '
+                    f'pass would read as a colour wired into {name}')
+            expr = em.cast(var, vt, 'float')
+        else:
+            d = sock.get('default')
+            if isinstance(d, (int, float)) and not isinstance(d, bool):
+                expr = em.const(d, 'float')
+            else:
+                # no default, or one that is not a number: what
+                # to_value makes of it
+                expr = em._m(float(_pb_const(node, name)))
+    return em.tmp('float', expr)[0]
+
+
 def _principled_block(em, ps, base, bake, consts, perpix_exprs):
     """R256: the per-pixel surface of a Principled BSDF alone on the
     Surface, as statements in the Emitter's body. Returns the diffuse
@@ -5256,44 +5309,7 @@ def _principled_block(em, ps, base, bake, consts, perpix_exprs):
     node = ps['node']
 
     def scalar(name):
-        sock = _socket(node, name)
-        if sock is None:
-            expr = '0.0'            # ev.input of a socket the node lacks
-        else:
-            link = sock.get('link')
-            if link:
-                var, vt = em.output(link[0], link[1])
-                outs = (em.nodes.get(link[0]) or {}).get('outputs') or ()
-                declared = outs[link[1]].get('type') \
-                    if isinstance(link[1], int) and 0 <= link[1] < len(outs) \
-                    else None
-                if vt == 'vec3' or declared == 'VECTOR':
-                    raise Unsupported(
-                        f'a Principled BSDF with a vector output wired '
-                        f'into {name} (the CPU reads the mean of its '
-                        f'components there, the pass their luminance)')
-                if vt != 'float' and declared == 'VALUE':
-                    # an output the graph declares a NUMBER for which
-                    # the emitter hands a colour: an emitter that does
-                    # not tell its outputs apart (the Color Attribute
-                    # node's Alpha did until this round: the colour's
-                    # luminance on the driver, 0.86 off the CPU's frame
-                    # through this very socket). The cast below would
-                    # read a luminance where the evaluator reads the
-                    # output's own value
-                    raise Unsupported(
-                        f'a Principled BSDF with a number output the '
-                        f'pass would read as a colour wired into {name}')
-                expr = em.cast(var, vt, 'float')
-            else:
-                d = sock.get('default')
-                if isinstance(d, (int, float)) and not isinstance(d, bool):
-                    expr = em.const(d, 'float')
-                else:
-                    # no default, or one that is not a number: what
-                    # to_value makes of it
-                    expr = em._m(float(_pb_const(node, name)))
-        return em.tmp('float', expr)[0]
+        return _value_socket(em, node, name, 'a Principled BSDF')
 
     tr = None
     if ps['alpha'] == 'linked' or (ps['alpha'] and ps['lobes']):
@@ -5576,6 +5592,210 @@ def _layer_blend_lines(lines, consts, mode, var, f_expr, col_expr):
                      f'(vec3(1.0) - clamp({col_expr} * {var}, 0.0, 1.0));')
     else:
         lines.append(f'    total += {col_expr} * {f_expr};')
+
+
+# -------------------------------------------- R257: a cut-out's alpha test
+#
+# The real-time road (gpu/realtime.py) draws the G-buffer with the
+# hardware rasteriser, and a punch-through material's holes are cut where
+# its alpha fails the test -- which the CPU decides fragment by fragment
+# in core/render._promote_clip, BEFORE any pass shades. So that road's
+# geometry pass needs the alpha itself, in a fragment stage of its own:
+# the chain behind the surface node's Opacity / Alpha socket, emitted by
+# the Emitter every pass of the frame is emitted by, and interpolated
+# from the attribute atlas those passes read -- at the triangle and the
+# barycentrics the rasteriser hands the fragment.
+
+#: what a cut-out's chain may read of its fragment: the name, and the
+#: statement that declares it from `hal_tri` (the triangle id) and
+#: `hal_bc` (the fragment's three barycentrics, as the rasteriser gives
+#: them: what core/render._promote_clip hands ShadeJob.context). Each is
+#: the frame pass's own expression (hal_read_gbuffer + the prelude of
+#: assemble_frame's main), by the functions the frame passes run
+_CUT_READS = (
+    ('hal_P', '    vec3 hal_P = P;\n'),
+    ('hal_N', '    vec3 hal_N = normalize(normalize('
+              'hal_interp(hal_tri, hal_bc, 1)));\n'),
+    ('hal_uv', '    vec2 hal_uv = hal_interp(hal_tri, hal_bc, 2).xy;\n'),
+    ('hal_uv2', '    vec2 hal_uv2 = hal_interp4(hal_tri, hal_bc, 2).zw;\n'),
+    ('hal_vcol', '    vec4 hal_vcol = hal_interp4(hal_tri, hal_bc, 3);\n'),
+)
+
+
+#: the two members of the frame passes' fragment record a geometry pass
+#: can answer for, under the name the emitters write (`f`)
+_CUT_FRAGMENT = ('struct HalCutFragment {\n'
+                 '    float tri;\n'
+                 '    vec3  bary;\n'
+                 '};\n')
+
+
+def assemble_cutout(graph, node, sockname, consts, textures=None,
+                    programs=None):
+    """R257: the ALPHA of one punch-through material as GLSL for the
+    fragment stage of a geometry pass. Returns (parts, None) or
+    (None, why).
+
+    `node` and `sockname` are core/scene.clip_socket's answer for the
+    material (the surface node and its Opacity / Alpha socket): the one
+    chain core/render._promote_clip evaluates per clip fragment with
+    ev.input(node, sockname, VALUE). `parts` holds
+
+      'blocks'      the function texts the chain calls beside its image
+                    samplers, one unit a list entry -- the pattern
+                    libraries, the per-object tables. A unit depends
+                    only on the units before it, and is the same text
+                    for every material of a frame that needs it, so the
+                    caller that puts several materials in one program
+                    writes each unit once;
+      'samplers'    [(sampler name, prepared-texture key, the text of
+                    its fetch and filter functions)], in binding order
+                    (the `uniform` line included: the caller strips it
+                    for CreateInfo, as device.compile_dynamic does);
+      'statements'  lines of main() that end in `float hal_cut = ...;`,
+                    the socket's value exactly as the evaluator reads it
+                    -- no clamp, no threshold: the caller applies the
+                    clip stage's own tests to it. They read `hal_tri`
+                    and `hal_bc` (the triangle, and the rasteriser's
+                    three barycentrics), which the caller declares.
+
+    The fences are the ones a pass without a screen has to keep, each by
+    name: a chain that reads the screen position, a per-frame scalar, a
+    Bump's height pre-pass or an engine table has no source in a
+    geometry pass; an image the clip stage filters by its screen
+    footprint (Trilinear, Summed-Area, the mip level roads) would be
+    sampled at another level here; a coded shader is written for the
+    frame passes (their uniforms, their screen). Anything else the
+    Emitter refuses, it refuses here in its own words.
+    """
+    import re
+    em = Emitter(graph or {})
+    em.frame_mode = True
+    em.resolution = consts.get('resolution')
+    em.camera = consts.get('camera')
+    em.uv_names = tuple(consts.get('uv_names') or ())
+    em.color_name = str(consts.get('color_name') or '')
+    em.has_vcol = bool(consts.get('has_vcol'))
+    em.seed = int(consts.get('seed', 0) or 0)
+    em.programs = programs if programs is not None else {}
+    owner = 'a Principled BSDF' \
+        if (node or {}).get('bl_idname') == 'ShaderNodeBsdfPrincipled' \
+        else 'a Halcyon Shader'
+    try:
+        alpha = _value_socket(em, node, sockname, owner)
+        body = em.body()
+    except Unsupported as exc:
+        if em.unsupported:
+            return None, ('no GLSL emitter for '
+                          + ', '.join(sorted(em.unsupported)))
+        return None, str(exc)       # a fence that names itself
+    if em.code_tags:
+        return None, ('a coded shader in its alpha chain (a coded shader '
+                      'is written for the frame passes)')
+    if em.bump_passes:
+        return None, ('a Bump node in its alpha chain (the height pre-pass '
+                      'is a screen pass)')
+    if em.frame_uniforms:
+        return None, ('its alpha chain reads a per-frame value ('
+                      + ', '.join(sorted(em.frame_uniforms)) + ')')
+    if em.used_screen:
+        return None, 'its alpha chain reads the screen position'
+    for nd in (graph or {}).get('nodes', {}).values():
+        if nd.get('bl_idname') == 'ShaderNodeTexImage' and \
+                nd.get('props', {}).get('projection', 'FLAT') != 'FLAT':
+            return None, (f"{nd['props']['projection']} projection is not "
+                          f"in the deferred pass yet (FLAT is)")
+    samplers = []
+    src = body + ('\n' if body else '')
+    replacements = []
+    opts = _tex_opts(consts)
+    for meta in em.samplers:
+        sname = meta['uniform']
+        key = meta.get('image')
+        if meta.get('raw'):
+            return None, (f"its alpha chain reads the engine table '{key}'")
+        if meta.get('code'):
+            return None, ('a coded shader in its alpha chain (a coded '
+                          'shader is written for the frame passes)')
+        tex = (textures or {}).get(key)
+        if tex is None:
+            return None, f"image '{key}' is not among the prepared textures"
+        filt = resolve_tex_filter(meta.get('interpolation', 'Linear'),
+                                  consts.get('tex_filter'))
+        wrap = {'REPEAT': 'REPEAT', 'EXTEND': 'EXTEND', 'CLIP': 'CLIP',
+                'MIRROR': 'MIRROR'}.get(meta.get('extension', 'REPEAT'),
+                                        'REPEAT')
+        if filt not in SUPPORTED_TEX_FILTERS:
+            return None, (f'the {filt} texture filter is not in the '
+                          f'deferred pass yet')
+        # the footprint rule, exactly the CPU's (assemble_frame has it
+        # in full): the clip stage builds its context WITH the pixel, so
+        # a raw flat UV lookup under a footprint filter reads the mip
+        # footprint there -- a field a geometry pass does not carry
+        wants_fp = filt in FOOTPRINT_TEX_FILTERS or (
+            filt in PYRAMID_FILTERS
+            and (opts['lod_sharpen'] or opts['mip_select'] != 'FILTER'))
+        if wants_fp and bool(meta.get('footprint')):
+            return None, (f'the {filt} footprint of the image in its alpha '
+                          'chain (the clip stage filters it by the screen '
+                          'footprint)')
+        samplers.append((sname, key, _block([_texture_sampler(
+            sname, tex, NOFOOTPRINT_FILTER.get(filt, filt), wrap, opts)])))
+        replacements.append((f'texture({sname},', f'hal_sample_{sname}('))
+    for old, new in replacements:
+        src = src.replace(old, new)
+    inline_parts = list(em.inline)
+    if replacements:
+        inline_parts = [t if 'texture(' not in t else
+                        _replace_all(t, replacements) for t in inline_parts]
+    if 'hal_T' in src:
+        return None, 'tangent texture coordinates are not in the G-buffer ' \
+                     'yet (UV and generated coordinates are)'
+    g_fns, g_line, g_err = _generated_frame(src, consts)
+    if g_fns is None:
+        return None, g_err
+    _legacy = str(consts.get('generated_space', 'OBJECT')) == 'WORLD'
+    obj_fns, obj_line = _object_frame(src, consts,
+                                      need_rows=bool(g_line) and not _legacy)
+    if obj_fns is None:
+        return None, obj_line
+    gen_line = g_line + obj_line
+    blocks = [b for b in ((g_fns, obj_fns) if _legacy else (obj_fns, g_fns))
+              if b]
+    blocks += [_block([t]) for t in inline_parts if t]
+    if re.search(r'\b(vUV|vScreenUV|gl_FragCoord)\b',
+                 src + ''.join(blocks)):
+        return None, 'its alpha chain reads the screen position'
+
+    def reads(name):
+        return re.search(r'\b' + name + r'\b', src + gen_line) is not None
+
+    pre = []
+    if gen_line or reads('td'):
+        # the triangle's texel: the per-object tables are keyed by the
+        # object index it carries (td.y), and so is a per-object value
+        pre.append('    vec4 td = hal_tri_data(hal_tri);\n')
+    if gen_line or reads('hal_P'):
+        pre.append('    vec3 P = hal_interp(hal_tri, hal_bc, 0);\n')
+    if re.search(r'\bf\.', src):
+        # the frame passes' fragment record. A chain may read the two
+        # members a geometry pass has -- the triangle and its
+        # barycentrics (the Wireframe node measures its edges from
+        # them) -- and nothing else of it
+        if re.search(r'\bf\.(?!tri\b|bary\b)', src):
+            return None, ("its alpha chain reads the frame pass's own "
+                          'fragment record')
+        blocks.insert(0, _CUT_FRAGMENT)
+        pre.append('    HalCutFragment f;\n'
+                   '    f.tri = hal_tri;\n'
+                   '    f.bary = hal_bc;\n')
+    for name, line in _CUT_READS:
+        if reads(name):
+            pre.append(line)
+    statements = ''.join(pre) + gen_line + src \
+        + f'    float hal_cut = {alpha};\n'
+    return {'blocks': blocks, 'samplers': samplers,
+            'statements': statements}, None
 
 
 def _stipple_bit_lines(consts, bake, perpix_exprs, vertex_rate):

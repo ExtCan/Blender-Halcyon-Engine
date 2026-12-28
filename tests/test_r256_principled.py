@@ -40,9 +40,10 @@ refusal text. Every test fails on the tree before this round:
                                  Screen Door at Shading Rate Vertex and
                                  Face
     (R) real time                scenes of such materials arm, and their
-                                 moving frame is the standard road's; a
-                                 frame with see-through surfaces, the
-                                 cut-outs included, still navigates on
+                                 moving frame is the standard road's --
+                                 the cut-outs among them since R257
+                                 (test_r257_cutouts); a frame with
+                                 BLENDED layers still navigates on
                                  drafts, by name
 
     python -m halcyon.tests.test_r256_principled
@@ -1860,13 +1861,21 @@ def test_r2_materials_with_an_alpha_and_the_real_time_road():
     # Transparency: None draws every surface solid, an alpha or not
     _arms('materials with an Alpha, Transparency: None', scene,
           transparency='NONE')
-    # a cut-out's holes are decided by an alpha-tested raster on the CPU
-    # (the hardware's G-buffer draw has no alpha test): the refine is the
-    # driver's, the navigation stays on drafts -- as it does for a master
-    # shader's cut-out. Not a fence of this round; pinned so the day the
-    # real-time road learns the alpha test this line is the one to move
-    _on_drafts('alpha cut-outs under Transparency: Sorted', scene,
-               'see-through surfaces')
+    # R257: the line R256 pinned here -- cut-outs under Transparency:
+    # Sorted declined as `see-through surfaces` -- for the day the
+    # real-time road learned the alpha test. It has (gpu/realtime.py's
+    # cut-out pass; tests/test_r257_cutouts is its suite): the holes
+    # _promote_clip cuts on the CPU are cut by the hardware's own
+    # fragment stage, and the frame arms
+    _arms('alpha cut-outs under Transparency: Sorted', scene)
+    _arms('alpha cut-outs under Transparency: A-Buffer', scene,
+          transparency='ABUFFER')
+    # a BLENDED alpha is layers, sorted and composited on the CPU: that
+    # frame still navigates on drafts, and the line names the material
+    blended = dict(scene)
+    blended[1] = (_cutout(_SOFT), _BLEND)
+    _on_drafts('a blended alpha under Transparency: Sorted', blended,
+               'see-through surfaces (P1)')
 
 
 def test_r3_a_scene_of_ordinary_materials_navigates_in_real_time():

@@ -41,9 +41,11 @@ follows the moment the view rests is the engine's picture as it always
 was. Which is why this road never touches an F12 and why a frame it
 cannot reproduce is refused BY NAME (the console says which feature, the
 Performance panel shows it) and drawn by the standard road instead:
-see-through surfaces, traced reflections, an outline, a CPU-only post
-stage that shapes the look. What may be left out of a motion frame is a
-short named list of additive glare stages (SKIPPABLE).
+blended see-through layers, traced reflections, an outline, a CPU-only
+post stage that shapes the look. What may be left out of a motion frame
+is a short named list of additive glare stages (SKIPPABLE). (R257: an
+alpha CUT-OUT is not among the refused -- the geometry pass tests its
+alpha itself; the section above cut_program.)
 
 Nothing here has run on a real driver in the build that wrote it, so the
 road proves itself on the machine it runs on: the first kit of every
@@ -112,7 +114,7 @@ SKIPPABLE = ('depth of field', 'light shafts', 'glow', 'star filter',
 #: what the last arming attempt and the motion frames did, for the
 #: Performance panel, the console and the suite
 LAST = {'status': 'off', 'why': '', 'frames': 0, 'prep_ms': 0.0,
-        'gpu_ms': 0.0, 'passes': 0, 'skipped': ()}
+        'gpu_ms': 0.0, 'passes': 0, 'skipped': (), 'cutouts': 0}
 
 
 class _Refuse(Exception):
@@ -230,6 +232,341 @@ def mesh_program(lin=False, painters=False):
 MESH_PROGRAMS = {mesh_program(l, p)[0]: (l, p)
                  for l in (False, True) for p in (False, True)}
 
+
+# ------------------------------------------------ R257: the cut-out pass
+#
+# A punch-through material (Alpha Mode Clip, or a chain that provably
+# says 0 or 1: core/scene.clip_road) is not a layer. The CPU resolves it
+# in the z-pass -- core/render._promote_clip rasterises its triangles
+# against the opaque depth with an ALPHA TEST per fragment, and what
+# survives joins the G-buffer every pass then shades. The hardware does
+# the same here, the way the era's hardware did: after the opaque
+# triangles, the punch-through triangles are drawn into the SAME target
+# and depth buffer by ONE program, in ONE batch in ascending triangle
+# id. Its fragment stage reads the triangle's material from the triangle
+# texel, evaluates that material's alpha (material.assemble_cutout: the
+# chain the layer pass emits, read from the attribute atlas the frame
+# passes read), applies the clip stage's own tests in the clip stage's
+# order, and `discard`s what fails. What it writes is the ids pass's
+# texel.
+#
+# Four things are the clip stage's and are kept, statement for
+# statement:
+#
+# * the tests: for a Principled BSDF the opacity the shading law will
+#   test (core/scene.principled_shaded_alpha: 1 - (1 - a), which is not
+#   a in float32); the global Alpha Threshold first (below it the alpha
+#   is zero); then the material's Clip Threshold, floored at 1e-6;
+# * the culling: none, whatever the frame culls (the stage rasterises
+#   with cull NONE);
+# * the depth: a cut-out is kept where it is nearer than the TOLERANT
+#   limit of the opaque depth (core/raster.abuf_depth_limit: a shell
+#   lying ON the skin promotes), and between two cut-outs the nearer
+#   wins. One LESS test gives both when the cut-out writes its own depth
+#   moved nearer by that tolerance: against an opaque texel it then
+#   reads z < limit(opaque), against another cut-out the two offsets
+#   cancel. The limit is taken at the fragment's own depth instead of
+#   the opaque one -- they differ by the tolerance itself where the test
+#   is close, 1.6e-11 of the result;
+# * the tie: of two cut-out fragments at ONE depth the stage keeps the
+#   lowest triangle id, whatever materials the two wear (decals on one
+#   plane, and at 16 z bits any two layers inside one step). Under a
+#   LESS test the first drawn stays, so the tie rule is the batch's
+#   order -- which is why this is one pass and not a pass a material: a
+#   pass a material hands the tie to the material drawn first.
+#
+# What float32 makes of the offset is in docs-dev/r257/cutouts.md. The
+# tolerance is some 34 float32 steps of the written depth at either end
+# of its range and about one step where the depth passes through the
+# middle of it (a thin shell around twice the near-plane distance), so
+# the subtraction rounds. Measured on the stage's own text: at 16 z bits
+# its verdict is the CPU's at every step of the buffer but the first
+# (the near plane itself); at 24 it differs at ONE step, the last the
+# CPU tolerates (the 32nd behind the surface, typically), where the
+# stage drops the fragment at about a third of all depths; with no z
+# steps, within CUT_BAND of the limit. A step at 24 bits is what the ids
+# pass itself is off the CPU by since R255 (its rounding statement is
+# float32 too), and the trial compares the hardware's G-buffer with the
+# CPU's before any kit is trusted.
+
+#: the cut-out program's name: this one draws materials whose alpha is
+#: a CONSTANT that passes and tests nothing; a pass that tests carries a
+#: digest of its fragment stage after it (the suite's fake device
+#: recognises its twins by the prefix)
+CUT_NAME = 'HAL_RT_CUT'
+
+# (`hal_bc` is the rasteriser's own three barycentrics -- the triple the
+# clip stage's test is handed, and the one its alpha is interpolated by;
+# the TEXEL carries the third rebuilt from the other two, as
+# gbuffer.pack_ids stores it. The two differ by a float32 step, which is
+# a texel where a coordinate sits exactly on a texel edge.)
+_CUT_HEAD = """
+void main()
+{
+    float hal_tri = floor(hal_tid + 0.5);
+    vec3 hal_bc = hal_b;
+"""
+
+_CUT_TAIL = """    float d = hal_zw.x / hal_zw.y * 0.5 + 0.5;
+    if (hal_zq > 0.0) {
+        d = floor(d * hal_zq + 0.5) / hal_zq;
+    }
+    d = d - (abs(d * 2.0 - 1.0) * LIMIT_REL + LIMIT_ABS);
+    gl_FragDepth = clamp(d * 0.5, 0.0, 1.0);
+    Color = vec4(hal_b.x, hal_b.y, 1.0 - hal_b.x - hal_b.y, hal_tri);
+}
+"""
+
+_CUT_VEC4 = ('hal_m0', 'hal_m1', 'hal_m2', 'hal_m3', 'hal_view')
+
+
+def _glf(x):
+    """A float32 as a GLSL literal that reads back as the same float32
+    (nine significant digits; gpu/material._f's form)."""
+    s = f'{float(np.float32(x)):.9g}'
+    if 'e' not in s and '.' not in s and 'inf' not in s and 'nan' not in s:
+        s += '.0'
+    return s
+
+
+def cut_limit():
+    """(relative, absolute) of the tolerant depth limit in the fragment
+    stage's own depth d = z * 0.5 + 0.5: core/raster's two constants,
+    halved with the range."""
+    from ..core import raster
+    return (float(np.float32(raster.ABUF_DEPTH_TOL_REL) * np.float32(0.5)),
+            float(np.float32(raster.ABUF_DEPTH_TOL_ABS) * np.float32(0.5)))
+
+
+def cut_test_lines(principled, alpha_threshold, clip_threshold):
+    """The clip stage's tests on `hal_cut`, as statements: exactly the
+    tail of core/render._promote_clip's fragment test, in its order and
+    in float32. A NaN fails every compare there and is discarded here."""
+    lines = []
+    if principled:
+        # core/scene.principled_shaded_alpha, one statement a line
+        lines += ['    if (isnan(hal_cut)) {',
+                  '        discard;',
+                  '    }',
+                  '    float hal_pa = clamp(hal_cut, 0.0, 1.0);',
+                  '    float hal_pw = max(1.0 - hal_pa, 0.0);',
+                  '    hal_cut = clamp(1.0 - hal_pw, 0.0, 1.0);']
+    if float(alpha_threshold) > 0.0:
+        lines.append(f'    hal_cut = (hal_cut >= {_glf(alpha_threshold)}) '
+                     '? hal_cut : 0.0;')
+    thr = np.float32(max(float(clip_threshold), 1e-6))
+    lines += [f'    if (!(hal_cut >= {_glf(thr)})) {{',
+              '        discard;',
+              '    }']
+    return '\n'.join(lines) + '\n'
+
+
+def cut_keeps_constant(alpha, principled, alpha_threshold, clip_threshold):
+    """The clip stage's verdict on a CONSTANT alpha: the same statements
+    (core/render._promote_clip) on the one float32, so a material whose
+    socket is not linked needs no fragment test at all -- it is drawn
+    whole, or it is not drawn."""
+    from ..core.scene import principled_shaded_alpha
+    a = np.full(1, float(alpha), np.float32)
+    if principled:
+        a = principled_shaded_alpha(a)
+    if float(alpha_threshold) > 0.0:
+        a = np.where(a >= float(alpha_threshold), a, 0.0)
+    thr = np.zeros(1, np.float32)
+    thr[0] = max(float(clip_threshold), 1e-6)
+    return bool((a >= thr[0])[0])
+
+
+def cut_program(tests=(), others=False):
+    """(name, vertex, fragment, spec, textures) of the cut-out pass of a
+    frame: ONE program for every punch-through material it draws.
+
+    `tests` holds one (material index, parts, principled, alpha
+    threshold, clip threshold) per material whose alpha is tested per
+    fragment -- `parts` is material.assemble_cutout's answer for it --
+    and `others` says the pass also draws materials whole (a constant
+    alpha that passes: no test, no entry). With one tested material and
+    no other the fragment stage is that material's statements and the
+    clip stage's tests; otherwise it reads the triangle's material from
+    the triangle texel and takes that material's arm, which is the shape
+    of core/render._promote_clip's own test (`for mi, plan in plans:
+    idx = mat_f == mi ...`). One pass, one batch in ascending triangle
+    id, one LESS test: of two fragments at one depth the first drawn
+    stays, which is the lowest triangle id whatever materials the two
+    wear -- the z-buffer's named tie rule, by construction.
+
+    The image samplers are named for the frame, not for the material: two
+    materials that sample one image by one filter share a sampler (the
+    driver binds sixteen a pass). `textures` maps each sampler to its
+    prepared-texture key. The vertex stage is the ids pass's own."""
+    import hashlib
+    import re
+
+    from . import gbuffer as GB
+    vert = _VERT.replace('TAIL', _TAIL_Z)
+    rel, ab = cut_limit()
+    tail = _CUT_TAIL.replace('LIMIT_REL', _glf(rel)).replace('LIMIT_ABS',
+                                                             _glf(ab))
+    spec = {'vertex_in': [('VEC3', 'pos'), ('VEC2', 'hal_tc')],
+            'vec4': list(_CUT_VEC4), 'floats': ['hal_yflip', 'hal_zq'],
+            'samplers': [], 'depth_write': 'ANY',
+            'interface': [('smooth', 'VEC3', 'hal_b'),
+                          ('flat', 'FLOAT', 'hal_tid'),
+                          ('smooth', 'VEC2', 'hal_zw')]}
+    tests = list(tests)
+    if not tests:
+        return CUT_NAME, vert, _CUT_HEAD + tail, spec, {}
+    blocks, seen = [], set()
+
+    def add(text):
+        if text and text not in seen:
+            seen.add(text)
+            blocks.append(text)
+
+    canon, textures, arms = {}, {}, []
+    dispatch = bool(others) or len(tests) > 1
+    for index, parts, principled, a_thr, c_thr in tests:
+        rename, mine = {}, []
+        for local, key, text in parts['samplers']:
+            # the sampler's functions with its name taken out: the same
+            # image through the same filter is the same text
+            generic = text.replace(local, '\0')
+            name = canon.get((key, generic))
+            if name is None:
+                name = f'hal_cut_tex{len(canon)}'
+                canon[(key, generic)] = name
+                textures[name] = key
+                mine.append(generic.replace('\0', name))
+            rename[local] = name
+
+        def frame_names(text, rename=rename):
+            # (one pass over the text: a name put in is never read again)
+            if not rename:
+                return text
+            return re.sub('|'.join(re.escape(n) for n in sorted(
+                rename, key=len, reverse=True)),
+                lambda m: rename[m.group(0)], text)
+
+        for text in parts['blocks']:
+            add(frame_names(text))
+        for text in mine:
+            add(text)
+        arm = frame_names(parts['statements']) \
+            + cut_test_lines(principled, a_thr, c_thr)
+        if dispatch:
+            arm = (('    if (' if not arms else '    else if (')
+                   + f'abs(hal_mat - {_glf(float(index))}) < 0.5) {{\n'
+                   + ''.join('    ' + ln for ln in arm.splitlines(True))
+                   + '    }\n')
+        arms.append(arm)
+    main = _CUT_HEAD + (
+        '    float hal_mat = hal_tri_data(hal_tri).x;\n' if dispatch else ''
+    ) + ''.join(arms) + tail
+    fns = ''.join(blocks)
+    head = ''
+    if re.search(r'\bhal_(?:interp4?|fetch_attr)\b', main + fns):
+        head += GB.ATTR_FNS
+        spec['samplers'].append('hal_gb_attrs')
+        spec['floats'] += ['hal_attr_side', 'hal_slot_count']
+    if re.search(r'\bhal_tri_data\b', main + fns):
+        head += GB.TRI_FNS
+        spec['samplers'].append('hal_gb_tris')
+        spec['floats'].append('hal_tri_side')
+    spec['samplers'] += list(textures)
+    frag = device.strip_declarations(head + fns) + main
+    digest = hashlib.sha1(frag.encode('utf-8')).hexdigest()[:10]
+    return f'{CUT_NAME}_{digest}', vert, frag, spec, textures
+
+
+_GLSL_KIND = {'FLOAT': 'float', 'VEC2': 'vec2', 'VEC3': 'vec3',
+              'VEC4': 'vec4'}
+
+
+def cut_fragment_source(fragment, spec):
+    """A cut-out fragment stage as a program Halcyon's own GLSL front-end
+    compiles and runs: everything the CreateInfo declares for the driver
+    written out -- the interface members as per-fragment uniforms, the
+    push constants, the samplers, the colour out -- and gl_FragDepth as
+    a local of main, handed out in a second output (`HalDepth`) so the
+    caller can read the depth the stage wrote. The pre-flight below
+    compiles it, the suite's fake device runs it for every fragment the
+    rasteriser offers."""
+    decl = [f'uniform {_GLSL_KIND[kind]} {name};'
+            for _q, kind, name in spec.get('interface', ())]
+    for key, kind in (('floats', 'float'), ('vec2', 'vec2'),
+                      ('vec3', 'vec3'), ('vec4', 'vec4')):
+        decl += [f'uniform {kind} {name};' for name in spec.get(key, ())]
+    decl += [f'uniform sampler2D {name};' for name in spec.get('samplers', ())]
+    decl += ['out vec4 Color;', 'out vec4 HalDepth;']
+    body = fragment.replace('void main()\n{', 'void main()\n{\n'
+                            '    float gl_FragDepth;', 1)
+    # main is the last function of the text: its closing brace is the
+    # text's last
+    body = body.rstrip()
+    body = body[:body.rindex('}')] \
+        + '    HalDepth = vec4(gl_FragDepth, 0.0, 0.0, 1.0);\n}\n'
+    return '\n'.join(decl) + '\n' + body
+
+
+#: what the frame passes' names a chain can reach for ARE, for the line
+#: that declines it (a name not listed here is said as it stands)
+_CUT_WHAT = {
+    'hal_V': 'the view direction',
+    'hal_eye': "the eye's position",
+    'hal_T': 'the tangent',
+    'hal_triaux_fetch': 'the per-triangle table (a face normal, an '
+                        "island's random)",
+    'hal_vscreen_fetch': "the corners' screen positions",
+    'hal_fresnel_dielectric': 'the shading library',
+}
+
+
+def cut_refusal(name, vertex, fragment, spec, max_samplers=16):
+    """Why a cut-out program must not reach the driver, or None -- as a
+    predicate the caller puts its subject before ("cut-out 'Leaves': its
+    alpha test ...", "the cut-out pass of 9 materials ..."): the walls
+    device.compile_dynamic keeps for every generated pass (a
+    redefinition, a text Halcyon's own front-end will not compile -- the
+    field's crashes came right after a driver refused one), and the two
+    a geometry pass adds: a name the text reads and nothing declares (a
+    chain that reached for something only a screen pass carries), and
+    more samplers than the driver binds."""
+    import re
+    dup = device.duplicate_definitions(fragment)
+    if dup:
+        return f'defines {", ".join(dup)} more than once'
+    bare = re.sub(r'//[^\n]*', '', vertex + '\n' + fragment)
+    declared = {n for _k, n in spec.get('vertex_in', ())} \
+        | {n for _q, _k, n in spec.get('interface', ())} \
+        | set(spec.get('samplers', ()))
+    for key in ('floats', 'vec2', 'vec3', 'vec4'):
+        declared |= set(spec.get(key, ()))
+    defined = set(re.findall(
+        r'\b(?:float|int|uint|bool|void|vec[234]|ivec[234]|uvec[234]'
+        r'|mat[234])\s+(hal_\w+)', bare))
+    missing = sorted(set(re.findall(r'\bhal_\w+\b', bare))
+                     - declared - defined)
+    if missing:
+        said = [f'{_CUT_WHAT[m]} ({m})' if m in _CUT_WHAT else m
+                for m in missing[:3]]
+        return ('reads ' + ', '.join(said)
+                + (', ...' if len(missing) > 3 else '')
+                + ', which a geometry pass does not carry')
+    if len(spec.get('samplers', ())) > int(max_samplers):
+        return (f"binds {len(spec['samplers'])} textures in one pass, the "
+                f'driver {int(max_samplers)}')
+    if device.PREFLIGHT:
+        try:
+            from ..shaders.compiler import try_compile
+            prog, err = try_compile(cut_fragment_source(fragment, spec),
+                                    'GLSL')
+        except Exception as exc:                                # noqa: BLE001
+            prog, err = True, str(exc)
+        if prog is None:
+            return ("is a text Halcyon's GLSL front-end will not compile "
+                    f'({str(err)[:160]})')
+    return None
+
 # the last pass: the finished picture into the target the viewport
 # blits, alpha sealed to one (the blit blends premultiplied) and the
 # worker's own scrub (np.nan_to_num) applied. One thing more than the
@@ -268,22 +605,9 @@ def zq_steps(depth_bits):
     return float((1 << max(2, bits)) - 1)
 
 
-def simulate_mesh_pass(name, content, uniforms, textures, width, height,
-                       state=None):
-    """An ids pass WITHOUT a driver: (H, W, 4) float32, what the target
-    holds afterwards.
-
-    The suite's fake device calls this for device.draw_mesh. It hands
-    core/raster the hardware's own inputs and nothing else -- the
-    batch's float32 positions, the matrix rows, the grid, the z steps
-    or the order texture, the cull state -- so a replayed frame on the
-    fake stands on the CPU's fill rules: the plumbing around the pass
-    (slots, substitutions, per-frame regeneration) is what the suite's
-    comparison then measures, to the bit where the arithmetic allows.
-    """
-    from ..core import raster
-    lin, painters = MESH_PROGRAMS[name]
-    state = dict(state or {})
+def _sim_inputs(name, content, uniforms, width, height):
+    """The hardware's inputs of one mesh pass as core/raster takes them:
+    (positions, triangles, triangle ids, matrix, snap, shift, yflip)."""
     pos = np.asarray(content['pos'], np.float32)
     tc = np.asarray(content['hal_tc'], np.float32)
     n = pos.shape[0] // 3
@@ -295,7 +619,40 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
     if (int(vw), int(vh)) != (int(width), int(height)):
         raise AssertionError(f'{name}: hal_view says {vw} x {vh}, the '
                              f'target is {width} x {height}')
-    yflip = float(uniforms.get('hal_yflip', 1.0))
+    return pos, tris, ids, vp, snap, shift, float(uniforms.get('hal_yflip',
+                                                               1.0))
+
+
+def _sim_bits(uniforms):
+    steps = float(uniforms['hal_zq'])
+    return 32 if steps <= 0.0 else int(round(np.log2(steps + 1.0)))
+
+
+def simulate_mesh_pass(name, content, uniforms, textures, width, height,
+                       state=None, held=None):
+    """An ids pass WITHOUT a driver: (H, W, 4) float32, what the target
+    holds afterwards.
+
+    The suite's fake device calls this for device.draw_mesh. It hands
+    core/raster the hardware's own inputs and nothing else -- the
+    batch's float32 positions, the matrix rows, the grid, the z steps
+    or the order texture, the cull state -- so a replayed frame on the
+    fake stands on the CPU's fill rules: the plumbing around the pass
+    (slots, substitutions, per-frame regeneration) is what the suite's
+    comparison then measures, to the bit where the arithmetic allows.
+
+    R257: `held` (a dict) is left holding what the target and its DEPTH
+    attachment hold after the pass, for the cut-out pass that follows it
+    into the same target (simulate_cut_pass): the picture before any
+    driver flip, and per pixel the depth the rasteriser kept ('z') and
+    the depth the stage wrote from it ('depth').
+    """
+    from ..core import raster
+    lin, painters = MESH_PROGRAMS[name]
+    state = dict(state or {})
+    pos, tris, ids, vp, snap, shift, yflip = _sim_inputs(
+        name, content, uniforms, width, height)
+    n = pos.shape[0] // 3
     cull = str(state.get('cull', 'NONE'))
     if cull != 'NONE' and (bool(state.get('front_cw', False))
                            != (yflip < 0.0)):
@@ -311,8 +668,7 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
         flat = np.where(key < 0.0, np.float32(np.inf), key).astype(
             np.float32)
     else:
-        steps = float(uniforms['hal_zq'])
-        bits = 32 if steps <= 0.0 else int(round(np.log2(steps + 1.0)))
+        bits = _sim_bits(uniforms)
     if n:
         raster.rasterize(pos, tris, vp, int(width), int(height), cull=cull,
                          snap=snap, depth_bits=bits, gbuf=gb,
@@ -332,9 +688,225 @@ def simulate_mesh_pass(name, content, uniforms, textures, width, height,
             rgb[:, :, 2] = 1.0 - gb.bary[:, :, 0] - gb.bary[:, :, 1]
         out[covered, :3] = rgb[covered]
         out[covered, 3] = ids[gb.tri[covered]].astype(np.float32)
+    if held is not None:
+        held.clear()
+        held.update(ids=out.copy(), yflip=yflip, cuts=not (lin or painters),
+                    z=np.where(covered, gb.depth, np.float32(np.inf)).astype(
+                        np.float32),
+                    depth=written_depth(gb.depth, covered), band=0)
     if yflip < 0.0:
         out = out[::-1]
     return np.ascontiguousarray(out, np.float32)
+
+
+def written_depth(zndc, covered):
+    """What the depth attachment holds after an ids pass, as float32: the
+    stage's own statements on the depth the rasteriser kept (`d = z / 2 +
+    1 / 2`, written halved), the clear's 1 where nothing drew. The z
+    steps are the CPU rasteriser's here, as everywhere on the fake."""
+    half = np.float32(0.5)
+    with np.errstate(invalid='ignore', over='ignore'):
+        d = np.asarray(zndc, np.float32) * half + half
+        g = np.clip(d * half, np.float32(0.0), np.float32(1.0))
+    return np.where(covered, g, np.float32(1.0)).astype(np.float32)
+
+
+def simulate_clear(uniforms, width, height, state=None, held=None):
+    """A mesh pass with no batch: the clear alone (a frame whose every
+    surface is a cut-out has no opaque triangle to draw first)."""
+    state = dict(state or {})
+    out = np.zeros((int(height), int(width), 4), np.float32)
+    out[:] = np.asarray(state.get('clear', (0.0, 0.0, 0.0, -1.0)),
+                        np.float32)
+    if held is not None:
+        held.clear()
+        shape = (int(height), int(width))
+        held.update(ids=out.copy(),
+                    yflip=float(uniforms.get('hal_yflip', 1.0)), cuts=True,
+                    z=np.full(shape, np.inf, np.float32),
+                    depth=np.ones(shape, np.float32), band=0)
+    return out
+
+
+def run_cut_fragment(fragment, spec, tri_ids, bary, uniforms, textures,
+                     zndc=None):
+    """The cut-out fragment stage of the fragments the rasteriser offers
+    (`tri_ids`, `bary` (n, 3), `zndc` their depth), through Halcyon's
+    GLSL front-end: (kept mask, Color (n, 4), the depth written (n,)).
+    Every push constant is the draw's own, every sampler the draw's own
+    texture, read as the frame passes' textures are read on the fake
+    (texel fetches; the samplers' filters are arithmetic in the text).
+    The depth arrives already on the frame's z steps (the CPU
+    rasteriser's rounding, as for the ids pass on the fake), so the
+    stage's own rounding is switched off for the run; `zndc` None runs
+    the depth statements on a placeholder."""
+    from ..core.texture import Texture
+    from ..shaders.compiler import try_compile
+    prog, err = try_compile(cut_fragment_source(fragment, spec), 'GLSL')
+    if prog is None:
+        raise AssertionError(f'the cut-out fragment does not compile: {err}')
+    n = int(np.asarray(tri_ids).shape[0])
+    zw = np.zeros((n, 2), np.float32)
+    zw[:, 1] = 1.0
+    if zndc is not None:
+        zw[:, 0] = np.asarray(zndc, np.float32)
+    u = {'hal_tid': np.asarray(tri_ids, np.float32),
+         'hal_b': np.ascontiguousarray(bary, np.float32), 'hal_zw': zw}
+    for key in ('floats', 'vec2', 'vec3', 'vec4'):
+        for nm in spec.get(key, ()):
+            v = np.asarray(uniforms[nm], np.float32)
+            u[nm] = np.full(n, float(v), np.float32) if v.ndim == 0 \
+                else np.tile(v[None, :], (n, 1))
+    if zndc is not None:
+        u['hal_zq'] = np.zeros(n, np.float32)
+    for nm in spec.get('samplers', ()):
+        pix = np.asarray(textures[nm], np.float32)
+        if pix.ndim == 2:
+            from .shade import RedTexture
+            u[nm] = RedTexture(pix)
+        else:
+            u[nm] = Texture(pix, colorspace='Non-Color', filt='NEAREST',
+                            wrap='EXTEND')
+    outs, discarded = prog.run(u, {}, n)
+    color = np.asarray(outs['Color'], np.float32).reshape(n, 4)
+    depth = np.asarray(outs['HalDepth'], np.float32).reshape(n, 4)[:, 0]
+    return ~np.asarray(discarded, bool).reshape(n), color, depth
+
+
+#: how near the tolerant limit (in the CPU's depth, -1..1) a cut-out's
+#: depth has to be before float32 rounding in the stage's own depth can
+#: decide the other way: the stage rounds d = z / 2 + 1 / 2 and d minus
+#: its offset (half a float32 step of d each, 6e-8 of z), the opaque
+#: stage rounds its own d, and core/raster rounds the limit twice -- 2.4e-7
+#: at the outside, 1.8e-7 the largest measured (docs-dev/r257). Two and a
+#: half z steps of a 24-bit buffer, a hundredth of a step of a 16-bit one
+CUT_BAND = 3e-7
+
+
+def simulate_cut_pass(name, fragment, spec, content, uniforms, textures,
+                      width, height, state, held):
+    """The cut-out pass WITHOUT a driver: (H, W, 4) float32, what the
+    target holds after it.
+
+    core/raster offers every fragment of the batch's triangles (no depth
+    test of its own, the draw's cull state, the frame's z steps) and the
+    fragment stage's OWN TEXT runs for each of them: what it discards is
+    the alpha test, what it writes is checked against the ids texel.
+    The depth then stands where the ids pass stands on the fake -- on
+    the CPU's rules, core/render._promote_clip's: a fragment is kept
+    nearer than the tolerant limit of the opaque depth, the nearest
+    wins, and of two at one depth the first drawn, which in a batch in
+    ascending id is the lowest triangle id.
+
+    The stage's own depth is not taken on trust for that: the hardware's
+    order is run beside it -- each fragment's written depth against the
+    depth the ids pass wrote, LESS, in draw order -- and wherever the
+    two disagree the fragments have to be within CUT_BAND of each other
+    or of the limit, the width of float32 rounding. A stage that writes
+    another depth than the section's opening describes fails here, in
+    every frame that has a cut-out near a surface. `held['band']` counts
+    the pixels the hardware's order would have given to another
+    triangle: what a card may still say of this frame.
+    """
+    from ..core import raster
+    state = dict(state or {})
+    if not state.get('keep'):
+        raise AssertionError(f'{name}: a cut-out pass draws on top of the '
+                             'ids pass (state keep)')
+    if not held or not held.get('cuts'):
+        raise AssertionError(f'{name}: no ids pass with a z-buffer of its '
+                             'own drew into this target first')
+    pos, tris, ids, vp, snap, shift, yflip = _sim_inputs(
+        name, content, uniforms, width, height)
+    if yflip != held['yflip']:
+        raise AssertionError(f'{name}: drawn under another orientation '
+                             'than the pass before it')
+    if ids.size > 1 and not bool((np.diff(ids) > 0).all()):
+        raise AssertionError(f'{name}: the batch is not in ascending '
+                             'triangle id (the tie rule is its order)')
+    W, H = int(width), int(height)
+    n = pos.shape[0] // 3
+    cull = str(state.get('cull', 'NONE'))
+    if cull != 'NONE' and (bool(state.get('front_cw', False))
+                           != (yflip < 0.0)):
+        cull = 'FRONT' if cull == 'BACK' else 'BACK'
+    fr = raster.FragmentList()
+    if n:
+        raster.rasterize(pos, tris, vp, W, H, cull=cull, snap=snap,
+                         depth_bits=_sim_bits(uniforms),
+                         gbuf=raster.GBuffer(W, H), frags=fr,
+                         depth_write=False, depth_test=False,
+                         opts=raster.RasterOpts(pixel_shift=shift))
+    px, py, tri, zz, bary, _front = fr.finish()
+    if px.size:
+        kept, color, wrote = run_cut_fragment(
+            fragment, spec, ids[tri], bary, uniforms, textures, zndc=zz)
+        want = np.empty((px.size, 4), np.float32)
+        want[:, 0] = bary[:, 0]
+        want[:, 1] = bary[:, 1]
+        want[:, 2] = 1.0 - bary[:, 0] - bary[:, 1]
+        want[:, 3] = ids[tri]
+        if not np.array_equal(color[kept], want[kept]):
+            raise AssertionError(f'{name}: the stage writes another texel '
+                                 'than the ids pass would')
+        pix = py.astype(np.int64) * W + px
+        zz = np.asarray(zz, np.float32)
+        lim = raster.abuf_depth_limit(held['z'])[py, px]
+        cpu = kept & (zz < lim)
+        hard = kept & (wrote < held['depth'][py, px])
+        # (the limit of an empty pixel is infinite: nothing is near it)
+        with np.errstate(invalid='ignore'):
+            near = np.abs(zz.astype(np.float64) - lim) <= CUT_BAND
+        odd = cpu != hard
+        if (odd & ~near).any():
+            i = int(np.flatnonzero(odd & ~near)[0])
+            raise AssertionError(
+                f'{name}: the depth the stage writes decides '
+                f'{int((odd & ~near).sum())} fragments otherwise than the '
+                f'tolerant limit (triangle {int(ids[tri[i]])} at z '
+                f'{float(zz[i]):.9g}, limit {float(lim[i]):.9g}: '
+                f"{'kept' if hard[i] else 'dropped'} by its own depth)")
+
+        def nearest(mask, depth):
+            """pixel -> (fragment index) of the nearest by `depth`, the
+            first drawn of equals."""
+            idx = np.flatnonzero(mask)
+            order = idx[np.lexsort((tri[idx], depth[idx], pix[idx]))]
+            first = np.ones(order.size, bool)
+            first[1:] = pix[order][1:] != pix[order][:-1]
+            return order[first]
+
+        win = nearest(cpu, zz)
+        hwin = nearest(hard, wrote)
+        # the two orders, pixel by pixel
+        mine = np.full(W * H, -1, np.int64)
+        theirs = np.full(W * H, -1, np.int64)
+        mine[pix[win]] = win
+        theirs[pix[hwin]] = hwin
+        both = (mine >= 0) & (theirs >= 0) & (mine != theirs)
+        doubt = np.zeros(W * H, bool)
+        doubt[pix[odd]] = True
+        if both.any():
+            a, b = mine[both], theirs[both]
+            apart = np.abs(zz[a].astype(np.float64) - zz[b]) > CUT_BAND
+            # (a fragment the two orders kept differently is its own
+            # explanation: the next one behind it may be anywhere)
+            apart &= ~doubt[np.flatnonzero(both)]
+            if apart.any():
+                i = int(np.flatnonzero(apart)[0])
+                raise AssertionError(
+                    f'{name}: the depth the stage writes orders '
+                    f'{int(apart.sum())} pixels otherwise than the '
+                    f'depth itself (triangles {int(ids[tri[a[i]]])} and '
+                    f'{int(ids[tri[b[i]]])})')
+        held['band'] = int(held.get('band', 0)) + int(
+            ((mine >= 0) != (theirs >= 0)).sum() + both.sum())
+        if win.size:
+            held['ids'][py[win], px[win]] = want[win]
+            held['z'][py[win], px[win]] = zz[win]
+            held['depth'][py[win], px[win]] = wrote[win]
+    out = held['ids'][::-1] if yflip < 0.0 else held['ids']
+    return np.ascontiguousarray(out, np.float32).copy()
 
 
 # --------------------------------------------------------- session verdicts
@@ -439,6 +1011,33 @@ class _Step:
         self.cam = 'hal_eye' in uniforms
 
 
+class _CutPass:
+    """R257: the cut-out pass of a motion frame -- its program
+    (cut_program's four), the triangles it draws (every punch-through
+    material that has a fragment to offer, in ascending id), what each
+    of those materials is in it, and once the driver has them the
+    shader, the batch and what the draw binds beside the ids pass's own
+    push constants."""
+
+    __slots__ = ('program', 'textures', 'tris', 'materials', 'shader',
+                 'batch', 'uniforms', 'samplers')
+
+    def __init__(self, program, textures, tris, materials):
+        self.program = program        # (name, vertex, fragment, spec)
+        self.textures = dict(textures or {})  # sampler -> prepared key
+        self.tris = tris              # triangle ids, ascending
+        #: [(material index, name, tested per fragment?, triangles)]
+        self.materials = list(materials)
+        self.shader = self.batch = None
+        self.uniforms = {}
+        self.samplers = {}
+
+    @property
+    def tested(self):
+        """The names of the materials whose alpha is tested per fragment."""
+        return [m[1] for m in self.materials if m[2]]
+
+
 class _Stub:
     """What plan_frame and the sky pass read of a G-buffer when no CPU
     G-buffer exists: no material is 'present' (the plan's hit test asks;
@@ -503,6 +1102,7 @@ class Kit:
         self.ids = None               # the hardware G-buffer target
         self.lin = None               # ... its screen-linear twin (affine)
         self.progs = {}               # 'ids' / 'lin' -> (shader, batch)
+        self.cut = None               # R257: the cut-out pass (_CutPass)
         self.present = None
         self.atlas_keys = {}
         self.pass_sig = ()
@@ -516,7 +1116,8 @@ class Kit:
         self.slow = 0                 # motion frames past SLOW_FRAME_MS, running
         self.ntris = 0                # the scene's triangle count
         self.at = None                # where the last draw was: 'prep' |
-        #                               'mesh' | 'steps' (None: never ran)
+        #                               'mesh' | 'cut' | 'steps' (None:
+        #                               never ran)
         self.scope = None             # what a failed trial was a verdict on
         self.check = None             # (step index, pixels, final pixels)
         self.cpu_ids = None           # the refine's packed ids, for the trial
@@ -542,6 +1143,7 @@ class Kit:
             device.bury_screen(tex)
         self.vstatic = {}
         self.steps = []
+        self.cut = None
         self.check = self.cpu_ids = None
         self.dead = self.dead or 'released'
 
@@ -606,6 +1208,21 @@ class Kit:
         self.at = 'mesh'
         shader, batch = self.progs['ids']
         device.draw_mesh(shader, batch, uni, samplers, self.ids, state)
+        if self.cut is not None:
+            # R257: the punch-through materials, on top of the opaque
+            # triangles and under the one depth buffer -- never culled
+            # (the clip stage rasterises them with cull NONE), each
+            # fragment by its own material's alpha test. A failure here
+            # is the cut-out pass's, not the geometry door's: the ids
+            # pass has drawn
+            self.at = 'cut'
+            cut = self.cut
+            device.draw_mesh(cut.shader, cut.batch,
+                             dict(uni, **cut.uniforms), cut.samplers,
+                             self.ids, {'cull': 'NONE',
+                                        'front_cw': bool(front_cw),
+                                        'keep': True})
+            self.at = 'mesh'
         lin_tex = None
         if self.lin is not None:
             shader, batch = self.progs['lin']
@@ -794,8 +1411,12 @@ def _why_not_resident(sh, st):
     return 'the frame left the GPU after shading'
 
 
-def _frame_refusal(sh, ra, st, frame_last, chain_last):
-    """Why this FRAME is not one the hardware can redraw, or None."""
+def _frame_refusal(sh, ra, st, frame_last, chain_last, cl=None):
+    """Why this FRAME is not one the hardware can redraw, or None.
+
+    `cl` is the frame's 'clip' mark (core/render._clip_mark), when the
+    punch-through stage ran: which of the see-through triangles it took
+    into the z-pass, and what it left on the blend road."""
     if ra.get('band') is not None or ra.get('rect') is not None \
             or sh.get('region') is not None:
         return 'a render region'
@@ -807,17 +1428,40 @@ def _frame_refusal(sh, ra, st, frame_last, chain_last):
     if ra.get('overdraw'):
         return 'the Overdraw pass'
     if int(ra.get('see_through', 0)):
-        names = ''
-        try:
-            from ..core.render import LAST_SPLIT
-            rs = LAST_SPLIT.get('reasons') or {}
-            if rs:
-                names = ' (' + ', '.join(sorted(rs)[:3]) \
-                    + (', ...' if len(rs) > 3 else '') + ')'
-        except Exception:                                       # noqa: BLE001
-            pass
-        return ('see-through surfaces' + names + ': their layers are '
-                'sorted on the CPU')
+        # R257: a see-through surface is one of two things. A LAYER is
+        # sorted and composited on the CPU, fragment list by fragment
+        # list -- nothing a draw list replays. A CUT-OUT is no layer:
+        # the punch-through stage resolved it in the z-pass, and the
+        # geometry pass draws it with an alpha test of its own (the
+        # section above cut_program). The stage's own partition says
+        # which is which; a frame it left one layer in is declined, and
+        # the materials named are the ones on the blend road
+        if cl is None or int(cl.get('blend', 1)):
+            names = ''
+            try:
+                if cl is not None:
+                    rs = list(cl.get('blend_names') or ())
+                else:
+                    from ..core.render import LAST_SPLIT
+                    rs = sorted(LAST_SPLIT.get('reasons') or {})
+                if rs:
+                    names = ' (' + ', '.join(sorted(rs)[:3]) \
+                        + (', ...' if len(rs) > 3 else '') + ')'
+            except Exception:                                   # noqa: BLE001
+                pass
+            return ('see-through surfaces' + names + ': their layers are '
+                    'sorted on the CPU')
+        if ra.get('painters') is not None:
+            # every fragment of a polygon carries the polygon's ONE
+            # depth there, as a rank in the order texture: the tolerant
+            # limit a cut-out is kept against has no place in a rank
+            return ("cut-outs under Painter's algorithm (the punch-through "
+                    "limit is a depth, the hardware pass draws ranks)")
+        if bool(ra.get('lin')):
+            # (the stage refuses every plan under affine texturing, so
+            # no frame reaches this; the fence is here for the day it
+            # does not)
+            return 'cut-outs under affine texturing'
     opts = ra.get('opts')
     if opts is not None:
         if bool(getattr(opts, 'reject', False)):
@@ -912,6 +1556,164 @@ def _cpu_shade_reason():
     return f'{base}: {why}'
 
 
+def _subset_key(subset):
+    """A triangle subset's part of a batch key: 'all', or its size and a
+    strided sum of its ids."""
+    if subset is None:
+        return 'all'
+    return (int(np.asarray(subset).size),
+            int(np.asarray(subset)[::17].astype(np.int64).sum()))
+
+
+def _batch_builder(mesh, subset):
+    """The build() of one triangle batch (device.mesh_batch calls it on
+    a miss): three vertices a triangle in ascending id order, each with
+    its position and (triangle id, corner)."""
+    def _batch_arrays():
+        tris = np.asarray(mesh.tris, np.int32)
+        if subset is not None:
+            ids = np.asarray(subset, np.int64)
+            tris = tris[ids]
+        else:
+            ids = np.arange(tris.shape[0], dtype=np.int64)
+        n = int(tris.shape[0])
+        pos = np.ascontiguousarray(
+            np.asarray(mesh.verts, np.float32)[tris.reshape(-1)])
+        tc = np.empty((n * 3, 2), np.float32)
+        tc[:, 0] = np.repeat(ids, 3)
+        tc[:, 1] = np.tile(np.array([0.0, 1.0, 2.0], np.float32), n)
+        return {'pos': pos, 'hal_tc': tc}
+    return _batch_arrays
+
+
+def _cut_plans(job, cl):
+    """R257: the cut-out pass of a recorded frame, as TEXT -- a _CutPass,
+    or None when no punch-through material has a fragment to offer --
+    from the frame's 'clip' mark (which triangles the stage rasterised,
+    and by which plan). Nothing here touches the driver.
+
+    A material whose socket is not linked is decided once, by the
+    stage's own statements on the one value: it is drawn whole (no test)
+    or it is not in the pass. A linked one gets an arm of the pass's
+    program. Raises _Refuse naming the first material whose alpha test a
+    geometry pass cannot run, or the pass when the materials together
+    are more than one program carries -- the frame then navigates on
+    drafts, as before this round."""
+    tris = None if not cl else cl.get('tris')
+    if tris is None or not np.asarray(tris).size:
+        return None
+    from . import material as GM
+    from . import shade as GS
+    mesh = job.scene.mesh
+    mats = job.scene.materials
+    tris = np.asarray(tris, np.int64)
+    # the triangle's own material index, as the stage's fragment test
+    # reads it (a triangle no plan claims draws nothing there either)
+    raw = np.asarray(mesh.mat_index)[tris] if mesh.mat_index is not None \
+        else np.zeros(tris.size, np.int64)
+    at = float(cl.get('alpha_threshold', 0.0))
+    consts = None
+    tests, drawn, said = [], [], []
+    for mi, (kind, nd, extra, thr) in sorted((cl.get('plans') or {}).items()):
+        sub = tris[raw == mi]
+        if not sub.size:
+            continue
+        mat = mats[mi] if 0 <= mi < len(mats) else None
+        name = str(getattr(mat, 'name', None) or f'material {mi}')
+        principled = kind == 'node' and (nd or {}).get('bl_idname') \
+            == 'ShaderNodeBsdfPrincipled'
+        const = None
+        if kind == 'const':
+            const = float(extra)
+        else:
+            sock = GM._socket(nd, str(extra))
+            if sock is None or not sock.get('link'):
+                # what ev.input reads from the socket as it stands
+                const = float(GM._pb_const(nd, str(extra)))
+        if const is not None:
+            if cut_keeps_constant(const, principled, at, thr):
+                drawn.append(sub)
+                said.append((int(mi), name, False, int(sub.size)))
+            continue                  # (else: no fragment of it passes)
+        if consts is None:
+            consts = GS.chain_consts(job)
+        parts, why = GM.assemble_cutout(
+            getattr(mat, 'graph', None), nd, str(extra), consts,
+            textures=job.textures, programs=getattr(mat, 'programs', None))
+        if parts is None:
+            raise _Refuse(f"cut-out '{name}': {why}")
+        test = (int(mi), parts, principled, at, thr)
+        # the material's test on its own first, so a chain a geometry
+        # pass cannot carry is declined by the material's name
+        why = cut_refusal(*cut_program([test])[:4],
+                          max_samplers=consts['max_samplers'])
+        if why:
+            raise _Refuse(f"cut-out '{name}': its alpha test {why}")
+        tests.append(test)
+        drawn.append(sub)
+        said.append((int(mi), name, True, int(sub.size)))
+    if not drawn:
+        return None
+    whole = any(not m[2] for m in said)
+    name, vert, frag, spec, textures = cut_program(tests, others=whole)
+    if tests and (whole or len(tests) > 1):
+        why = cut_refusal(name, vert, frag, spec,
+                          max_samplers=consts['max_samplers'])
+        if why:
+            raise _Refuse(f'the cut-out pass of {len(said)} materials '
+                          f'{why}')
+    return _CutPass((name, vert, frag, spec), textures,
+                    np.sort(np.concatenate(drawn)), said)
+
+
+def _arm_cuts(kit, cut, mesh, mkey):
+    """The driver's side of the cut-out pass: its program compiled, its
+    triangles as one batch in ascending id, and what the draw binds --
+    the attribute atlas and the triangle texel the frame passes read
+    (the same cached uploads, by the same keys) and the images the alpha
+    chains sample. Returns None, or why the frame takes the standard
+    road: a refusal here is about ONE generated program, never about
+    the geometry door, so it ends nothing for the session."""
+    from . import gbuffer as GB
+    from . import shade as GS
+    job = kit.job
+    pname, vert, frag, spec = cut.program
+    shader, err = device.compile_mesh(pname, vert, frag, spec)
+    if shader is None:
+        names = ', '.join(cut.tested[:3]) + (', ...' if len(cut.tested) > 3
+                                             else '')
+        return ('the cut-out pass' + (f' ({names})' if names else '')
+                + f': the driver refused its program ({err})')
+    try:
+        batch = device.mesh_batch(
+            shader, ('rt', 'cut') + tuple(mkey) + (_subset_key(cut.tris),),
+            _batch_builder(mesh, cut.tris))
+    except Exception as exc:                                    # noqa: BLE001
+        return (f'the cut-out triangle batch could not be built '
+                f'({type(exc).__name__}: {exc})')
+    uni, samp = {}, {}
+    if 'hal_gb_attrs' in spec['samplers']:
+        samp['hal_gb_attrs'] = device.upload_cached(
+            ('gb_attrs',) + tuple(mkey),
+            lambda: GB.pack_attributes(mesh, respect_smooth=True)[0])
+        uni['hal_attr_side'] = float(int(samp['hal_gb_attrs'].width))
+        uni['hal_slot_count'] = float(GB.SLOTS)
+    if 'hal_gb_tris' in spec['samplers']:
+        samp['hal_gb_tris'] = device.upload_cached(
+            ('gb_tris',) + tuple(mkey), lambda: GB.pack_tri_data(mesh)[0])
+        uni['hal_tri_side'] = float(int(samp['hal_gb_tris'].width))
+    if cut.textures:
+        binds = {'textures': dict(cut.textures)}
+        got = GS._gather_pass_textures([binds], job.textures,
+                                       device.upload_cached)
+        for sname in cut.textures:
+            samp[sname] = got[(id(binds), sname)]
+    cut.shader, cut.batch = shader, batch
+    cut.uniforms, cut.samplers = uni, samp
+    kit.cut = cut
+    return None
+
+
 def build(rec, frame_last=None, chain_last=None):
     """A Kit from a finished frame's device record: (kit, None), or
     (None, why) -- the name of the first thing in the frame the hardware
@@ -927,7 +1729,8 @@ def build(rec, frame_last=None, chain_last=None):
               'program raised:\n' + traceback.format_exc())
         kit, why = None, f'{type(exc).__name__}: {exc}'
     if kit is None:
-        LAST.update(status='refused', why=str(why), passes=0, skipped=())
+        LAST.update(status='refused', why=str(why), passes=0, skipped=(),
+                    cutouts=0)
     return kit, why
 
 
@@ -941,9 +1744,16 @@ def _build(rec, frame_last, chain_last):
         return None, 'the frame has no camera raster on record'
     job = sh['job']
     st = job.settings
-    why = _frame_refusal(sh, ra, st, frame_last, chain_last)
+    cl = rec.meta.get('clip')
+    why = _frame_refusal(sh, ra, st, frame_last, chain_last, cl)
     if why:
         return None, why
+    # R257: the cut-out pass, as text -- before anything is asked of
+    # the driver, and before the frame's structure is named: a material
+    # whose alpha test a geometry pass cannot run refuses the frame here
+    # (_Refuse, by the material's name), and the program's name is part
+    # of the structure the session's verdicts are kept under
+    cut = _cut_plans(job, cl)
     W, H = int(sh['width']), int(sh['height'])
     kit = Kit()
     kit.width, kit.height = W, H
@@ -1046,6 +1856,10 @@ def _build(rec, frame_last, chain_last):
     kit.sig = (tuple(sig), kit.raster['cull'],
                kit.raster['painters'] is not None, kit.raster['lin'],
                kit.skipped)
+    if cut is not None:
+        # (a frame without cut-outs keeps the structure name it had)
+        kit.sig += ((cut.program[0],) + tuple(
+            (m[0], bool(m[2])) for m in cut.materials),)
     refused = _session()['refused'].get(kit.sig)
     if refused:
         return None, refused
@@ -1103,24 +1917,8 @@ def _build(rec, frame_last, chain_last):
     mesh = job.scene.mesh
     subset = kit.raster['subset']
     mkey = GS._mesh_key(mesh)
-    skey = 'all' if subset is None else (
-        int(np.asarray(subset).size),
-        int(np.asarray(subset)[::17].astype(np.int64).sum()))
-
-    def _batch_arrays():
-        tris = np.asarray(mesh.tris, np.int32)
-        if subset is not None:
-            ids = np.asarray(subset, np.int64)
-            tris = tris[ids]
-        else:
-            ids = np.arange(tris.shape[0], dtype=np.int64)
-        n = int(tris.shape[0])
-        pos = np.ascontiguousarray(
-            np.asarray(mesh.verts, np.float32)[tris.reshape(-1)])
-        tc = np.empty((n * 3, 2), np.float32)
-        tc[:, 0] = np.repeat(ids, 3)
-        tc[:, 1] = np.tile(np.array([0.0, 1.0, 2.0], np.float32), n)
-        return {'pos': pos, 'hal_tc': tc}
+    skey = _subset_key(subset)
+    _batch_arrays = _batch_builder(mesh, subset)
 
     painters = kit.raster['painters'] is not None
     for tag, lin in (('ids', False), ('lin', True)):
@@ -1132,14 +1930,25 @@ def _build(rec, frame_last, chain_last):
             _session()['dead'] = (f'the driver refused the geometry pass '
                                   f'({err})')
             return None, _session()['dead']
-        try:
-            batch = device.mesh_batch(shader, ('rt', pname) + tuple(mkey)
-                                      + (skey,), _batch_arrays)
-        except Exception as exc:                                # noqa: BLE001
-            _session()['dead'] = (f'the triangle batch could not be built '
-                                  f'({type(exc).__name__}: {exc})')
-            return None, _session()['dead']
+        batch = None
+        if subset is None or np.asarray(subset).size:
+            try:
+                batch = device.mesh_batch(
+                    shader, ('rt', pname) + tuple(mkey) + (skey,),
+                    _batch_arrays)
+            except Exception as exc:                            # noqa: BLE001
+                _session()['dead'] = (
+                    f'the triangle batch could not be built '
+                    f'({type(exc).__name__}: {exc})')
+                return None, _session()['dead']
+        # (R257: no opaque triangle at all -- every surface a cut-out,
+        # or a volume's container -- is no batch: the pass is its clear.
+        # A vertex buffer of nothing is not a thing to ask a driver for)
         kit.progs[tag] = (shader, batch)
+    if cut is not None:
+        why = _arm_cuts(kit, cut, mesh, mkey)
+        if why:
+            return None, why
     kit.present, err = device.compile_dynamic('HAL_RT_PRESENT', PRESENT,
                                               _PRESENT_SPEC)
     if kit.present is None:
@@ -1297,6 +2106,11 @@ def _calibrate(kit, out):
                 line = str(info).splitlines()[0]
                 if kit.at == 'mesh':
                     return 'door', f'the geometry pass failed ({line})'
+                if kit.at == 'cut':
+                    # R257: the ids pass drew and a cut-out's pass did
+                    # not -- one generated program on this driver, a
+                    # verdict on this frame structure and nothing wider
+                    return 'frame', f'the cut-out pass failed ({line})'
                 return 'frame', (f'the frame could not be prepared for '
                                  f'the hardware ({line})')
             share, gap = _ids_share(info['ids'], cpu)
@@ -1451,6 +2265,11 @@ def refuse(kit, why, slow=False):
     LAST.update(status='refused', why=str(why))
 
 
+def _cutouts(kit):
+    """How many cut-out materials a kit's geometry pass draws."""
+    return 0 if kit.cut is None else len(kit.cut.materials)
+
+
 def arm(rec, frame_last, chain_last, out, prior=None):
     """Everything the worker does with a finished refine's record: audit
     the kit that drew the motion before it, or build and try a new one.
@@ -1473,7 +2292,7 @@ def arm(rec, frame_last, chain_last, out, prior=None):
                 return None, why
         prior.frames = 0
         LAST.update(status='armed', why='', passes=len(prior.steps),
-                    skipped=prior.skipped)
+                    skipped=prior.skipped, cutouts=_cutouts(prior))
         return prior, None
     kit, why = build(rec, frame_last, chain_last)
     if kit is None:
@@ -1499,6 +2318,13 @@ def arm(rec, frame_last, chain_last, out, prior=None):
     if kit.skipped:
         _say('real-time navigation: motion frames leave out '
              + ', '.join(kit.skipped) + ' (the frame at rest has them)')
+    if kit.cut is not None:
+        # R257: said once per scene of cut-outs -- which road cut the
+        # holes is the first thing a report about them has to say
+        n = len(kit.cut.materials)
+        _say(f"real-time navigation: {n} cut-out material"
+             f"{'s' if n != 1 else ''} drawn by the geometry pass "
+             f'({len(kit.cut.tested)} with an alpha test per fragment)')
     LAST.update(status='armed', why='', passes=len(kit.steps),
-                skipped=kit.skipped)
+                skipped=kit.skipped, cutouts=_cutouts(kit))
     return kit, None

@@ -4,6 +4,283 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 ---
 
+## [1.95.0] — 2026-12-28
+
+### Alpha cut-outs navigate in real time (R257)
+
+- **What was asked.** "Let a frame with **alpha cut-outs** arm Halcyon's
+  Real-Time Navigation. Since 1.94.0 (R256) a Principled BSDF's cut-out
+  (Alpha Mode: Clip) shades on the GPU device at F12 and at rest, but
+  `gpu/realtime.py` still declines the frame while the view moves, by name:
+  `see-through surfaces (...): their layers are sorted on the CPU`. A Halcyon
+  Shader's cut-out is declined the same way. The holes are decided by an
+  alpha-tested raster on the CPU [...], and the hardware G-buffer draw the
+  real-time road replays has no alpha test." To build: "An alpha test in the
+  hardware geometry pass for materials on the clip road, so the recorded
+  passes read a G-buffer whose holes are the ones `_promote_clip` would cut
+  at the new camera: the alpha chain the layer pass already emits, the
+  material's Clip Threshold and the global Alpha Threshold, per fragment with
+  `discard`. For a Principled BSDF test the value the shading law tests.
+  Blended (Alpha Mode: Blend) materials are layers sorted on the CPU: keep
+  those declined by name unless the road can draw them exactly." The rule of
+  the house: the GPU device draws the CPU device's picture or refuses by
+  name; when unsure, keep the refusal.
+- **What was done.** The geometry pass has its alpha test. After the opaque
+  triangles, every cut-out triangle of the frame is drawn into the same
+  G-buffer target and under the same depth buffer by one more pass, whose
+  fragment stage looks up the triangle's material, evaluates that
+  material's alpha, applies the tests the CPU's cut-out stage applies, in
+  its order, and discards what fails. A frame whose see-through surfaces are
+  all cut-outs arms; a frame with one blended layer in it is declined as
+  before, and the line now names the blended materials only. The first
+  version of the pass drew a pass per material; an independent review found
+  that it gave a pixel two cut-out materials reach at one depth to the wrong
+  one, and it was rebuilt as one pass before this release ("Found on the
+  way, and fixed"). The write-up, with every table, is
+  `docs-dev/r257/cutouts.md`; the tests are `tests/test_r257_cutouts.py`
+  (25 tests), registered in `tests/run_all.py`, and every one of them fails
+  on 1.94.0.
+- **How to read this.** "Arms" and "the standard road's frame" below mean:
+  on the suite's fake device, a kit built from a finished frame draws the
+  scene under another camera, and that picture is compared with the frame
+  the standard road renders there. **Neither Blender nor a graphics card was
+  available to this round, as to the last two: all of it has run on the
+  simulator behind `tests/fakedevice` only, and not one line of it on a
+  driver.** The fake hands the CPU rasteriser the hardware's own inputs,
+  runs the new fragment stage's own GLSL, through Halcyon's front-end, for
+  every fragment the rasteriser offers, and holds the depth that stage
+  writes to the CPU's rule on every draw; what a card's own rasteriser and
+  depth buffer make of it is under "Not right yet". One thing beyond the
+  simulator did judge the new shaders, as text: the Khronos reference
+  compiler (glslang 15.1.0, the engine's optional strict gate) compiled and
+  linked every geometry program as desktop GLSL 4.30. That is a compile, not
+  a draw.
+
+#### Real-Time Navigation: what arms now
+
+- **A scene of cut-outs**, under Transparency: Sorted and A-Buffer. The test
+  scene has eight materials: an opaque floor; a ball with a Principled BSDF
+  whose Alpha is an image's alpha; a box with a Halcyon Shader whose Opacity
+  is an image's alpha; a Principled BSDF at a constant Alpha 0.7 and a
+  Halcyon Shader at a constant Opacity 0.8 (both there, whole); a card lying
+  exactly on the floor; a material without a node tree at Opacity 0.6; and a
+  Principled BSDF at Alpha 0.3, which is absent. All with Alpha: Clip
+  (Punch-Through). Its moving frame at another camera is the standard
+  road's, the same bits, in both modes.
+- **Both thresholds.** The material's Clip Threshold at 0.2, 0.5, 0.6 and
+  0.8, and the global Alpha Threshold at 0.3 and 0.75 over them: the same
+  bits each time. The global one is applied first, as the CPU applies it
+  (below it the alpha is zero), then the material's own.
+- **What the alpha may be made of.** An image's alpha, unfiltered, Linear, or
+  through the N64's three-point filter; a painted layer's alpha (Color
+  Attribute); Math nodes over any of them; Generated, Object and UV
+  coordinates; a constant. A Blend material whose alpha provably says 0 or 1
+  (a Greater Than node) rides the same road, as it does at F12.
+- **The frame's own dials reach the new pass**: backface culling (the
+  cut-outs are never culled, as on the CPU), a 16-bit and a 32-bit
+  z-buffer, vertex snap, the Direct3D pixel centre, fog, Shading Rate Vertex
+  and Face, ray-traced shadows, ordered dither.
+- **Two cut-outs at one depth** go to the lowest triangle, as on the CPU:
+  decals on one plane at any Z-Buffer Bits, and at 16 bits any two cut-out
+  layers inside one z step. Tested with the materials in the opposite order
+  to the triangles, drawn whole and tested per fragment, at 16 and 24 bits.
+- **A frame with no opaque surface at all** (every material a cut-out) arms
+  too.
+- **44 looks in all**, each the same bits as the standard road's frame at
+  the other camera, on a hardware G-buffer that holds the CPU's triangle on
+  every pixel. The comparison is equality, not a share of pixels.
+- **Fragment for fragment.** At the other camera the CPU's cut-out stage was
+  asked 14,204 fragments across four looks; the new fragment stage keeps
+  exactly the ones it kept.
+- **Procedural cut-outs.** Every pattern node the engine has, and ten other
+  nodes, were each put behind a cut-out's alpha: 34 navigate with the same
+  bits as the standard road's frame (a wire mesh from the Wireframe node in
+  world units and a value per object among them) and 10 are declined by
+  name (six that move with the clock, four that read the view direction).
+  None drew another picture.
+- **The viewport loop.** A moving view over the scene is a slice drawn by
+  the hardware, not a draft; at rest the refine replaces it, and the moving
+  frame was that refine, the same bits.
+- **What it costs.** Nothing per pixel on the CPU: a moving frame's CPU side
+  is 1.3 to 1.5 ms on the test scene with the cut-out pass and 1.4 to
+  1.5 ms without it. The pass itself is the card's time, which this round
+  could not measure.
+
+#### What still navigates on drafts, by name
+
+- **Blended layers.** Alpha: Blend with an alpha that is not provably 0 or
+  1, a constant Opacity below one, Clip + Blend (its lower half is a layer),
+  a Clip material whose alpha cannot be lifted out of its tree (Edge
+  Opacity), and every cut-out under affine texturing (the CPU keeps those as
+  layers too). The line is the one 1.93 wrote, `see-through surfaces (...):
+  their layers are sorted on the CPU`, and since this release it names the
+  materials that are layers, never the cut-outs beside them.
+- **Cut-outs under Painter's algorithm.** The hardware pass draws a rank per
+  polygon there, and the limit a cut-out is kept against is a depth.
+- **A cut-out whose alpha a geometry pass cannot evaluate**, by the
+  material's name and the reason: an image the CPU filters by its screen
+  footprint (Trilinear, Summed-Area, the mip level roads); Window
+  coordinates, a per-frame value (a pattern that moves with the clock), the
+  view direction (Layer Weight, Fresnel, Backfacing), a Bump or a coded
+  shader behind the alpha; a vector output wired into the alpha socket (the
+  CPU reads the mean of its components, a cast their luminance); a node
+  without a GLSL emitter.
+- **More cut-out images than one pass binds.** The cut-out materials of a
+  frame share one program, so their images share its textures: as many as
+  the driver says it binds in one pass (sixteen at the least, more on most
+  cards), two of them the pass's own tables. Materials that sample one image
+  through one filter share a texture. Past the limit the line is `the
+  cut-out pass of N materials binds M textures in one pass, the driver K`.
+- **Everything 1.93 and 1.94 already declined**, unchanged.
+
+#### The strict gate
+
+- **`tests/glsl_strict.py` covers the real-time road's geometry passes
+  now.** That tool hands the engine's shaders to glslang, the Khronos
+  reference compiler; it is a release gate and not a suite member, because
+  no CI runner ships the compiler. 1.93's four ids programs had never been
+  through it. They and this release's cut-out programs are compiled as the
+  unit Blender's CreateInfo makes of them and linked, vertex stage with
+  fragment stage: 44 programs (the four ids programs, the program for a
+  pass of constant cut-outs, and 39 generated ones, one for each of 39 test
+  scenes; seven more scenes are declined by name and build none), every one
+  accepted by glslang 15.1.0 as desktop GLSL 4.30. The whole gate passes on
+  this release, 611 distinct shader texts where 1.94.0 has 567.
+- A text Halcyon's own front-end will not compile, a function defined
+  twice, a name nothing declares and more textures than the driver binds are
+  refused before any driver is asked, by the material's name or, where it is
+  the materials together, by the pass: the walls every generated frame pass
+  already stands behind.
+
+#### Found on the way, and fixed
+
+- **By review, before release: two cut-out materials at one depth.** The
+  first version drew a pass for each cut-out material, in material order.
+  Where two cut-outs reach a pixel at exactly one depth the CPU keeps the
+  lowest triangle; a card keeps the first drawn, which across two passes was
+  the lower material index, and material order is not triangle order. An
+  independent review built the case: two overlapping cards on one plane
+  whose triangles come in the opposite order to their materials armed, and
+  the hardware G-buffer held the wrong card on 60 of 4,800 pixels at 16
+  Z-Buffer Bits, 18 at 24 and 6 at 32. The first-use trial does not fence
+  that (it allows 2 %, at one camera). The pass is now ONE draw of every
+  cut-out triangle in ascending triangle order, by one program that selects
+  the test by the triangle's material, so the first drawn of equals is the
+  lowest triangle across materials too. Those scenes are the same bits now
+  and are in the suite. The price is the texture limit above.
+- **By the same review:** the first version's batch cache grew with every
+  edit of a threshold (its per-material batches were never evicted while
+  the mesh stood). They are gone with the per-material passes; the cache is
+  1.93's, unchanged, and a test edits a cut-out program twelve times and
+  counts. A frame with no opaque triangle no longer asks the driver for a
+  batch of no vertices. And the suite's own comparison was a 2 % share where
+  it claimed the same bits; it is equality now, and the fake device checks
+  the depth the new stage writes on every draw instead of in one sweep.
+- **In this round's own pass: the third barycentric.** The first version
+  interpolated the alpha's inputs with the third barycentric rebuilt as
+  `1 - b0 - b1`, the way the G-buffer texel stores it. The CPU's cut-out
+  stage interpolates with the one the rasteriser computed. The two differ by
+  one float step, which is a different texel where a coordinate sits exactly
+  on a texel edge: two pixels of the test scene under vertex snap went the
+  other way. The pass now interpolates with the rasteriser's own three, and
+  those frames are the same bits.
+- **The README carried two unfilled placeholders since 1.94.0**
+  (`@@CHECKS@@`, twice, and `@@FRAMES@@`). The frame count is 1.94.0's own
+  figure from its entry here (248); the check count is this release's,
+  counted as described under "The suite" below.
+
+#### What changes when you update
+
+- **Pictures on Device: CPU: nothing.** The CPU device is not touched.
+- **Pictures on Device: GPU, at F12 and at rest: nothing.** 117 frames (39
+  looks, the GPU device at two cameras and the CPU device) are the same bits
+  on 1.94.0 and on this release, and the GLSL of every frame pass in them is
+  the same text.
+- **A rendered viewport over cut-outs, while it moves**, is drawn by the
+  card at the resting frame's size where it fell to drafts, under
+  Transparency: Sorted and A-Buffer with Device: GPU. The first such frame
+  of a scene is tried against the CPU's picture before any moving frame is
+  shown, as every real-time frame has been since 1.93; a card that cuts other
+  holes than the CPU is refused by name and the viewport navigates on
+  drafts, as it did before this release.
+- **A cut-out still needs Alpha: Clip (Punch-Through)** on the material. At
+  Blend the alpha is layers, and layers navigate on drafts.
+- **No setting is new**, and no file changes meaning. The console says once
+  per scene how many cut-out materials the geometry pass draws.
+
+#### Not right yet
+
+- **Nothing here has run on a driver**, and this round adds what the last
+  two did not: a second kind of geometry pass, with a generated fragment
+  stage, `discard`, a branch on the triangle's material, and a second pass
+  into one depth buffer. What a card can still say, each of which the
+  first-use trial is there to catch:
+  - *the depth at the edge of the tolerance.* A cut-out is kept where it is
+    nearer than the CPU's tolerant limit of the opaque depth (so a shell
+    lying on a skin, or a card on a floor, is kept). The pass gets that
+    from one LESS test by writing the cut-out's depth nearer by the
+    tolerance, in float32. Measured on the stage's own text: at 16 Z-Buffer
+    Bits its verdict is the CPU's at every step of the buffer but the near
+    plane's own. At 24 it differs at one z step, the last the CPU tolerates
+    (the 32nd behind the surface, typically): there the stage drops the
+    cut-out at about a third of all depths, so the card's tolerance is one
+    step shorter than the CPU's, never more. At 32 (no z steps) a decision
+    within 3e-7 of the limit can go either way (one in ten did). In a
+    picture that is the fringe of a decal that z-fights its wall under
+    vertex snap: 1 pixel of 4,800 in the test scene. The suite's fake
+    counts those pixels on every draw and refuses a stage whose depth
+    disagrees with the CPU's rule anywhere else.
+  - *the z steps themselves, at 22 to 24 bits.* Seen while measuring the
+    above, and 1.93's, not this release's: the geometry pass rounds its
+    depth to the frame's z steps with a float32 statement that lands one
+    step from the CPU's for most depths at 24 Z-Buffer Bits (two in three
+    beyond twice the near plane; 0.2 % at 16). Both geometry passes use it,
+    so they agree with each other, and the fake stands on the CPU's steps.
+    Not changed here: it is the opaque pass's statement. The rounding the
+    CPU uses (`roundEven`, which the post stages already carry) would be a
+    one-statement change to both passes, for a round of its own.
+  - *two surfaces on one plane with no z steps (32 bits).* Which is nearer
+    at a pixel is the rounding of the interpolation, the CPU's or the
+    card's; for cut-outs as for opaque surfaces since 1.93.
+  - *the fill.* As for every real-time frame, a silhouette pixel is the
+    driver's to decide, and a hole's edge is now a silhouette: where a
+    coordinate sits on a texel edge, the card's own interpolation picks the
+    texel.
+  - *the door.* The pass relies on the offscreen keeping its depth between
+    two binds and on a pass that clears nothing. That was read in Blender's
+    source on its main branch (a Python offscreen always has a depth
+    attachment, a 32-bit float one there, and binding it clears nothing;
+    the write-up names the files and the one body that was not read), not
+    run.
+- **More cut-out images than one pass binds** keep a frame on drafts (see
+  above). Splitting the pass would need a rule that keeps the order of the
+  triangles.
+- **Blended layers keep a viewport on drafts** while it moves. Drawing them
+  exactly would mean sorting and compositing fragment lists on the card.
+- **Cut-outs under Painter's algorithm and under affine texturing**, and a
+  cut-out whose image is filtered by its footprint, keep the draft road.
+- **A driver that refuses the cut-out program** takes that frame to the
+  draft road by the names of the materials it tests; it is not asked again
+  in the session.
+- **Blender's exporter was not run.** The test materials are written the way
+  `export.py` writes them.
+
+#### The suite
+
+- `python3 -m halcyon.tests.run_all`, on the unchanged 1.94.0 tree and on
+  this one, each run alone in this container and the checks compared line
+  by line: 15,933 checks pass and 32 FAIL lines are printed before (each
+  the `halcyon-1.89.0.zip` no fresh container has beside the package),
+  16,561 pass and the same 32 lines are printed after, in the same order.
+  Two checks are gone: the pin of the old decline line on cut-outs in
+  1.94's `test_r2`, which this release is the end of; that test now arms
+  the same scene under Sorted and A-Buffer and pins the line on a blended
+  alpha. The 630 new ones are the 620 of the new module and ten in that
+  test.
+- The new module on the unchanged 1.94.0 tree: every one of its 25 tests
+  fails (84 failing checks), section A's by the old decline line.
+
+
 ## [1.94.0] — 2026-12-06
 
 ### A Principled BSDF's maps shade on the card (R256)

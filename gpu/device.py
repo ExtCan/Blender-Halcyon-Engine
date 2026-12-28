@@ -1378,6 +1378,15 @@ def draw_mesh(shader, batch, uniforms, samplers, target, state=None):
     the first drawn stays. Every piece of state this sets is put back
     before the offscreen unbinds: the full-screen passes that follow
     assume no depth test, no culling and a closed depth mask.
+
+    R257: 'keep' (True) draws ON TOP of what the target and its depth
+    buffer already hold -- no clear of either -- for a pass that follows
+    another into the same target (the real-time road's cut-outs after
+    its opaque triangles: one depth buffer decides between them). The
+    offscreen keeps its depth attachment between binds; nothing but a
+    mesh pass ever writes it. And `batch` may be None: the pass is then
+    its clear and nothing else (a frame with no opaque triangle still
+    has to start the target and its depth from empty).
     """
     return _main('a mesh pass', lambda: _draw_mesh_impl(
         shader, batch, uniforms, samplers, target, state or {}))
@@ -1393,24 +1402,26 @@ def _draw_mesh_impl(shader, batch, uniforms, samplers, target, state):
             prev_mask = False
         gpu.state.scissor_test_set(False)
         gpu.state.depth_mask_set(True)
-        fb = gpu.state.active_framebuffer_get()
-        fb.clear(color=tuple(float(v) for v in
-                             state.get('clear', (0.0, 0.0, 0.0, -1.0))),
-                 depth=1.0)
+        if not state.get('keep'):
+            fb = gpu.state.active_framebuffer_get()
+            fb.clear(color=tuple(float(v) for v in
+                                 state.get('clear', (0.0, 0.0, 0.0, -1.0))),
+                     depth=1.0)
         gpu.state.blend_set('NONE')
         gpu.state.depth_test_set('LESS')
         gpu.state.face_culling_set(str(state.get('cull', 'NONE')))
         gpu.state.front_facing_set(bool(state.get('front_cw', False)))
         try:
-            shader.bind()
-            for k, v in (samplers or {}).items():
-                set_uniform(shader, 'sampler', k, v)
-            for k, v in (uniforms or {}).items():
-                if isinstance(v, (tuple, list)):
-                    set_uniform(shader, 'float', k, v)
-                else:
-                    set_uniform(shader, 'float', k, float(v))
-            batch.draw(shader)
+            if batch is not None:
+                shader.bind()
+                for k, v in (samplers or {}).items():
+                    set_uniform(shader, 'sampler', k, v)
+                for k, v in (uniforms or {}).items():
+                    if isinstance(v, (tuple, list)):
+                        set_uniform(shader, 'float', k, v)
+                    else:
+                        set_uniform(shader, 'float', k, float(v))
+                batch.draw(shader)
         finally:
             gpu.state.front_facing_set(False)
             gpu.state.face_culling_set('NONE')

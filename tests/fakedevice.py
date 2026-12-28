@@ -407,8 +407,12 @@ class Device:
         if hit is not None:
             return hit, None
         self.mesh['compiles'].append(name)
-        if self.mesh_refuse:
-            return None, f'{name}: CreateInfo failed: {self.mesh_refuse}'
+        # (R257: a callable answers per program name -- a driver that
+        # takes the ids pass and refuses one material's generated text)
+        refuse = self.mesh_refuse(name) if callable(self.mesh_refuse) \
+            else self.mesh_refuse
+        if refuse:
+            return None, f'{name}: CreateInfo failed: {refuse}'
         self.calls['compile'] += 1
         declared = [nm for _k, nm in spec.get('vertex_in', ())] \
             + [nm for _q, _k, nm in spec.get('interface', ())] \
@@ -416,10 +420,23 @@ class Device:
         pcs = [nm for kind in ('floats', 'vec2', 'vec3', 'vec4')
                for nm in spec.get(kind, ())]
         body = re.sub(r'//[^\n]*', '', vertex + '\n' + fragment)
+        if re.search(r'^\s*(?:uniform|in|out|layout)\b', body, re.M):
+            return None, (f'{name}: the sources declare what the '
+                          'CreateInfo declares (a redeclaration)')
+        # R257: a cut-out's fragment stage brings functions and locals of
+        # its own (the alpha chain); a name the text itself defines --
+        # a typed declaration, as GLSL writes every one -- is the text's
+        local = set(re.findall(
+            r'\b(?:float|int|uint|bool|void|vec[234]|ivec[234]|uvec[234]'
+            r'|mat[234])\s+(hal_\w+)', body))
         for nm in sorted(set(re.findall(r'\bhal_\w+\b', body))):
-            if nm not in declared and nm not in pcs:
+            if nm not in declared and nm not in pcs and nm not in local:
                 return None, (f'{name}: {nm} is used but not in the '
                               'CreateInfo')
+        for nm in sorted(local):
+            if nm in declared or nm in pcs:
+                return None, (f'{name}: the sources define {nm}, which '
+                              'the CreateInfo declares')
         for nm in pcs + list(spec.get('samplers', ())) \
                 + [n2 for _k, n2 in spec.get('vertex_in', ())]:
             if not re.search(r'\b' + re.escape(nm) + r'\b', body):
@@ -469,6 +486,21 @@ class Device:
         uniforms, samplers = dict(uniforms or {}), dict(samplers or {})
         if target.freed:
             raise AssertionError(f'{shader.name}: draws into a freed target')
+        if batch is None:
+            # R257: a pass with no batch is its clear (gpu/device.
+            # draw_mesh): nothing is bound, nothing is drawn
+            if state.get('keep'):
+                raise AssertionError(f'{shader.name}: a pass that neither '
+                                     'clears nor draws')
+            self.calls['draws'] += 1
+            held = target.mesh_held = {}
+            pix = RTM.simulate_clear(uniforms, target.width, target.height,
+                                     state, held=held)
+            self.mesh['draws'].append((shader.name, 0,
+                                       str(state.get('cull', 'NONE'))))
+            target.pixels = np.ascontiguousarray(pix, np.float32)
+            held['shown'] = target.pixels
+            return
         if batch.shader is not shader:
             raise AssertionError(f'{shader.name}: a batch built for '
                                  f'{batch.shader.name}')
@@ -498,15 +530,41 @@ class Device:
                 raise AssertionError(f'{shader.name}: sampler {nm} not in '
                                      'spec')
         self.calls['draws'] += 1
-        pix = RTM.simulate_mesh_pass(
-            shader.name, batch.content, uniforms,
-            {k: v.pixels for k, v in samplers.items()},
-            target.width, target.height, state)
+        textures = {k: v.pixels for k, v in samplers.items()}
+        if state.get('keep'):
+            # R257: a pass ON TOP of the one before it, under the depth
+            # buffer that pass left in this target (gpu/device.draw_mesh
+            # state 'keep'). The only such pass is the cut-out pass: the
+            # fragment stage's own text runs for every fragment the
+            # rasteriser offers. A target no ids pass drew into, or one
+            # something else has drawn over since, has no such depth
+            held = getattr(target, 'mesh_held', None)
+            if held is None or held.get('shown') is not target.pixels:
+                raise AssertionError(f'{shader.name}: keeps a target no '
+                                     'mesh pass has just drawn')
+            if not shader.name.startswith(RTM.CUT_NAME):
+                raise AssertionError(f'{shader.name}: the fake has no twin '
+                                     'for this pass on top of another')
+            before = int(held.get('band', 0))
+            pix = RTM.simulate_cut_pass(
+                shader.name, shader.fragment, spec, batch.content, uniforms,
+                textures, target.width, target.height, state, held)
+            # pixels the stage's own float32 depth would have given to
+            # another triangle than the CPU's rule does (what a card may
+            # still say of the frame; RTM.CUT_BAND), draw by draw
+            self.mesh.setdefault('band', []).append(
+                int(held.get('band', 0)) - before)
+        else:
+            held = target.mesh_held = {}
+            pix = RTM.simulate_mesh_pass(
+                shader.name, batch.content, uniforms, textures,
+                target.width, target.height, state, held=held)
         self.mesh['draws'].append((shader.name, batch.count // 3,
                                    str(state.get('cull', 'NONE'))))
         if self.mesh_quirk is not None:
             pix = self.mesh_quirk(pix)
         target.pixels = np.ascontiguousarray(pix, np.float32)
+        held['shown'] = target.pixels
 
     # ---- R254: the compute door, for the shadow-map bake's kernel
 

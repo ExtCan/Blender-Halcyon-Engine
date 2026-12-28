@@ -95,6 +95,8 @@ def run_tests():
     from . import test_r255_principled
     # R256 (1.94.0): a Principled BSDF's maps on the driver
     from . import test_r256_principled
+    # R257 (1.95.0): a frame with alpha cut-outs navigates in real time
+    from . import test_r257_cutouts
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -364,6 +366,11 @@ def run_tests():
     print('R256 PRINCIPLED (A PRINCIPLED BSDF\'S MAPS ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r256_principled.main()
+    print()
+    print('=' * 66)
+    print('R257 CUT-OUTS (ALPHA CUT-OUTS NAVIGATE IN REAL TIME)')
+    print('=' * 66)
+    rc |= test_r257_cutouts.main()
     return rc
 
 

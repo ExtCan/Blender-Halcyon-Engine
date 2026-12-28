@@ -51,6 +51,16 @@ carries a shadow function fails by name: it checked nothing, which is how
 shadows stayed unseen. A text glslang has judged is not handed over
 again (the Floor's pass is one text under every console option), so the
 doubled sweeps cost their planning and little else.
+R257: the GEOMETRY passes of the real-time road (gpu/realtime.py), which
+are vertex AND fragment stages and had been judged by the simulator
+alone: the four ids programs, and the cut-out programs of a set of
+scenes (check_realtime). Each is compiled as the unit the device's
+CreateInfo makes of it (compile_mesh: the vertex inputs by slot, the
+stage interface by its interpolation, push constants, samplers by index,
+one colour out, the depth declared written) and the two stages are
+LINKED, so an interface member the two stages type differently fails
+here (measured: glslang's link refuses it; a fragment input the vertex
+stage never writes it lets through, as GLSL does).
 Not covered: the ray kernels (gpu/rtrace, their push constants are listed
 at each call), the ink pass (built per frame from a job), and the lamps
 render() itself adds to a frame before it plans -- a caustics cookie, the
@@ -440,6 +450,166 @@ def depth_bake_unit(fmt):
         CR.depth_compute_source())
 
 
+_MESH_KIND = {'FLOAT': 'float', 'VEC2': 'vec2', 'VEC3': 'vec3',
+              'VEC4': 'vec4'}
+_MESH_QUAL = {'smooth': 'smooth', 'flat': 'flat',
+              'no_perspective': 'noperspective'}
+
+
+def mesh_unit(vertex, fragment, spec):
+    """R257: a geometry pass as the driver compiles it -- (vertex unit,
+    fragment unit): the interface the device's CreateInfo declares
+    (compile_mesh) over the two sources, which carry no declarations of
+    their own. Push constants are plain uniforms, as on the OpenGL
+    backend."""
+    unis = [f'uniform {kind} {nm};'
+            for key, kind in (('floats', 'float'), ('vec2', 'vec2'),
+                              ('vec3', 'vec3'), ('vec4', 'vec4'))
+            for nm in spec.get(key, ())]
+    samp = [f'layout(binding = {i}) uniform sampler2D {nm};'
+            for i, nm in enumerate(spec.get('samplers', ()))]
+    vin = [f'layout(location = {i}) in {_MESH_KIND[k]} {nm};'
+           for i, (k, nm) in enumerate(spec['vertex_in'])]
+    vout = [f'{_MESH_QUAL[q]} out {_MESH_KIND[k]} {nm};'
+            for q, k, nm in spec['interface']]
+    fin = [f'{_MESH_QUAL[q]} in {_MESH_KIND[k]} {nm};'
+           for q, k, nm in spec['interface']]
+    fout = ['layout(location = 0) out vec4 Color;']
+    if spec.get('depth_write'):
+        fout.append(f"layout(depth_{str(spec['depth_write']).lower()}) "
+                    'out float gl_FragDepth;')
+    return ('\n'.join(vin + vout + unis + samp) + '\n' + vertex,
+            '\n'.join(fin + unis + samp + fout) + '\n' + fragment)
+
+
+def link_sources(vert, frag):
+    """(ok, message) from glslang compiling AND linking the two stages
+    of one program, each with a 4.30 version line."""
+    paths = []
+    try:
+        for stage, src in (('vert', vert), ('frag', frag)):
+            with tempfile.NamedTemporaryFile(
+                    'w', suffix=f'.{stage}', delete=False,
+                    encoding='utf-8') as fh:
+                fh.write('#version 430 core\n' + src)
+                paths.append(fh.name)
+        r = subprocess.run([_glslang(), '-l'] + paths, capture_output=True)
+        return r.returncode == 0, (r.stdout + r.stderr).decode(
+            'utf-8', 'replace').strip()
+    finally:
+        for path in paths:
+            os.unlink(path)
+
+
+def _record_mesh(label, name, vertex, fragment, spec):
+    vert, frag = mesh_unit(vertex, fragment, spec)
+    key = ('mesh', vert, frag)
+    if key not in _JUDGED:
+        _JUDGED[key] = link_sources(vert, frag)
+    ok, msg = _JUDGED[key]
+    if not ok:
+        FAILS.append(f'{label} ({name}): {msg[:400]}')
+        print(f'  FAIL {label} ({name})\n       {msg[:300]}')
+        return 'bad'
+    return 'ok'
+
+
+def realtime_cut_cases():
+    """(label, build(settings), settings) of the scenes whose cut-out
+    programs check_realtime compiles: tests/test_r257_cutouts' own -- the
+    garden under its thresholds and filters, cards on one plane, a frame
+    with no opaque surface, the alphas a cut-out is made of, and every
+    pattern node the engine has behind an alpha."""
+    from . import test_r256_principled as P
+    from . import test_r257_cutouts as C
+    from .test_render import _pattern_specs
+    cl = C._CLIP
+    yield 'the garden', C._garden, {}
+    yield 'the garden, Alpha Threshold 0.75', C._garden, {
+        'alpha_threshold': 0.75}
+    yield ('Clip Thresholds 0.2 and 0.8', lambda st: C._garden(
+        st, **{'1': (P._cutout(P._SOFT), dict(cl, alpha_clip=0.2)),
+               '2': (C._master(P._SOFT), dict(cl, alpha_clip=0.8))}), {})
+    for filt in ('BILINEAR', 'N64_3POINT', 'POV_NORMDIST'):
+        yield (f'the garden, {filt}', lambda st: C._garden(
+            st, **{'2': (C._master(P._SOFT), cl)}), {'tex_filter': filt})
+    yield ('two cards on one plane', lambda st: C._cards(st, C._HOLED), {})
+    yield ('every surface a cut-out', lambda st: C._demo(st, {
+        0: (P._cutout(P._CUT), cl), 1: (P._cutout(P._SOFT), cl),
+        2: (C._master(), cl)}), {})
+    yield ('a painted layer', lambda st: C._demo(st, {
+        1: (P._lone(P._principled(Alpha=['vc', 1]), P._PAINT), cl),
+        2: (C._with(C._master(P._CUT, opacity=('vc', 1), colour=False),
+                    P._PAINT), cl)}), {})
+    for name, _l, _c, _d, _s, _p, _o in _pattern_specs():
+        node, idx = C._pattern(name)
+        yield (f'the {name} pattern',
+               lambda st, g=C._behind_alpha(node, idx): C._demo(st, g), {})
+    sk = P._sk
+    for label, node, idx in (
+            ('Checker', C._node(
+                'ShaderNodeTexChecker',
+                [sk('Vector', 'VECTOR', [0, 0, 0]),
+                 sk('Color1', 'RGBA', [.9, .9, .9, 1]),
+                 sk('Color2', 'RGBA', [.1, .1, .1, 1]),
+                 sk('Scale', 'VALUE', 5.0)],
+                [('Color', 'RGBA'), ('Fac', 'VALUE')]), 1),
+            ('a value per object', C._node(
+                'HALCYON_RandomPerObjectNode', [],
+                [('Value', 'VALUE'), ('Color', 'RGBA')]), 0),
+            ('the Wireframe node in world units', C._node(
+                'ShaderNodeWireframe', [sk('Size', 'VALUE', 0.05)],
+                [('Fac', 'VALUE')], {'use_pixel_size': False}), 0)):
+        yield (label,
+               lambda st, g=C._behind_alpha(node, idx): C._demo(st, g), {})
+
+
+def check_realtime():
+    """R257: the real-time road's geometry passes -- the four ids
+    programs (1.93.0's, never judged here) and the cut-out program the
+    road builds for each of realtime_cut_cases (one a frame: every
+    tested material an arm of it), each as a linked vertex + fragment
+    unit. A scene the road declines by name builds no program and is not
+    a failure."""
+    from . import fakedevice
+    from . import test_r255_realtime as T
+    from ..gpu import realtime as RTM
+    counts = {'ok': 0, 'bad': 0, 'refused': 0}
+    for lin in (False, True):
+        for painters in (False, True):
+            name, vert, frag, spec = RTM.mesh_program(lin, painters)
+            counts[_record_mesh('the ids pass', name, vert, frag,
+                                spec)] += 1
+    name, vert, frag, spec, _tex = RTM.cut_program()
+    counts[_record_mesh('a pass of constant cut-outs', name, vert, frag,
+                        spec)] += 1
+    seen = {name}
+    for label, build, kw in realtime_cut_cases():
+        st = T._settings(transparency='SORTED', **kw)
+        sc = build(st)
+        with fakedevice.installed():
+            _ref, rec, _f = T._frame(sc, st, T.CAM_A, record=True)
+            sh, cl = rec.meta.get('shade'), rec.meta.get('clip')
+            if sh is None or cl is None:
+                counts['refused'] += 1
+                continue
+            try:
+                cut = RTM._cut_plans(sh['job'], cl)
+            except RTM._Refuse:
+                counts['refused'] += 1
+                continue
+        if cut is None:
+            continue
+        name, vert, frag, spec = cut.program
+        if name in seen:
+            continue
+        seen.add(name)
+        counts[_record_mesh(f"the cut-out pass, {label} "
+                            f"({', '.join(cut.tested)})", name, vert, frag,
+                            spec)] += 1
+    print(f'  real-time geometry passes: {counts}')
+
+
 def check_coded():
     """R253 (review): the Coded Shader's pass under the names a node can
     carry -- the real node class through the real exporter
@@ -690,8 +860,8 @@ def main():
     print(f'glsl_strict: {_glslang()}')
     for fn in (check_models, check_console, check_masters, check_shadow_kinds,
                check_stages, check_sky_and_kernels, check_mapped_shadows,
-               check_traced_shadows, check_compute_raster, check_coded,
-               check_emission_route):
+               check_traced_shadows, check_compute_raster, check_realtime,
+               check_coded, check_emission_route):
         try:
             fn()
         except Exception as exc:                                # noqa: BLE001

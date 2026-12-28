@@ -285,6 +285,24 @@ HalcyonFragment hal_read_gbuffer(vec2 screen_uv)
 """
 
 
+def _functions_between(start, end):
+    i = GLSL.index(start)
+    return GLSL[i:GLSL.index(end, i)]
+
+
+#: R257: the two fetch blocks of GLSL above, on their own and without
+#: their declarations -- the attribute interpolation (hal_fetch_attr,
+#: hal_interp, hal_interp4: reads hal_gb_attrs, hal_attr_side and
+#: hal_slot_count) and the per-triangle texel (hal_tri_data: reads
+#: hal_gb_tris and hal_tri_side). SLICES of the text every deferred pass
+#: compiles, never a second copy: the real-time road's cut-out fragment
+#: (gpu/realtime.py) interpolates what its alpha test reads with the
+#: very statements the passes that then shade the pixel will run.
+ATTR_FNS = _functions_between('vec4 hal_fetch_attr(',
+                              'uniform sampler2D hal_gb_tris;')
+TRI_FNS = _functions_between('vec4 hal_tri_data(', 'struct HalcyonFragment')
+
+
 def cpu_reconstruct(mesh, gbuf, slot):
     """What the shader above should produce, computed on the CPU.
 

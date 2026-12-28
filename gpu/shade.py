@@ -1615,6 +1615,46 @@ def _sampler_limit():
     return device.max_fragment_samplers()
 
 
+def chain_consts(job):
+    """R257: the plan's constants an emitted CHAIN reads, for a chain
+    assembled outside a frame plan (material.assemble_cutout: the
+    real-time road's alpha test).
+
+    plan_frame builds these inside its own `consts`, between a hundred
+    values only a lit pass needs; a chain needs the texture dials, the
+    per-object tables behind Generated and Object coordinates and what
+    the mesh carries -- each by the expression plan_frame writes, held
+    to it key for key by tests/test_r257_cutouts. One job in, nothing of
+    the frame's lights, shadows or passes."""
+    scene, st = job.scene, job.settings
+    return {
+        'tex_filter': str(getattr(st, 'tex_filter', 'NEAREST')),
+        'tex_aniso': int(getattr(st, 'tex_aniso', 1) or 1),
+        'tex_mip_bias': float(getattr(st, 'tex_mip_bias', 0.0) or 0.0),
+        'tex_mipmap': bool(getattr(st, 'tex_mipmap', False)),
+        'tex_frac_bits': str(getattr(st, 'tex_frac_bits', 'FLOAT')),
+        'tex_clamp_mode': str(getattr(st, 'tex_clamp_mode', 'EDGE')),
+        'tex_colorkey': bool(getattr(st, 'tex_colorkey', False)),
+        'tex_colorkey_range': int(getattr(st, 'tex_colorkey_range', 0)),
+        'tex_mip_select': str(getattr(st, 'tex_mip_select', 'FILTER')),
+        'tex_lod_sharpen': bool(getattr(st, 'tex_lod_sharpen', False)),
+        'tex_lod_source': str(getattr(st, 'tex_lod_source', 'DERIVATIVE')),
+        'tex_lod_k': float(getattr(st, 'tex_lod_k', 0.0)),
+        'tex_lod_l': int(getattr(st, 'tex_lod_l', 0)),
+        'obj_bounds': job.object_bounds(),
+        'obj_inv': job.object_matrices(),
+        'obj_gen': job.object_generated_frame(),
+        'generated_space': str(getattr(st, 'generated_space', 'OBJECT')),
+        'resolution': (float(job.width), float(job.height)),
+        'camera': str(getattr(scene.camera, 'type', 'PERSP')).upper(),
+        'uv_names': tuple(getattr(scene.mesh, 'uv_names', None) or ()),
+        'color_name': str(getattr(scene.mesh, 'color_name', None) or ''),
+        'has_vcol': getattr(scene.mesh, 'colors', None) is not None,
+        'seed': int(getattr(st, 'seed', 0) or 0),
+        'max_samplers': _sampler_limit(),
+    }
+
+
 def _pool_tag(tag, src, spec):
     """One shader NAME per distinct (source, interface) -- the pool.
 

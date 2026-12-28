@@ -6046,15 +6046,33 @@ def render(scene, settings=None, progress=None, band=None):
     # road below only ever sees what stayed translucent. (Runs after
     # the g-buffer cache stores its clean opaque copy: promotion is
     # deterministic and re-applies on every hit.)
+    _rt_clip = None
     if frags is not None and transparent is not None and transparent.size:
         clip_sub, transparent, _clip_plans = _clip_partition(
             scene, mesh, st, transparent,
             affine=gbuf.bary_lin is not None)
+        _rt_clip = (clip_sub, _clip_plans)
         if clip_sub is not None and clip_sub.size:
             with ST.track('punch-through'):
                 _promote_clip(job, gbuf, vp, st, clip_sub, _clip_plans,
                               snap, flat_depth, scissor, subdiv_px,
                               near_eps, ckey=gbuf_ckey)
+    if _rt_clip is not None:
+        try:
+            # R257: what the punch-through stage did, for a frame being
+            # recorded for the real-time viewport. The raster mark above
+            # counts every see-through triangle; this one says which of
+            # them the stage took into the z-pass, by which plan, and
+            # what stayed on the blend road -- so gpu/realtime.py can
+            # draw the first with an alpha test of its own and still
+            # decline the second by name. One list read when no record
+            # is open
+            from ..gpu import device as _rtdev
+            if _rtdev.recording():
+                _rtdev.mark('clip', _clip_mark(scene, mesh, st, _rt_clip[0],
+                                               transparent, _rt_clip[1]))
+        except Exception:                                       # noqa: BLE001
+            pass
 
     # R251 shadow pack: the shadow-mask bake -- AFTER the R211 promotion
     # (it rewrites gbuf.tri/zndc at every promoted CLIP pixel) and never
@@ -8629,6 +8647,31 @@ def _clip_partition(scene, mesh, st, transparent, affine=False):
     clip_sub = transparent[is_clip]
     blend_sub = transparent[~is_clip | is_cb]
     return (clip_sub if clip_sub.size else None), blend_sub, plans
+
+
+def _clip_mark(scene, mesh, st, clip_tris, blend_tris, plans):
+    """R257: the punch-through stage of one frame as the real-time road
+    reads it off the record (the 'clip' mark): the triangles
+    `_promote_clip` rasterised with their alpha test and the plan each
+    material's test follows, the global Alpha Threshold that test
+    applies first, and what `_clip_partition` left on the blend road --
+    a triangle count and the materials' names, for the refusal that
+    names them."""
+    names = []
+    n_blend = 0 if blend_tris is None else int(blend_tris.size)
+    if n_blend and mesh.mat_index is not None:
+        top = max(len(scene.materials), 1) - 1
+        for mi in np.unique(np.clip(mesh.mat_index[blend_tris], 0, top)):
+            m = scene.materials[int(mi)] if int(mi) < len(scene.materials) \
+                else None
+            names.append(str(getattr(m, 'name', None)
+                             or f'material {int(mi)}'))
+    return {'tris': None if clip_tris is None or not clip_tris.size
+            else np.asarray(clip_tris),
+            'plans': dict(plans or {}),
+            'alpha_threshold': float(getattr(st, 'alpha_threshold', 0.0)),
+            'blend': n_blend, 'blend_names': tuple(sorted(names)),
+            'refused': dict(LAST_CLIP.get('refused') or {})}
 
 
 def _chain_attr_needs(graph, node, sockname):
