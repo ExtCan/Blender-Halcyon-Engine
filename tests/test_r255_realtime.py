@@ -1509,8 +1509,11 @@ def test_g4_a_machine_that_cannot_keep_up_stands_down():
         now[0] += 1.0
         vp.kick(eng)
         _wait(vp)
+        # R255 (field): the exact road's refusal is one a re-projector
+        # stands in for (its own valve watches its own frames)
         check('and the refine at rest does not arm that size again',
-              vp._rt_kit is None and 'holds the interface' in RTM.LAST['why'])
+              not isinstance(vp._rt_kit, RTM.Kit)
+              and 'holds the interface' in RTM.LAST['why'])
         # a smaller region of the same scene may keep up: it arms
         vp.want(_vcam(sc, CAM_C), W // 2, H // 2)
         vp.kick(eng)
@@ -3572,6 +3575,24 @@ def test_n5_the_corner_light_is_relit_every_frame_and_its_cost_bounded():
               'build took is handed back',
               dev.mesh['draws'] == [] and live == live0,
               f'{live} targets live where {live0} were')
+        # R255 (third review): ... and the refusal's own release is
+        # what hands them back. build() releases a half-built kit too,
+        # so the row above holds the pair: the refusal's release could be
+        # taken out with it passing. Here the same refusal is asked of
+        # _build alone, which nobody releases after
+        sess['heavy'].clear()
+        RTM.STEP_BUDGET_MS = -1.0
+        GS._vlight_image = spy
+        try:
+            kit, why = RTM._build(rec, dict(facts[0]), dict(facts[1]))
+        finally:
+            RTM.STEP_BUDGET_MS = budget
+            GS._vlight_image = real
+        live = sum(1 for t in dev.targets if not t.freed)
+        check("... by the refusal's own release, with no caller to release "
+              'after it', kit is None and 'is relit for each camera'
+              in str(why) and live == live0,
+              f'{live} targets live where {live0} were; {why}')
     # ---- the whole measure has a time limit of its own
     limit = RTM.SETTLE_BUDGET_MS
     st = _settings(shading_rate='FACE')
@@ -4376,6 +4397,58 @@ def test_o8_a_cached_texture_is_of_the_very_array_it_was_made_from():
               and not loose and not errors,
               str(errors[:2]) if errors else
               'without the lock: ' + ', '.join(loose) if loose else '')
+        # R255 (third review): clear_caches() is an edit of the two
+        # dictionaries too, and its lock could be taken out with every
+        # row above passing. Here it is called while another render is
+        # inside its settle -- held there, between reading an entry whose
+        # array died and deleting it, for as long as a second at most.
+        # Under the lock the clear waits for the settle; without it the
+        # clear empties the cache in the middle of the walk, and the
+        # settle's delete raises (a lost frame)
+        R.clear_caches()
+        sx = demo_scene(st)
+        gone = np.full((16, 16, 4), 0.5, np.float32)
+        sx.images['gone'] = ImageBuffer(name='gone', pixels=gone)
+        R.prepare_textures(sx, st)
+        del sx.images['gone']
+        del gone                             # (its entry's array is dead)
+        inside, cleared = threading.Event(), threading.Event()
+        waited, errors = [], []
+        real_asked = R._tex_can_be_asked
+
+        def held_in_the_walk(*a, **k):
+            if not inside.is_set():
+                inside.set()
+                waited.append(not cleared.wait(1.0))
+            return real_asked(*a, **k)
+
+        def settle():
+            try:
+                R.prepare_textures(sx, st)
+            except Exception as exc:                            # noqa: BLE001
+                errors.append(repr(exc))
+
+        def clear():
+            R.clear_caches()
+            cleared.set()
+
+        R._tex_can_be_asked = held_in_the_walk
+        try:
+            th = threading.Thread(target=settle)
+            th.start()
+            inside.wait(30)
+            tc = threading.Thread(target=clear)
+            tc.start()
+            th.join(30)
+            tc.join(30)
+        finally:
+            R._tex_can_be_asked = real_asked
+        check("clear_caches() during another render's settle waits for it, "
+              'and the render loses no frame',
+              inside.is_set() and waited == [True] and not errors
+              and cleared.is_set()
+              and not any(k for k in R._TEX_CACHE if not isinstance(k, str)),
+              f'waited {waited}; {errors[:1]}')
     finally:
         R.clear_caches()
 
@@ -4880,6 +4953,39 @@ def test_o11_two_exports_at_once_never_cost_an_image():
           f'{sum(held_at_read)} of {len(held_at_read)} reads under it')
     check('... and neither export loses an image or a frame',
           not lost and not errors, f'{lost[:3]} {errors[:2]}')
+
+    # ---- R255 (third review): two overlapping exports of one CLEAN
+    # image are handed ONE array, so that the texture cache downstream
+    # (keyed on the array) prepares one texture. Nothing held it: the
+    # export that files second could keep its own array, and every row
+    # above passed. Here the second export runs, on its own thread, while
+    # the first is inside its read out of Blender (no race: the first
+    # waits for it there)
+    inner = []
+    shared_reads = []
+
+    def other_export(_name):
+        if not inner:
+            inner.append(None)
+            th = threading.Thread(
+                target=lambda: inner.__setitem__(
+                    0, compat.image_pixels(shared)))
+            th.start()
+            th.join(30)
+
+    shared = _PixelImage('shared', shared_reads, seen=other_export)
+    compat.clear_image_cache()
+    try:
+        first = compat.image_pixels(shared)
+        again = compat.image_pixels(shared)
+    finally:
+        compat.clear_image_cache()
+    check('two overlapping exports of a clean image are handed ONE array '
+          '(the one filed first), and a third export is handed it too',
+          inner and inner[0] is not None and first is inner[0]
+          and again is first and len(shared_reads) == 2,
+          f'{len(shared_reads)} reads; the same array: '
+          f'{inner[0] is first if inner else None}')
 
     # ---- a failure of the bookkeeping is not a failure of the read
     class Broken(dict):
@@ -6690,42 +6796,68 @@ def test_s13_a_state_refused_whatever_the_view_is_recorded_once():
     away, look = (-3.0, 0.2, 2.4), (-9.0, 0.2, -1.0)
 
     def rests(n, film_off_at=None, **kw):
+        """Per rest: (draws, an exact kit armed, the panel's line, the
+        parked frame a draft, a re-projector armed, records made).
+        R255 (field): a refused scene state arms a re-projector in the
+        kit's place, so a move is a slice, run here as Blender's timer
+        would run it"""
         out = []
+        real = device.record_begin
+        made = [0]
+
+        def counted(*a, **k):
+            made[0] += 1
+            return real(*a, **k)
+
         with fakedevice.installed() as dev:
-            st = _settings(**kw)
-            sc = _scene(st)
-            now = [100.0]
-            vp = _VP(clock=lambda: now[0])
-            eng = _Eng()
-            vp.set_scene(sc, st)
-            for i in range(n):
-                if i == film_off_at:
-                    st = st.copy()
-                    st.film_transparent = False
-                    vp.set_settings(st)        # a setting changed
-                vp.want(_vcam(sc, (away[0] + 0.01 * i, away[1], away[2]),
-                              aim=look), W, H)
-                vp.kick(eng)
-                _wait(vp)                      # the draft
-                now[0] += 1.0
-                d0 = dev.calls['draws']
-                vp.kick(eng)
-                _wait(vp)                      # the refine at rest
-                out.append((dev.calls['draws'] - d0, vp._rt_kit is not None,
-                            RTM.status(st), vp.done_key[2]))
-            frame = np.array(vp.frame)
-            _wait(vp)
+            device.record_begin = counted
+            try:
+                st = _settings(**kw)
+                sc = _scene(st)
+                now = [100.0]
+                vp = _VP(clock=lambda: now[0])
+                eng = _Eng()
+                vp.set_scene(sc, st)
+                for i in range(n):
+                    if i == film_off_at:
+                        st = st.copy()
+                        st.film_transparent = False
+                        vp.set_settings(st)        # a setting changed
+                    vp.want(_vcam(sc, (away[0] + 0.01 * i, away[1],
+                                       away[2]), aim=look), W, H)
+                    vp.kick(eng)
+                    if vp.slices:
+                        vp._rt_step(vp.slices.pop())
+                    _wait(vp)                      # the draft or the slice
+                    now[0] += 1.0
+                    d0, m0 = dev.calls['draws'], made[0]
+                    vp.kick(eng)
+                    _wait(vp)                      # the refine at rest
+                    out.append((dev.calls['draws'] - d0,
+                                isinstance(vp._rt_kit, RTM.Kit),
+                                RTM.status(st), vp.done_key[2],
+                                bool(getattr(vp._rt_kit, 'reproject',
+                                             False)), made[0] - m0))
+                frame = np.array(vp.frame)
+                _wait(vp)
+            finally:
+                device.record_begin = real
         return out, frame
 
     on, f_on = rests(3, film_transparent=True)
     off, f_off = rests(3, film_transparent=True, viewport_realtime=False)
     check('the first rest is recorded: every planned pass is drawn, and '
-          'the frame is refused by name',
-          on[0][0] > off[0][0] and not on[0][1]
-          and 'a transparent film' in on[0][2], f'{on[0]} against {off[0]}')
+          'the frame is refused by name (a re-projector stands in)',
+          on[0][0] > off[0][0] and not on[0][1] and on[0][4]
+          and on[0][5] == 1 and 'a transparent film' in on[0][2],
+          f'{on[0]} against {off[0]}')
+    # R255 (field): the rests that follow extend the re-projector, which
+    # costs each the same draws on top of the unrecorded frame's
     check('the rests that follow are not: they draw what the switch off '
-          'draws', [r[0] for r in on[1:]] == [r[0] for r in off[1:]]
-          and not any(r[3] for r in on), f'{on} against {off}')
+          'draws, and the same few for the re-projector\'s new key',
+          [r[5] for r in on[1:]] == [0, 0] and all(r[4] for r in on)
+          and on[1][0] - off[1][0] == on[2][0] - off[2][0] < on[0][0]
+          - off[0][0] and not any(r[3] for r in on), f'{on} against {off}')
     check('... and the panel still names the reason',
           all('a transparent film' in r[2] for r in on[1:]), on[2][2])
     check('the picture is the same either way, bit for bit',
@@ -6733,7 +6865,8 @@ def test_s13_a_state_refused_whatever_the_view_is_recorded_once():
     back, _f = rests(3, film_off_at=2, film_transparent=True)
     check('a setting changed: that refine is recorded again, and arms',
           back[1][0] == on[1][0] and not back[1][1]
-          and back[2][0] > back[1][0] and back[2][1], str(back))
+          and back[2][5] == 1 and back[2][1] and not back[2][4],
+          str(back))
     # what a view can change is asked again: a view with nothing in it
     # refuses, and the next rest, on the scene, arms
     with fakedevice.installed():
@@ -6829,6 +6962,9 @@ def test_s13_a_state_refused_whatever_the_view_is_recorded_once():
                           (CAM_C, None)):
             vp.want(_vcam(sc, pos), W, H, rect=rect)
             vp.kick(eng)
+            if vp.slices:
+                # R255 (field): a re-projector stands in for the film
+                vp._rt_step(vp.slices.pop())
             _wait(vp)
             now[0] += 1.0
             vp.kick(eng)
@@ -7155,11 +7291,289 @@ def test_s17_a_view_that_comes_back_is_given_its_own_newest_frame():
             check('... then its parked refine',
                   not vp.done_key[2] and vp.done_key[0] == key_a
                   and parked(vp))
+            # ---- R255 (third review): the texture's key holds no frame
+            # alive. It could be made a strong reference with every row
+            # above passing, and then one whole extra frame stays alive
+            # for as long as the hardware's is shown. The parked frame
+            # that was just uploaded loses its last holder (the screen
+            # grave's upload source waits out its redraws first)
+            import gc
+            made_of = vp._tex_of
+            with vp.lock:
+                uploaded = vp.frame
+                vp.frame = np.array(uploaded, copy=True)
+            was = made_of is not None and made_of() is uploaded
+            del uploaded
+            for _tick in range(device._SCREEN_AFTERLIFE + 1):
+                device.draw_tick()
+            gc.collect()
+            check('a parked frame that was uploaded and then dropped is not '
+                  "held alive by the texture's key",
+                  was and vp._tex_of is made_of and vp._tex_of() is None,
+                  f'its key answered the frame: {was}; alive after: '
+                  f'{vp._tex_of() is not None}')
         finally:
             gate.set()
             PV.core_render = real
             del PV.id
             _wait(vp)
+
+
+def _two_sided_floor(sc):
+    """The demo scene with its floor a Max Double Sided of a Phong and a
+    Toon Halcyon Shader: views above and below it vote differently, so a
+    real-time move across the floor is handed back ('the frame plan is
+    gone') and the Viewport drops its kit."""
+    def sk(name, kind, default, link=None):
+        return {'name': name, 'type': kind, 'default': default, 'link': link}
+
+    def master(nid, color, model):
+        ins = [sk('Diffuse Color', 'RGBA', list(color)),
+               sk('Diffuse Level', 'VALUE', 1.0),
+               sk('Specular Color', 'RGBA', [1, 1, 1, 1]),
+               sk('Specular Level', 'VALUE', 0.5),
+               sk('Glossiness', 'VALUE', 40.0), sk('Roughness', 'VALUE', 0.3),
+               sk('Ambient', 'VALUE', 1.0),
+               sk('Self-Illumination', 'RGBA', [0, 0, 0, 1]),
+               sk('Opacity', 'VALUE', 1.0), sk('IOR', 'VALUE', 1.45),
+               sk('Anisotropy', 'VALUE', 0.0),
+               sk('Anisotropic Rotation', 'VALUE', 0.0),
+               sk('Metalness', 'VALUE', 0.0), sk('Soften', 'VALUE', 0.0),
+               sk('Reflection', 'VALUE', 0.0),
+               sk('Translucency', 'VALUE', 0.0),
+               sk('Toon Size', 'VALUE', 0.5), sk('Toon Smooth', 'VALUE', 0.05),
+               sk('Rim Amount', 'VALUE', 0.0),
+               sk('Normal', 'VECTOR', [0, 0, 0])]
+        return {'id': nid, 'bl_idname': 'HALCYON_ShaderNode',
+                'props': {'model': model}, 'inputs': ins,
+                'outputs': [{'name': 'Surface', 'type': 'SHADER'},
+                            {'name': 'BSDF', 'type': 'SHADER'}]}
+
+    a = master('a', (0.9, 0.2, 0.1, 1.0), 'PHONG')
+    b = master('b', (0.1, 0.3, 0.9, 1.0), 'TOON')
+    ds = {'id': 'm', 'bl_idname': 'HALCYON_MaxDoubleSidedNode', 'props': {},
+          'inputs': [sk('Facing', 'SHADER', None, ['a', 0]),
+                     sk('Back', 'SHADER', None, ['b', 0]),
+                     sk('Translucency', 'VALUE', 0.0)],
+          'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}
+    out = {'id': 'out', 'bl_idname': 'ShaderNodeOutputMaterial', 'props': {},
+           'inputs': [sk('Surface', 'SHADER', None, ['m', 0])], 'outputs': []}
+    sc.materials[0] = Material(
+        name='Floor', index=sc.materials[0].index,
+        graph={'output': 'out', 'nodes': {'a': a, 'b': b, 'm': ds,
+                                          'out': out}})
+    return sc
+
+
+def _screen(vp):
+    """What texture() gives the screen: ('hardware', None) or ('parked',
+    whether the parked frame is a draft)."""
+    fake_gpu = NS(types=NS(Buffer=lambda kind, n, data: ('buf', n),
+                           GPUTexture=lambda size, format, data: NS(
+                               size=size, free=lambda: None)))
+    tex = vp.texture(fake_gpu)
+    if tex is not None and tex is vp._rt_tex:
+        return 'hardware', None
+    return 'parked', bool(vp.done_key and vp.done_key[2])
+
+
+def test_s24_at_rest_after_a_hand_back_the_screen_is_this_views_frame():
+    """Third review (late-0, first walk). The Viewport drops its kit at
+    every frame the kit hands back -- a move across a flip of the lobe
+    vote among them -- and kick() said the hardware frame again only
+    while a kit was armed. Back at rest on the view the hardware had
+    drawn, the refine started and, until it parked, the screen was the
+    40 x 30 draft of the view below the floor: 4,800 of 4,800 pixels off
+    this view's refine, with this view's own frame in the target."""
+    gate = threading.Event()
+    gate.set()
+    real = PV.core_render
+
+    def gated(scene, settings, progress=None, **kw):
+        gate.wait(120)
+        return real.render(scene, settings, progress=progress, **kw)
+
+    below = (5.2, -6.4, -3.6)
+    with fakedevice.installed():
+        from ..gpu import shade as GS
+        GS._PLAN_CACHE.clear()
+        st = _settings()
+        sc = _two_sided_floor(_scene(st))
+        now = [100.0]
+        vp = _VP(clock=lambda: now[0])
+        eng = _Eng()
+        vp.set_scene(sc, st)
+        vp.want(_vcam(sc, CAM_A), W, H)
+        vp.kick(eng)
+        _wait(vp)
+        now[0] += 1.0
+        vp.kick(eng)
+        _wait(vp)
+        if not check('armed at rest above the floor', vp._rt_kit is not None,
+                     str(RTM.LAST)):
+            return
+        PV.core_render = NS(render=gated, region_pixels=real.region_pixels)
+        try:
+            cam_b = _vcam(sc, CAM_B)
+            vp.want(cam_b, W, H)
+            vp.kick(eng)
+            ok = vp._rt_step(vp.slices.pop())
+            key_b = vp.wanted[0]
+            check('a move is drawn by the hardware',
+                  ok and _screen(vp)[0] == 'hardware')
+            vp.want(_vcam(sc, below), W, H)
+            vp.kick(eng)
+            r = vp._rt_step(vp.slices.pop())
+            _wait(vp)
+            check('a move below the floor is handed back, the kit dropped '
+                  'and its draft parked',
+                  r is False and vp._rt_kit is None and vp.done_key[2]
+                  and vp.done_key[0] != key_b,
+                  f'{r} {vp._rt_kit} {RTM.LAST.get("why")}')
+            vp.want(cam_b, W, H)
+            now[0] += 1.0
+            gate.clear()                 # hold the refine, to look
+            started = vp.kick(eng)
+            check('back on the view at rest: its refine starts, and the '
+                  'target holds this very view',
+                  started is True and vp.busy
+                  and vp._rt_key == (key_b, vp.version))
+            shown = _screen(vp)
+            check('until the refine parks the screen is the hardware frame '
+                  "of this view, not the other view's draft",
+                  shown[0] == 'hardware', str(shown))
+            gate.set()
+            _wait(vp)
+            shown = _screen(vp)
+            check('... then its parked refine',
+                  shown[0] == 'parked' and not vp.done_key[2]
+                  and vp.done_key[0] == key_b, str(shown))
+        finally:
+            gate.set()
+            PV.core_render = real
+            _wait(vp)
+
+
+def test_s25_a_busy_worker_leaves_this_views_hardware_frame_on_screen():
+    """Third review (late-0, second walk). Hardware frame of B; C with
+    the driver busy (its draft parks and takes the hardware frame off
+    the screen); A with the driver busy (its draft hangs); back on B
+    inside the motion window. kick() is not asked while a worker runs,
+    and texture() preferred the target only while `_rt_show` was up:
+    the screen was C's draft, 1,942 of 4,800 pixels off B, with B's own
+    frame in the target. The draw side decides from the keys now."""
+    gate = threading.Event()
+    gate.set()
+    real = PV.core_render
+
+    def gated(scene, settings, progress=None, **kw):
+        gate.wait(120)
+        return real.render(scene, settings, progress=progress, **kw)
+
+    with fakedevice.installed():
+        vp, eng, sc, st, now = _session()
+        if not check('armed', vp._rt_kit is not None):
+            return
+        PV.core_render = NS(render=gated, region_pixels=real.region_pixels)
+        go = th = None
+        try:
+            _move(vp, eng, sc, CAM_B)
+            ok = vp._rt_step(vp.slices.pop())
+            key_b = vp.wanted[0]
+            check('B is drawn by the hardware', ok)
+            go, th = _busy_driver()
+            _move(vp, eng, sc, CAM_C)
+            r = vp._rt_step(vp.slices.pop())
+            _wait(vp)
+            check("C, the driver busy: its draft parks, the kit kept",
+                  r is False and vp.done_key[2] and vp._rt_kit is not None)
+            gate.clear()                 # the next draft hangs
+            _move(vp, eng, sc, CAM_A)
+            vp._rt_step(vp.slices.pop())
+            started = _move(vp, eng, sc, CAM_B)
+            check('back on B inside the motion window, a worker busy: '
+                  'kick starts nothing, the target holds B',
+                  started is False and vp.busy
+                  and vp._rt_key == (key_b, vp.version))
+            shown = _screen(vp)
+            check("the screen is B's hardware frame, not C's parked draft",
+                  shown[0] == 'hardware', str(shown))
+            go.set()
+            th.join(10)
+            go = None
+            gate.set()
+            _wait(vp)
+            vp.kick(eng)
+            check('the worker done, the next redraw: still the hardware '
+                  'frame of B', _screen(vp)[0] == 'hardware')
+        finally:
+            if go is not None:
+                go.set()
+                th.join(10)
+            gate.set()
+            PV.core_render = real
+            _wait(vp)
+
+
+def test_s26_a_draw_that_fails_on_the_driver_forgets_the_targets_view():
+    """Third review (late-0). With the draw side deciding from the keys,
+    a target whose key says 'this view' is shown whenever the view comes
+    back. A motion frame that failed AFTER the driver was asked may have
+    left the target half drawn over that view: the key is forgotten. A
+    frame the kit declined while preparing it drew nothing, and the key
+    stays."""
+    with fakedevice.installed():
+        vp, eng, sc, st, now = _session()
+        if not check('armed', vp._rt_kit is not None):
+            return
+        _move(vp, eng, sc, CAM_B)
+        ok = vp._rt_step(vp.slices.pop())
+        key_b = vp.wanted[0]
+        check('B is drawn by the hardware', ok
+              and vp._rt_key == (key_b, vp.version))
+        kit = vp._rt_kit
+        real = device.draw_mesh
+
+        def broken(*a, **kw):
+            raise RuntimeError('the driver lost the device')
+
+        device.draw_mesh = broken
+        try:
+            _move(vp, eng, sc, CAM_C)
+            r = vp._rt_step(vp.slices.pop())
+        finally:
+            device.draw_mesh = real
+        _wait(vp)
+        check('a draw that raises on the driver: the kit goes, the '
+              "target's key is forgotten",
+              r is False and kit.at == 'mesh' and not kit.declined
+              and vp._rt_key is None, f'{r} {kit.at} {vp._rt_key is None}')
+        _move(vp, eng, sc, CAM_B)
+        check('back on B the screen is no longer the target',
+              _screen(vp)[0] == 'parked')
+        _wait(vp)
+    with fakedevice.installed():
+        vp, eng, sc, st, now = _session()
+        if not check('armed again', vp._rt_kit is not None):
+            return
+        _move(vp, eng, sc, CAM_B)
+        vp._rt_step(vp.slices.pop())
+        key_b = vp.wanted[0]
+        kit = vp._rt_kit
+        real = kit._draw
+
+        def declined(*a, **kw):
+            kit.at = 'prep'
+            raise RTM._Refuse('a view the kit declines')
+
+        kit._draw = declined
+        _move(vp, eng, sc, CAM_C)
+        r = vp._rt_step(vp.slices.pop())
+        _wait(vp)
+        check('a frame the kit declines while preparing it keeps the '
+              "target's key", r is False and kit.declined
+              and vp._rt_key == (key_b, vp.version))
+        _wait(vp)
 
 
 def test_s18_the_black_guard_compares_again_after_a_move():
@@ -7491,6 +7905,77 @@ def test_s19_the_punch_through_memo_knows_what_its_resolve_reads():
         changed("a Coded Shader of the chain, its source edited", sc, st,
                 lambda: setattr(sc.materials[2], 'programs',
                                 {'code': Program(0.1)}))
+        # R255 (third review): two shapes of chain that no row held.
+        # The description reads a Coded Shader's image uniforms and the
+        # groups inside a group, and both could be taken out with every
+        # row above passing: a repainted image bound to a Coded Shader's
+        # sampler, or a value edited two groups down, would be served
+        # the cut-out from before the change.
+        # ---- an image uniform of a Coded Shader of the chain, repainted
+        st = settings()
+
+        class Sampler(Program):         # alpha: the bound image's mean alpha
+            def __init__(self):
+                super().__init__(0.0)
+                self.source = 'uniform sampler2D pattern; float alpha();'
+
+            def run(self, uniforms, _inputs, n, ctx=None):
+                tex = uniforms.get('pattern')
+                a = 0.0 if tex is None else float(
+                    np.asarray(tex.pixels)[..., 3].mean())
+                return ({'Alpha': np.full(n, a, np.float32)},
+                        np.zeros(n, bool))
+
+        def plain_leaf(alpha):
+            a = np.zeros((64, 64, 4), np.float32)
+            a[:, :, :3] = (0.2, 0.8, 0.3)
+            a[:, :, 3] = alpha
+            return a
+
+        code = {'id': 'code', 'bl_idname': 'HALCYON_CodeNode',
+                'props': {'language': 'GLSL', 'as_surface': False},
+                'inputs': [{'name': 'Pattern', 'type': 'RGBA',
+                            'uniform': 'pattern', 'is_image': True,
+                            'image': 'leaf', 'default': None,
+                            'link': None}],
+                'outputs': [{'name': 'Alpha', 'type': 'VALUE',
+                             'key': 'Alpha'}]}
+        sc = _cutout_scene(st, ['code', 0], {'code': code}, plain_leaf(0.9))
+        sc.materials[2].programs = {'code': Sampler()}
+        changed("a Coded Shader's image uniform, repainted", sc, st,
+                lambda: sc.images.__setitem__('leaf', ImageBuffer(
+                    name='leaf', pixels=plain_leaf(0.1),
+                    colorspace='Non-Color')))
+        # ---- a value inside a group inside a group of the chain
+        st = settings()
+        deepest = {'nodes': {
+            'm': {'id': 'grp/sub/m', 'bl_idname': 'ShaderNodeMath',
+                  'props': {'operation': 'ADD'},
+                  'inputs': [_sock('Value', 'VALUE', 0.9),
+                             _sock('Value', 'VALUE', 0.0)],
+                  'outputs': [{'name': 'Value', 'type': 'VALUE'}]},
+            'go': {'id': 'grp/sub/go', 'bl_idname': 'NodeGroupOutput',
+                   'props': {},
+                   'inputs': [_sock('Alpha', 'VALUE', 0.0, ['m', 0])],
+                   'outputs': []}},
+            'output': None, 'group_output': 'go'}
+        middle = {'nodes': {
+            'sub': {'id': 'grp/sub', 'bl_idname': 'ShaderNodeGroup',
+                    'props': {}, 'inputs': [],
+                    'outputs': [{'name': 'Alpha', 'type': 'VALUE'}],
+                    'group': deepest},
+            'go': {'id': 'grp/go', 'bl_idname': 'NodeGroupOutput',
+                   'props': {},
+                   'inputs': [_sock('Alpha', 'VALUE', 0.0, ['sub', 0])],
+                   'outputs': []}},
+            'output': None, 'group_output': 'go'}
+        grp = {'id': 'grp', 'bl_idname': 'ShaderNodeGroup', 'props': {},
+               'inputs': [], 'outputs': [{'name': 'Alpha', 'type': 'VALUE'}],
+               'group': middle}
+        sc = _cutout_scene(st, ['grp', 0], {'grp': grp})
+        changed('a value two groups down the chain 0.9 -> 0.1', sc, st,
+                lambda: deepest['nodes']['m']['inputs'][0].__setitem__(
+                    'default', 0.1))
         # ---- the entry is tied to its textures and keeps none alive
         st = settings()
         sc = _cutout_scene(st, ['tex', 1], {'tex': _image_node()},

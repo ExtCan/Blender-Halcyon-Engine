@@ -2270,6 +2270,163 @@ def test_s1_a_plan_is_valid_for_one_size_of_each_texture():
           sig(t_hole) == sig(t_hole))
 
 
+def _anime(nid, color):
+    """An Anime Shader node with every socket at a value of its own."""
+    rows = [('Diffuse Color', 'RGBA', list(color)),
+            ('Line Art', 'RGBA', [1, 1, 1, 1]),
+            ('Shadow 1 Color', 'RGBA', [0.66, 0.42, 0.50, 1]),
+            ('Shadow 1 Threshold', 'VALUE', 0.5),
+            ('Shadow 1 Softness', 'VALUE', 0.03),
+            ('Shadow 2 Color', 'RGBA', [0.42, 0.24, 0.40, 1]),
+            ('Shadow 2 Threshold', 'VALUE', 0.24),
+            ('Shadow 2 Softness', 'VALUE', 0.03),
+            ('Shadow Bias', 'VALUE', 0.05),
+            ('Game Texture', 'RGBA', [1, 1, 1, 1]),
+            ('Detail Texture', 'RGBA', [1, 1, 1, 1]),
+            ('Specular Color', 'RGBA', [1, 1, 1, 1]),
+            ('Specular Level', 'VALUE', 0.7),
+            ('Specular Size', 'VALUE', 0.12),
+            ('Specular Sharpness', 'VALUE', 0.04),
+            ('Rim Color', 'RGBA', [1, 0.95, 0.9, 1]),
+            ('Rim Amount', 'VALUE', 0.0), ('Rim Power', 'VALUE', 2.5),
+            ('Matcap', 'RGBA', [0, 0, 0, 1]), ('Matcap Blend', 'VALUE', 0.0),
+            ('Self-Illumination', 'RGBA', [0.0, 0.0, 0.0, 1]),
+            ('Emission Strength', 'VALUE', 1.0),
+            ('Light Response', 'VALUE', 0.9), ('Ambient', 'VALUE', 0.3),
+            ('Opacity', 'VALUE', 1.0), ('Normal', 'VECTOR', [0, 0, 0]),
+            ('Bump Strength', 'VALUE', 1.0)]
+    return {'id': nid, 'bl_idname': 'HALCYON_AnimeShaderNode', 'props': {},
+            'inputs': [_sk(n, t, d) for n, t, d in rows],
+            'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}
+
+
+def _cartoon(nid, color, **sockets):
+    """A Cartoon node, some sockets' defaults replaced (underscores for
+    spaces)."""
+    rows = [('Paint Color', 'RGBA', list(color)),
+            ('Shadow Color', 'RGBA', [0.4, 0.3, 0.6, 1]),
+            ('Shadow Amount', 'VALUE', 1.0), ('Shadow Threshold', 'VALUE', 0.5),
+            ('Shadow Softness', 'VALUE', 0.02),
+            ('Shadow Smoothing', 'VALUE', 0.0),
+            ('Highlight Color', 'RGBA', [1, 1, 1, 1]),
+            ('Highlight Size', 'VALUE', 0.0),
+            ('Highlight Softness', 'VALUE', 0.02),
+            ('Lamp Influence', 'VALUE', 0.0), ('Rim Color', 'RGBA', [1, 1, 1, 1]),
+            ('Rim Amount', 'VALUE', 0.0), ('Rim Power', 'VALUE', 2.5),
+            ('Self-Illumination', 'RGBA', [0, 0, 0, 1]),
+            ('Emission Strength', 'VALUE', 1.0), ('Opacity', 'VALUE', 1.0),
+            ('Normal', 'VECTOR', [0, 0, 0])]
+    node = {'id': nid, 'bl_idname': 'HALCYON_CartoonNode', 'props': {},
+            'inputs': [_sk(n, t, d) for n, t, d in rows],
+            'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}
+    return _with(node, **sockets)
+
+
+def _bi(nid, color, diff_shader, spec_shader):
+    """A BI Material node with the given diffuse and specular shaders."""
+    rows = [('Color', 'RGBA', list(color), 'Diffuse Color'),
+            ('Intensity', 'VALUE', 0.8, 'Diffuse Level'),
+            ('Specular Intensity', 'VALUE', 0.6, 'Specular Level'),
+            ('Hardness', 'VALUE', 72.0, 'Glossiness'),
+            ('Roughness', 'VALUE', 0.6, 'Roughness'),
+            ('Darkness', 'VALUE', 0.8, 'Darkness'),
+            ('Refr', 'VALUE', 4.0, 'IOR'), ('Slope', 'VALUE', 0.15, 'Slope'),
+            ('Alpha', 'VALUE', 1.0, 'Opacity'), ('Emit', 'VALUE', 0.0, 'Emit')]
+    ins = []
+    for name, kind, d, ident in rows:
+        sk = _sk(name, kind, d)
+        sk['identifier'] = ident
+        ins.append(sk)
+    return {'id': nid, 'bl_idname': 'HALCYON_BIMaterialNode',
+            'props': {'diff_shader': diff_shader, 'spec_shader': spec_shader,
+                      'shadeless': False},
+            'inputs': ins, 'outputs': [{'name': 'Surface', 'type': 'SHADER'}]}
+
+
+def test_s2_a_surface_seen_from_behind_is_lit_as_the_cpu_lights_it():
+    """Third review. An Anime Shader on the demo floor seen from below,
+    under Two-Sided Lighting (the default), was 1.02 from the CPU
+    device's frame on all 5,069 of its pixels on Device: GPU (CPU mean
+    there 0.21, the driver's 1.23), and the same on 1.92.0. Both devices
+    light the flipped normal; the frames parted at the lamp loop. The
+    flip turns the whole floor away from the sun, whose map then shadows
+    every point of it, and the CPU skipped a lamp whose shadow covered
+    its whole BATCH -- exact for a model whose light is a multiple of
+    the visibility, not for the Anime Shader, which paints a shadowed
+    point in its shadow tone times the lamp (a Cartoon whose Shadow
+    Threshold is under its Softness paints its highlight there too: 0.09
+    apart on 1,273 pixels). The CPU's own frame
+    depended on its batches: cut into batches of 64 points it was 0.14
+    apart on 1,792 pixels. A Shadow Colour lamp (its tint is added back
+    where it is shadowed) took the same skip: a translucent floor under
+    two of them was 0.18 from the CPU's frame on 2,258 pixels. And the
+    shortcut before it, which skipped a lamp no point of the batch
+    faced, dropped Blender Internal's Fresnel diffuse, which lights the
+    point turned away from the lamp: a BI Fresnel floor from below was
+    0.54 apart on 1,183 pixels. The CPU now decides per point, as the
+    pass always did; every other shading branch was measured from below
+    the floor and from inside the box, two-sided lighting on and off,
+    and was the CPU's frame before and after."""
+    red = (0.9, 0.2, 0.1, 1.0)
+    below = (5.2, -6.4, -3.6)
+
+    def from_below(sc, _st):
+        sc.camera = Camera(matrix_world=look_at_matrix(below,
+                                                       (0.0, -0.2, 0.0)),
+                           lens=42.0, sensor=36.0, clip_start=0.1,
+                           clip_end=200.0)
+
+    def shadow_colour(sc, st):
+        from_below(sc, st)
+        for lamp in sc.lights:
+            lamp.shadow_color = (0.35, 0.15, 0.1)
+
+    anime = _tree(_anime('a', red))
+    for label, graph, prep, size, kw in (
+            ('one Anime Shader on the floor, from below', anime,
+             from_below, (96, 72), {}),
+            ('... with Two-Sided Lighting off', anime, from_below, (96, 72),
+             {'two_sided_lighting': False}),
+            ('a Halcyon Shader of the Anime model on the floor, from below',
+             _tree(_with(_master('a', red), props={'model': 'ANIME'})),
+             from_below, (W, H), {}),
+            ('a Cartoon whose Shadow Threshold is under its Softness, '
+             'with a Highlight, on the floor, from below',
+             _tree(_cartoon('a', red, Shadow_Threshold=0.0,
+                            Shadow_Softness=0.3, Highlight_Size=1.0,
+                            Highlight_Softness=0.5)),
+             from_below, (W, H), {}),
+            ('a Translucent Halcyon Shader under two Shadow Colour lamps, '
+             'from below',
+             _tree(_with(_master('a', red), Translucency=0.6,
+                         props={'model': 'TRANSLUCENT'})),
+             shadow_colour, (W, H), {}),
+            ('a BI Material of Fresnel diffuse and Blinn specular on the '
+             'floor, from below',
+             _tree(_bi('a', red, 'FRESNEL', 'BLINN')), from_below, (W, H),
+             {})):
+        cpu, gpu, v = _pair({0: graph}, prep=prep, size=size, **kw)
+        d = np.abs(gpu - cpu).max(axis=2)
+        check(f'{label}: shades on the driver, the CPU\'s frame',
+              v.get('engaged') is True and float(d.max()) <= TOL,
+              f'engaged {v.get("engaged")}, {float(d.max()):.3e} apart on '
+              f'{int((d > TOL).sum())} px')
+    # ---- the CPU's frame is its points', not its batches'
+    whole, _v = _render({0: anime}, 'CPU', prep=from_below, size=(96, 72))
+    held = R.MIN_CHUNK, R.MAX_CHUNK, R.SMALL_CHUNK
+    R.MIN_CHUNK = R.MAX_CHUNK = R.SMALL_CHUNK = 64
+    try:
+        cut, _v = _render({0: anime}, 'CPU', prep=from_below, size=(96, 72),
+                          threads=4)
+    finally:
+        R.MIN_CHUNK, R.MAX_CHUNK, R.SMALL_CHUNK = held
+    d = np.abs(cut - whole).max(axis=2)
+    check('the Anime floor from below on the CPU device, shaded in batches '
+          'of 64 points, is the frame shaded in one batch, bit for bit',
+          np.array_equal(cut, whole),
+          f'{float(d.max()):.3e} apart on {int((d > 0).sum())} px')
+
+
 # ---------------------------------------------------------------------- main
 
 

@@ -2126,7 +2126,22 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
             continue
         L, rad, dist = LI.sample(light, ctx.P, settings)
         ndl = M.dot(N, L)
-        if not np.any(ndl > 0.0) and not np.any(surf.translucency > 0) \
+        # R255 (third review): this shortcut now serves the Shadows Only
+        # sum alone, which counts a lamp's darkness at every point and
+        # has no GPU twin. Everywhere else the decision is the exact one
+        # below (`need`: the shaders' own terms, per point), because a
+        # BATCH with no point facing the lamp is no proof that the
+        # shaders give it nothing: Blender Internal's Fresnel diffuse is
+        # 1.0 at the point facing straight away from the lamp, its
+        # Toon diffuse lights past 90 degrees at a large Size, its
+        # Phong, CookTorr, Toon and WardIso highlights have no N.L gate.
+        # The floor of a BI Fresnel material seen from below (every
+        # point turned from both lamps by the two-sided flip) skipped
+        # both lamps on the CPU and was 0.54 from the GPU pass on 1183
+        # pixels, which shades each point alone. Where the shaders give
+        # a lamp nothing at any point, `need` skips it as this did.
+        if only_accum is not None and not np.any(ndl > 0.0) \
+                and not np.any(surf.translucency > 0) \
                 and model not in ('ANIME', 'CARTOON') \
                 and not (model == 'MAX_TRANSLUCENT'
                          and np.any(surf.translucent_color > 0)) \
@@ -2310,7 +2325,25 @@ def light_surface(surf, model, ctx, scene, settings, bvh=None, rng=None,
             # after `vis` is final (absent when the key never gets here)
             extras['key_lit'] = (vis * np.maximum(ndl, 0.0)).astype(
                 np.float32)
-        if not np.any(vis > 0.0):
+        # R255 (third review): a batch in this lamp's shadow everywhere
+        # skips the lamp only where a shadowed point takes nothing from
+        # it. The cel models paint a shadow as a COLOUR (the Anime
+        # Shader's shadow tone times the lamp; the Cartoon highlight,
+        # whose lit step is open at a lit term of 0 when the Shadow
+        # Threshold is below its Softness) and a Shadow Colour lamp adds
+        # its tint back where it is shadowed, so for those the skip was
+        # a decision about the whole BATCH: a point's colour depended on
+        # whether some other point of its batch saw the lamp. An Anime
+        # floor seen from below (the two-sided flip turns it away from
+        # the sun, which then shadows all of it) lost the sun's shadow
+        # tone: 1.02 from the GPU pass, which shades each point alone,
+        # on 5069 pixels, and 0.14 apart on 1792 pixels from the same
+        # CPU frame shaded in batches of 64 points. Every other model's
+        # contribution is a multiple of vis, so its skip stays exact.
+        if not np.any(vis > 0.0) and model not in ('ANIME', 'CARTOON') \
+                and not float(np.max(getattr(light, 'shadow_color',
+                                             (0.0, 0.0, 0.0))
+                                     or (0.0, 0.0, 0.0))) > 0.0:
             continue
         if getattr(light, 'type', '') == 'HEMI':
             # BI's Hemi lamp REPLACES the shaders: diffuse is the

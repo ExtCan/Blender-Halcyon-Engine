@@ -93,6 +93,8 @@ def run_tests():
     from . import test_r255_realtime
     # R255: the Principled BSDF on the driver; blends of shader nodes
     from . import test_r255_principled
+    # R255 (field): a moving view re-projected from the frames at rest
+    from . import test_r255_reproject
     utf8_console()
     rc = 0
     print('=' * 66)
@@ -357,6 +359,11 @@ def run_tests():
     print('R255 PRINCIPLED (BLENDER\'S DEFAULT MATERIAL ON THE DRIVER)')
     print('=' * 66)
     rc |= test_r255_principled.main()
+    print()
+    print('=' * 66)
+    print('R255 RE-PROJECTION (A MOVING VIEW FROM THE FRAMES AT REST)')
+    print('=' * 66)
+    rc |= test_r255_reproject.main()
     return rc
 
 

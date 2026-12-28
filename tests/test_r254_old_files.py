@@ -34,6 +34,15 @@ package forked from:
         while the add-on was disabled is told its own
     (j) a Beam Density the rescale would carry past the dial's range is
         cut there, and the console says by how much
+    (k) R255 (field): a scene saved before 1.92 that shows Halcyon keeps
+        the Generated Space its procedural textures were placed under
+        (WORLD), once, at every door a scene comes in by; a stamped
+        scene, a scene with no sign of Halcyon, a scene made in the
+        session and a scene whose Generated Space somebody set keep
+        theirs
+    (l) R255 (field): the user's castle: a Brick on Generated over a
+        long turned box renders the pre-1.92 picture after the load of
+        an unstamped Halcyon scene and the 1.92 picture for a stamped one
 
     python -m halcyon.tests.test_r254_old_files
 """
@@ -1507,6 +1516,464 @@ def test_j_a_beam_density_past_the_range_is_said():
           sum(ln.startswith('[Halcyon] Keyed:') and '631.65' in ln
               for ln in lines) == 1 and len(lines) == 2)
     LU._forget()
+
+
+# ------------------------------- (k) Generated Space of an older scene
+
+#: R255 (field): the scene settings the Generated Space rows need: the
+#: group of the other rows and the setting itself, at its RNA default
+_G_NAMES = _S_NAMES + ('generated_space',)
+WORLD_LINE = ('was saved before 1.92: Generated Space is set to World '
+              'box, the rule its procedural textures were placed under '
+              '(Render > Textures > Generated Space)')
+
+
+def _gscene(name, lamps=(), engine='HALCYON_RENDER', library=None,
+            objects=(), **stored):
+    """_scene with a Generated Space (OBJECT, the default, unless
+    stored)."""
+    sc = _scene(name, lamps, engine=engine, library=library,
+                objects=objects)
+    sc.halcyon = _Group(_G_NAMES, **stored)
+    object.__getattribute__(sc.halcyon, '_defaults')['generated_space'] = \
+        'OBJECT'
+    return sc
+
+
+def _world(sc):
+    """True when the scene stores Generated Space = WORLD."""
+    return _stored(sc.halcyon, 'generated_space') \
+        and sc.halcyon.generated_space == 'WORLD'
+
+
+def _object(sc):
+    """True when nothing was stored: the scene reads OBJECT."""
+    return not _stored(sc.halcyon, 'generated_space') \
+        and sc.halcyon.generated_space == 'OBJECT'
+
+
+def _lines(out, name):
+    return sum(ln == f"[Halcyon] '{name}' " + WORLD_LINE
+               for ln in out.splitlines())
+
+
+def test_k_an_older_scene_keeps_the_world_box():
+    """R255 (field): 1.92.0 moved Generated onto the mesh's own box and
+    a file saved before it reads that default: the castle's bricks came
+    out as streaks. Every door that sorts an older scene gives one that
+    shows Halcyon Generated Space = WORLD, once, before the stamp."""
+    with _Session() as s:
+        LU, bpy = s.LU, s.bpy
+        from . import fakebpy
+        s.enable()
+
+        # ---- File > Open, Revert, Recover, the startup file: load_post
+        for door, path in (('File > Open', 'castle.blend'),
+                           ('File > Revert', 'castle.blend'),
+                           ('File > Recover', 'castle.blend@'),
+                           ('the startup file', '')):
+            castle = _gscene('Castle')
+            lit = _lamp('Torch', 'POINT', shadow='RAYTRACE')
+            cyc = _gscene('Cycles', [lit], engine='CYCLES')
+            plain = _gscene('Eevee', engine='BLENDER_EEVEE')
+            done = _gscene('Saved', light_units_version=LU.UNITS_VERSION)
+            bpy.data = _data([castle, cyc, plain], [lit])
+            out = _said(lambda: fakebpy.file_load(path))
+            check(f'{door}: an unstamped Halcyon scene takes Generated '
+                  'Space = WORLD before its stamp, and the console says '
+                  'so in one line',
+                  _world(castle) and _lines(out, 'Castle') == 1
+                  and castle.halcyon.light_units_version
+                  == LU.UNITS_VERSION, out.strip()[:120])
+            check(f'{door}: a Cycles scene that shows a lamp whose '
+                  'Halcyon dials moved takes it too; an EEVEE scene with '
+                  'no sign of Halcyon keeps OBJECT and is not named',
+                  _world(cyc) and _lines(out, 'Cycles') == 1
+                  and _object(plain) and "'Eevee'" not in out)
+            # a stamped file is never touched
+            bpy.data = _data([done], [])
+            out = _said(lambda: fakebpy.file_load(path))
+            check(f'{door}: the same scene stamped keeps OBJECT and '
+                  'nothing is said, where the unstamped one took WORLD',
+                  _object(done) and out == '' and _world(castle))
+            # R255 (field): a file with one stamped scene was saved by a
+            # version that stamps; the rule is skipped for the whole
+            # file, as the beam sort is (sort_file's own_sorted gate)
+            done = _gscene('Saved', light_units_version=LU.UNITS_VERSION)
+            later = _gscene('Later')
+            bpy.data = _data([done, later], [])
+            out = _said(lambda: fakebpy.file_load(path))
+            check(f'{door}: a mixed file (one stamped scene, one '
+                  'unstamped Halcyon scene) is a sorted file: both keep '
+                  'OBJECT and nothing is said',
+                  _object(done) and _object(later) and out == ''
+                  and later.halcyon.light_units_version
+                  == LU.UNITS_VERSION, repr(out[:120]))
+
+        # ---- somebody set it
+        mine = _gscene('Mine', generated_space='OBJECT')
+        theirs = _gscene('Theirs', generated_space='WORLD')
+        unset = _gscene('Unset')
+        bpy.data = _data([mine, theirs, unset], [])
+        out = _said(lambda: fakebpy.file_load('set.blend'))
+        check('a scene whose Generated Space somebody stored keeps it '
+              '(OBJECT stays OBJECT) and is not named; the one beside it '
+              'that stores none takes WORLD',
+              mine.halcyon.generated_space == 'OBJECT'
+              and theirs.halcyon.generated_space == 'WORLD'
+              and _world(unset) and _lines(out, 'Unset') == 1
+              and _lines(out, 'Mine') == 0 and _lines(out, 'Theirs') == 0)
+
+        # ---- R255 (field): a linked lamp's dials were moved in its own
+        # file; a Cycles scene that shows only such a lamp placed its
+        # textures under Blender's rule
+        la = _lamp('LibTorch', 'POINT', library=_lib('/nowhere/lib.blend'),
+                   shadow='RAYTRACE')
+        cyc = _gscene('CyclesLinkedLamp', [la], engine='CYCLES')
+        bpy.data = _data([cyc], [la])
+        out = _said(lambda: fakebpy.file_load('linkedlamp.blend'))
+        check('an unstamped Cycles scene that shows only a LINKED lamp '
+              'whose Halcyon dials moved keeps OBJECT and is not named',
+              _object(cyc) and _lines(out, 'CyclesLinkedLamp') == 0,
+              repr(out[:120]))
+
+        # ---- the lamps' switch is the lamps' alone
+        for only in (False, True):
+            had = LU.HALCYON_FILES_ONLY
+            LU.HALCYON_FILES_ONLY = only
+            try:
+                plain = _gscene('Eevee', engine='BLENDER_EEVEE')
+                hal = _gscene('Hal')
+                bpy.data = _data([plain, hal], [])
+                fakebpy.file_load('switch.blend')
+            finally:
+                LU.HALCYON_FILES_ONLY = had
+            check(f'HALCYON_FILES_ONLY = {only}: an EEVEE scene keeps '
+                  'OBJECT and a Halcyon scene takes WORLD either way',
+                  _object(plain) and _world(hal))
+
+        # ---- a scene made in the session after the load, undo, save
+        castle = _gscene('Castle')
+        bpy.data = _data([castle], [])
+        out = _said(lambda: fakebpy.file_load('castle.blend'))
+        made = _gscene('Made')
+        bpy.data.scenes.append(made)
+        out += _said(lambda: (fakebpy.fire('undo_post', None),
+                              fakebpy.fire('redo_post', None),
+                              fakebpy.fire('save_pre', None)))
+        check('a scene made in the session keeps OBJECT through undo, redo '
+              'and the save that stamps it; the old scene was named once',
+              _object(made) and made.halcyon.light_units_version
+              == LU.UNITS_VERSION and _world(castle)
+              and _lines(out, 'Castle') == 1 and "'Made'" not in out)
+
+        # ---- the add-on enabled over the open file, then undo
+        LU.unregister()
+        castle = _gscene('Castle')
+        bpy.data = _data([castle], [])
+        out = _said(LU.register)
+        check('enabled over an open older file: WORLD at once',
+              _world(castle) and _lines(out, 'Castle') == 1)
+        _restore(castle, [])
+        out = _said(lambda: fakebpy.fire('undo_post', None))
+        check('...an undo that hands the scene back unsorted gives it WORLD '
+              'again, and says nothing a second time',
+              _world(castle) and out == '')
+
+        # ---- the pending form: the file on disk decides
+        LU.unregister()
+        LU._forget()
+        on_disk = _blend([LU.ENGINE.encode(), b'SCCastle\x00'])
+        try:
+            castle = _gscene('Castle')
+            meanwhile = _gscene('Meanwhile')
+            bpy.data = types.SimpleNamespace()
+            ctx = bpy.context
+            bpy.context = types.SimpleNamespace()
+            try:
+                LU.register()
+                bpy.data = _data([castle, meanwhile], [], filepath=on_disk)
+                fakebpy.fire('save_pre', None)
+            finally:
+                bpy.context = ctx
+            check('a pending sort (run by the save): the scene the file on '
+                  'disk holds takes WORLD, a scene made meanwhile keeps '
+                  'OBJECT',
+                  _world(castle) and _object(meanwhile)
+                  and meanwhile.halcyon.light_units_version
+                  == LU.UNITS_VERSION)
+        finally:
+            os.remove(on_disk)
+        bpy.app.timers.pump()
+        # R255 (field): the pending form judges a scene by the lamps the
+        # file on disk holds; a lamp made meanwhile, dials moved or not,
+        # is new and says nothing of how the scene's textures were placed
+        LU.unregister()
+        LU._forget()
+        on_disk = _blend([b'CYCLES', b'SCCyc\x00'])
+        try:
+            cyc = _gscene('Cyc', engine='CYCLES')
+            bpy.data = types.SimpleNamespace()
+            ctx = bpy.context
+            bpy.context = types.SimpleNamespace()
+            try:
+                LU.register()
+                new = _lamp('NewTorch', 'POINT', shadow='RAYTRACE')
+                cyc.objects.append(types.SimpleNamespace(
+                    name='NewTorch', type='LIGHT', data=new, library=None))
+                bpy.data = _data([cyc], [new], filepath=on_disk)
+                out = _said(lambda: fakebpy.fire('save_pre', None))
+            finally:
+                bpy.context = ctx
+            check('a pending sort: a Cycles scene on disk that shows a lamp '
+                  'made meanwhile with a moved Halcyon dial keeps OBJECT '
+                  'and is not named (the lamp is not in the file on disk)',
+                  _object(cyc) and _lines(out, 'Cyc') == 0
+                  and cyc.halcyon.light_units_version == LU.UNITS_VERSION,
+                  repr(out[:120]))
+        finally:
+            os.remove(on_disk)
+        bpy.app.timers.pump()
+
+        # ---- Append, Link, paste: blend_import_post
+        LU.unregister()
+        s.enable()
+        p_old, p_kept, p_sorted, p_eev = _marks()
+        clip = _blend([])
+        try:
+            here = _gscene('Here', light_units_version=LU.UNITS_VERSION)
+            got = _gscene('Castle.001')
+            eev = _gscene('Eevee.001', engine='BLENDER_EEVEE')
+            new = _gscene('Newer.001')
+            bpy.data = _data([here, got, eev, new], [])
+            out = _said(lambda: fakebpy.fire(
+                'blend_import_post', types.SimpleNamespace(
+                    process_stage='DONE', import_items=[
+                        _item(got, p_old, 'SCENE'),
+                        _item(eev, p_eev, 'SCENE'),
+                        _item(new, p_sorted, 'SCENE')])))
+            check('Append of an older Halcyon Scene: WORLD, the stamp, one '
+                  'line; the scene that was there is left',
+                  _world(got) and _lines(out, 'Castle.001') == 1
+                  and got.halcyon.light_units_version == LU.UNITS_VERSION
+                  and _object(here))
+            check('...in the same import, an EEVEE scene from a file with '
+                  'no sign of Halcyon and a scene from a sorted file keep '
+                  'OBJECT',
+                  _object(eev) and _object(new) and _world(got)
+                  and _lines(out, 'Eevee.001') == 0)
+            linked = _gscene('Linked', library=_lib(p_old))
+            got2 = _gscene('Castle.002')
+            bpy.data = _data([here, linked, got2], [])
+            fakebpy.fire('blend_import_post', types.SimpleNamespace(
+                process_stage='DONE',
+                import_items=[_item(linked, p_old, 'SCENE'),
+                              _item(got2, p_old, 'SCENE')]))
+            check('Link of an older Scene: nothing is written onto it '
+                  '(nothing on it can be saved from here), where the one '
+                  'appended beside it took WORLD',
+                  _object(linked) and _world(got2))
+            dialled = _lamp('Torch.001', 'POINT', shadow='RAYTRACE')
+            bpy.data = _data([here], [dialled])
+            out = _said(lambda: fakebpy.fire(
+                'blend_import_post', types.SimpleNamespace(
+                    process_stage='DONE', import_items=[
+                        _item(_ob(dialled), clip, 'OBJECT'),
+                        _item(dialled, clip, 'LIGHT')])))
+            pasted = _object(here) and WORLD_LINE not in out
+            # the same lamp in an older Cycles scene that is appended
+            cyc = _gscene('Cycles.001', [dialled], engine='CYCLES')
+            bpy.data = _data([here, cyc], [dialled])
+            LU.sort_import([_item(cyc, p_old, 'SCENE')])
+            check('paste (a partial .blend with no scene) of a lamp whose '
+                  'Halcyon dials moved: the scenes of the file keep '
+                  'theirs; an older Cycles scene appended with that lamp '
+                  'in it takes WORLD', pasted and _world(cyc))
+            # R255 (field): an Area lamp appended from an older Halcyon
+            # file is given 'BI' before the scene is judged; that stored
+            # unit is the sort's own writing, not a dial somebody moved
+            area = _lamp('Panel', 'AREA')
+            eev = _gscene('EeveeFromHal', [area], engine='BLENDER_EEVEE')
+            bpy.data = _data([here, eev], [area])
+            out = _said(lambda: fakebpy.fire(
+                'blend_import_post', types.SimpleNamespace(
+                    process_stage='DONE', import_items=[
+                        _item(eev, p_old, 'SCENE'),
+                        _item(area, p_old, 'LIGHT')])))
+            check('Append of an older EEVEE scene with its Area lamp from a '
+                  'Halcyon file: the lamp keeps BI and the scene keeps '
+                  'OBJECT, not named (the unit the sort just stored is no '
+                  'sign of Halcyon)',
+                  area.halcyon.area_power == 'BI' and _object(eev)
+                  and _lines(out, 'EeveeFromHal') == 0, repr(out[:160]))
+        finally:
+            for p in (p_old, p_kept, p_sorted, p_eev, clip):
+                os.remove(p)
+
+        # ---- R255 (field): a render preset leaves it alone
+        from .. import ui
+        from ..presets.library import (PRESERVED, PRESETS, apply_preset,
+                                       reset_settings)
+        castle = _gscene('Castle')
+        bpy.data = _data([castle], [])
+        _said(lambda: fakebpy.file_load('castle.blend'))
+        moved = []
+        for key in ('DEFAULT', 'PSX'):
+            op = types.SimpleNamespace(preset=key, reset=True,
+                                       report=lambda *a: None)
+            render = types.SimpleNamespace(
+                pixel_aspect_x=1.0, pixel_aspect_y=1.0, resolution_x=320,
+                resolution_y=240, resolution_percentage=100,
+                film_transparent=False)
+            ctx = types.SimpleNamespace(scene=types.SimpleNamespace(
+                halcyon=castle.halcyon, render=render), screen=None)
+            r = ui.HALCYON_OT_apply_preset.execute(op, ctx)
+            if r != {'FINISHED'} or not _world(castle):
+                moved.append(f'{key}: {r} {castle.halcyon.generated_space}')
+        out = _said(lambda: fakebpy.fire('save_pre', None))
+        again = _gscene('Castle')
+        object.__setattr__(again.halcyon, '_stored', dict(
+            object.__getattribute__(castle.halcyon, '_stored')))
+        bpy.data = _data([again], [])
+        out += _said(lambda: fakebpy.file_load('castle.blend'))
+        check('a migrated scene keeps WORLD through Apply Preset with Reset '
+              'First (Default, PSX), the save and the next load, and '
+              'nothing more is said',
+              not moved and _world(castle) and _world(again) and out == '',
+              '; '.join(moved) or repr(out[:120]))
+        st = RenderSettings()
+        st.generated_space = 'WORLD'
+        reset_settings(st)
+        left = [k for k in sorted(PRESETS)
+                if apply_preset(_ws(), k).generated_space != 'WORLD']
+        check('...and through the bpy-free reset_settings() and every '
+              'preset applied with its reset; no preset sets it',
+              st.generated_space == 'WORLD' and not left
+              and 'generated_space' in PRESERVED
+              and not [k for k, p in PRESETS.items()
+                       if 'generated_space' in p['settings']],
+              f'{st.generated_space} {left[:4]}')
+
+
+def _ws():
+    st = RenderSettings()
+    st.generated_space = 'WORLD'
+    return st
+
+
+# ------------------------------------------- (l) the castle's bricks
+
+
+def _brick_box(st):
+    """The demo card with its Box stretched long and turned (2.6 x 0.5
+    x 1, 0.6 rad about Z, about its centre) under a Brick on Texture
+    Coordinate > Generated: the castle wall of the field report."""
+    from .test_render import _sk, _wnode
+    from ..core.scene import Material
+    sc = demo_scene(st, with_texture=False)
+    c = np.array([1.4, -0.4, 0.9], f32)
+    a = 0.6
+    rot = np.array([[math.cos(a), -math.sin(a), 0.0],
+                    [math.sin(a), math.cos(a), 0.0],
+                    [0.0, 0.0, 1.0]], np.float64)
+    lin = rot @ np.diag([1.3, 0.25, 0.5])
+    mw = np.eye(4, dtype=np.float64)
+    mw[:3, :3] = lin
+    mw[:3, 3] = c - lin @ c
+    mw = mw.astype(f32)
+    mesh = sc.mesh
+    vert_obj = np.zeros(mesh.verts.shape[0], np.int32)
+    vert_obj[mesh.tris.reshape(-1)] = np.repeat(mesh.obj_index, 3)
+    sel = vert_obj == 2
+    V = mesh.verts.copy()
+    V[sel] = (V[sel] @ mw[:3, :3].T + mw[:3, 3]).astype(f32)
+    mesh.verts = V
+    nm = np.linalg.inv(mw[:3, :3]).T
+
+    def unit(v):
+        ln = np.linalg.norm(v, axis=1, keepdims=True)
+        return (v / np.where(ln < 1e-12, 1.0, ln)).astype(f32)
+    N = mesh.normals.copy()
+    N[sel] = unit(N[sel] @ nm.T)
+    mesh.normals = N
+    tsel = mesh.obj_index == 2
+    T = mesh.tris[tsel]
+    fn = mesh.face_normals.copy()
+    fn[tsel] = unit(np.cross(V[T[:, 1]] - V[T[:, 0]],
+                             V[T[:, 2]] - V[T[:, 0]]))
+    mesh.face_normals = fn
+    sc.objects[2].matrix_world = mw
+    sc.materials[2] = Material(name='Bricks', index=2, graph={
+        'output': 'out', 'nodes': {
+            'tc': _wnode('tc', 'ShaderNodeTexCoord', {}, [],
+                         [{'name': n, 'type': 'VECTOR'} for n in
+                          ('Generated', 'Normal', 'UV', 'Object', 'Camera',
+                           'Window', 'Reflection')]),
+            'brick': _wnode('brick', 'HALCYON_BrickNode', {},
+                            [_sk('Vector', 'VECTOR', [0, 0, 0], ['tc', 0]),
+                             _sk('Scale', 'VALUE', 3.0),
+                             _sk('Width', 'VALUE', 0.25),
+                             _sk('Height', 'VALUE', 0.125),
+                             _sk('Mortar', 'VALUE', 0.05),
+                             _sk('Offset', 'VALUE', 0.5),
+                             _sk('Bevel', 'VALUE', 0.08),
+                             _sk('Variation', 'VALUE', 0.25),
+                             _sk('Brick Color', 'RGBA',
+                                 [0.55, 0.24, 0.17, 1.0]),
+                             _sk('Mortar Color', 'RGBA',
+                                 [0.78, 0.76, 0.72, 1.0])],
+                            [{'name': 'Color', 'type': 'RGBA'},
+                             {'name': 'Fac', 'type': 'VALUE'},
+                             {'name': 'Brick ID', 'type': 'VALUE'}]),
+            'b': _wnode('b', 'ShaderNodeBsdfDiffuse', {},
+                        [_sk('Color', 'RGBA', [.8, .8, .8, 1],
+                             ['brick', 0]),
+                         _sk('Roughness', 'VALUE', 0.0),
+                         _sk('Normal', 'VECTOR', [0, 0, 0])],
+                        [{'name': 'BSDF', 'type': 'SHADER'}]),
+            'out': _wnode('out', 'ShaderNodeOutputMaterial', {},
+                          [_sk('Surface', 'SHADER', None, ['b', 0]),
+                           _sk('Displacement', 'VECTOR', [0, 0, 0])],
+                          [])}})
+    return sc
+
+
+def test_l_the_castle_bricks_render_as_they_did():
+    """R255 (field): the end of the road. The Generated Space the sort
+    leaves on the scene is the one the frame is drawn with."""
+    def frame(space):
+        st = base_settings(W, H)
+        st.shadows = False
+        st.generated_space = space
+        return np.asarray(R.render(_brick_box(st), st), np.float32)
+    old, new = frame('WORLD'), frame('OBJECT')
+    box = np.abs(old - new).max(axis=-1) > 1e-3
+    check('the rig: the long turned box draws other bricks under the '
+          'pre-1.92 rule than under 1.92\'s (else the rows below prove '
+          'nothing)', int(box.sum()) > 200, f'{int(box.sum())} px differ')
+    with _Session() as s:
+        LU, bpy = s.LU, s.bpy
+        from . import fakebpy
+        from .. import properties as PR
+        s.enable()
+        got, same, far = [], [], []
+        for stored, pic in (({}, old), ({'light_units_version': 1}, new)):
+            sc = _gscene('Castle', **stored)
+            bpy.data = _data([sc], [])
+            _said(lambda: fakebpy.file_load('castle.blend'))
+            # the road the render takes: the scene's settings group
+            # copied into the renderer's settings
+            space = PR.HalcyonSettings.to_settings(sc.halcyon) \
+                .generated_space
+            img = frame(space)
+            got.append(space)
+            same.append(np.array_equal(img, pic))
+            far.append(float(np.abs(img - pic).max()))
+        check('loaded unstamped, a Halcyon scene draws the castle with '
+              'Generated Space WORLD, bitwise the pre-1.92 picture; '
+              'loaded stamped, with OBJECT, bitwise the 1.92 picture',
+              got == ['WORLD', 'OBJECT'] and all(same),
+              f'{got}, max |d| = {far}')
 
 
 def main():

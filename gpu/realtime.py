@@ -112,7 +112,7 @@ SKIPPABLE = ('depth of field', 'light shafts', 'glow', 'star filter',
 #: what the last arming attempt and the motion frames did, for the
 #: Performance panel, the console and the suite
 LAST = {'status': 'off', 'why': '', 'frames': 0, 'prep_ms': 0.0,
-        'gpu_ms': 0.0, 'passes': 0, 'skipped': ()}
+        'gpu_ms': 0.0, 'passes': 0, 'skipped': (), 'reproject': False}
 
 
 class _Refuse(Exception):
@@ -530,6 +530,16 @@ def status(settings=None):
             ms = float(LAST.get('gpu_ms', 0.0)) + float(LAST.get('prep_ms',
                                                                  0.0))
             text += f' -- {ms:.0f} ms a moving frame'
+        if LAST.get('reproject'):
+            # R255 (field): the exact road refused this frame and moving
+            # frames are re-projected from the frame at rest
+            # (gpu/reproject.py); the exact road's reason stays in sight
+            text += (', ' if int(LAST.get('frames', 0)) > 0 else ' -- ') \
+                + 're-projected from the frame at rest'
+            why = str(LAST.get('why', '') or '')
+            if why:
+                text += f' ({why})'
+            return text
         skipped = LAST.get('skipped') or ()
         if skipped:
             text += f"; moving frames leave out {', '.join(skipped)}"
@@ -537,6 +547,19 @@ def status(settings=None):
     if st == 'refused':
         return f"this frame navigates on drafts ({LAST.get('why', '')})"
     return 'ready -- arms when a frame finishes at rest'
+
+
+def said_armed(kit):
+    """The panel's facts for an armed kit or re-projector. R255 (field):
+    a re-projector keeps the exact road's refusal as its `why`, and the
+    line says that moving frames are re-projected and why the frame's
+    passes are not replayed."""
+    if getattr(kit, 'reproject', False):
+        LAST.update(status='armed', why=str(getattr(kit, 'why', '') or ''),
+                    reproject=True, passes=len(kit.steps), skipped=())
+    else:
+        LAST.update(status='armed', why='', reproject=False,
+                    passes=len(kit.steps), skipped=kit.skipped)
 
 
 # ------------------------------------------------------------------- a kit
@@ -1256,6 +1279,12 @@ def _hidden_reason(why):
     return f'a material out of view has no pass the hardware takes ({why})'
 
 
+#: the refusal of a refine that reached no shading stage: no surface in
+#: view (a re-projector from it would know nothing but its backdrop)
+NOTHING_IN_VIEW = ('nothing in view was shaded (no pixel of this frame '
+                   'shows a surface)')
+
+
 def _cpu_shade_reason(said=None):
     """Why a Device-GPU refine shaded on the CPU, in the planner's own
     words: one material without a GLSL emitter sends the whole frame
@@ -1277,8 +1306,7 @@ def _cpu_shade_reason(said=None):
         if not asked:
             # (review) nobody refused anything: the frame reached no
             # shading stage at all
-            return ('nothing in view was shaded (no pixel of this frame '
-                    'shows a surface)')
+            return NOTHING_IN_VIEW
     why = ' '.join(why.split())
     if not why:
         return base
@@ -2045,7 +2073,8 @@ def refuse(kit, why, slow=False):
     LAST.update(status='refused', why=str(why))
 
 
-def arm(rec, frame_last, chain_last, out, prior=None):
+def arm(rec, frame_last, chain_last, out, prior=None, picture=None,
+        scene=None):
     """Everything the worker does with a finished refine's record: audit
     the kit that drew the motion before it, or build and try a new one
     (also in place of a kit whose plan the refine no longer has).
@@ -2053,19 +2082,273 @@ def arm(rec, frame_last, chain_last, out, prior=None):
     `prior` is the armed kit when it is still this scene state's (the
     viewport decides); `out` is a target of the frame's size to try
     into. Returns (kit or None, why). Runs on the worker under the
-    pipeline lock."""
+    pipeline lock.
+
+    R255 (field). `picture` is the refine as it was parked (the frame as
+    SHOWN) and `scene` the scene it was rendered from, its camera and
+    settings the frame's own (None: the record's shading job's). When
+    the exact kit cannot be built or fails its trial for what the
+    frame's shading or its scene state is -- anything but a dead
+    session, a geometry door that failed, a busy main thread or a render
+    region -- moving frames are re-projected from that picture
+    (gpu/reproject.py): the result is the re-projector, and `why` is the
+    exact road's reason, kept for the panel. A `prior` re-projector
+    takes the picture as its newest key when its scene, size and driver
+    world still hold, and is released otherwise."""
+    rp_prior = prior if getattr(prior, 'reproject', False) else None
+    if rp_prior is not None:
+        prior = None
+    lines = []
+    try:
+        kit, why, scope = _arm_kit(rec, frame_last, chain_last, out, prior,
+                                   lines)
+        if kit is None and picture is not None \
+                and _reprojectable(why, scope):
+            rp, why_rp = _reproject(rec, out, rp_prior, picture, scene, why)
+            rp_prior = None           # kept by the re-projector, or released
+            if rp is not None:
+                _say('real-time navigation: moving frames are re-projected '
+                     f'from the frame at rest ({why})')
+                said_armed(rp)
+                return rp, why
+            lines.append('real-time navigation: moving frames cannot be '
+                         f're-projected either ({why_rp})')
+        for line in lines:
+            _say(line)
+        return kit, why
+    finally:
+        if rp_prior is not None:
+            rp_prior.release()
+
+
+def _reprojectable(why, scope=None):
+    """Whether the exact road's refusal `why` (with the trial's scope) is
+    one a re-projector stands in for: about the frame's shading or its
+    scene state. Not a dead session, a geometry door that failed (the
+    re-projector draws through the same one), a busy main thread or too
+    little in view to try the hardware (nobody's verdict: the next
+    refine asks again), a frame with no surface in view (its keys would
+    hold the backdrop alone), or a render region (no whole frame)."""
+    if why is None or _session()['dead']:
+        return False
+    if scope in ('session', 'view'):
+        return False
+    text = str(why)
+    return not (text.startswith('the main thread was busy')
+                or text == NOTHING_IN_VIEW
+                or text.startswith('the triangle batch of')
+                or text in ('a render region', 'Camera Frame Only'))
+
+
+#: R255 (field): a stage that moves the picture by more than this many
+#: pixels anywhere in the frame breaks a key (post_moves)
+MOVE_PX = 1.0
+
+
+def post_moves(settings, scene=None):
+    """R255 (field). Why a frame with these settings cannot be
+    re-projected because a stage MOVES its pixels after they are
+    rendered, or None.
+
+    A key is the frame as shown, after the whole post chain, and the
+    pass reads each of its pixels as the surface point its ids target
+    names at that pixel. A stage that moves pixels breaks that pairing:
+    with Lens Distortion 0.4 a key armed (identity trial 0.0%) and a view
+    orbited 10 degrees on the demo scene was within 0.05 of the standard
+    road's frame on 0.512 of its pixels at 80 x 60, against 0.737 for
+    not moving at all and 0.728 for the same look without the stage;
+    at 160 x 120 Lens Flare gave 0.576 (0.534 unmoved, 0.814 without
+    it; a draft 0.755), a VHS tape eight dubs deep 0.579 (its chroma
+    lands 15 pixels to the right; a draft 0.728), an RF ghost 5 us late
+    0.686 (a draft 0.818), CRT Curvature 0.5 0.642 (0.656 unmoved). A
+    whole-frame shift of (6, -4) pixels forced into the Gate Weave gave
+    0.741, of 15 pixels 0.656 (0.643 unmoved): the moving frame's
+    silhouettes are drawn where its own ids put them, and the key's
+    colours sit that far off them. These frames are refused by
+    the stage's name, from the settings, before anything is uploaded.
+    The tests are the chain's own (core/post.py lens_stage,
+    crt_curvature_on, lens_flare_on; core/film.py, core/signal_tape.py),
+    and the shifts the frame's own (its size, the scene's frame, the
+    seed): a Gate Weave, a dye Register, a tape's Y/C delay and
+    head-switch tear, an RF ghost or a paint misregistration of a pixel
+    or less arms as before. A stage anchored to the screen that moves
+    nothing (a dither, scanlines, a mask, grain, blocks) is re-projected:
+    its pattern travels with the surfaces while the view moves."""
+    from ..core import post as PO
+    from ..core import film as FILM
+    from ..core import signal_tape as SIGT
+    st = settings
+    w = max(int(getattr(st, 'resolution_x', 0) or 0), 1)
+    h = max(int(getattr(st, 'resolution_y', 0) or 0), 1)
+    frame = int(getattr(scene, 'frame', 0) or 0)
+    seed = int(getattr(st, 'seed', 0) or 0)
+    after = 'moves the picture after it is rendered'
+    lens = PO.lens_stage(st)
+    if lens is not None:
+        label = {'lens distortion': 'Lens Distortion',
+                 'chromatic aberration': 'Chromatic Aberration'}.get(
+            lens, 'Lens Distortion and Chromatic Aberration')
+        return (f'{label} {after} (a warp that grows toward the frame '
+                'edges)')
+    if PO.crt_curvature_on(st):
+        return f'CRT Curvature {after} (the bowed glass)'
+    if PO.lens_flare_on(st):
+        return ('Lens Flare draws the picture again after it is rendered '
+                '(its ghosts are mirrored through the frame centre)')
+
+    def far(offs):
+        return max((max(abs(dx), abs(dy)) for dx, dy in offs),
+                   default=0.0)
+
+    if FILM.film_on(st):
+        a = float(getattr(st, 'film_weave', 0.0))
+        if a > 0.0:
+            d = far([FILM.weave_offset(frame, seed, a)])
+            if d > MOVE_PX:
+                return f'Gate Weave {after} (by {d:.1f} pixels)'
+        reg = float(max(getattr(st, 'film_register', 0.0), 0.0))
+        if FILM.process_on(st) and reg > 0.0:
+            n = len(FILM._M_CAM[str(st.film_process).upper()])
+            d = far(FILM.register_offsets(frame, seed, reg, n))
+            if d > MOVE_PX:
+                return (f'the dye Register {after} (a layer lands '
+                        f'{d:.1f} pixels off)')
+    if SIGT.tape_on(st):
+        P = SIGT.tape_params(st, h, w, frame, seed)
+        tear = abs(int(P['head_j'])) if int(P['head_rows']) > 0 else 0
+        if abs(int(P['delay'])) > MOVE_PX or tear > MOVE_PX:
+            return (f'the {st.tape} tape {after} (its chroma lands '
+                    f'{abs(int(P["delay"]))} pixels to the right, the '
+                    f'head-switch tear {tear})')
+    if SIGT.cable_rf_on(st):
+        P = SIGT.rf_params(st, w, frame, seed)
+        if int(P['ghost_g']) > 0 and abs(int(P['ghost_d'])) > MOVE_PX:
+            return (f'the RF ghost draws the picture again after it is '
+                    f'rendered ({abs(int(P["ghost_d"]))} pixels to the '
+                    'right)')
+    mis = float(getattr(st, 'film_misregister', 0.0))
+    if mis > 0.0 and scene is not None:
+        from ..core import render as _R
+        if getattr(st, 'outline', False) or _R._ink_forced(scene):
+            d = far([FILM.misregister_offset(frame, seed, mis)])
+            if d > MOVE_PX:
+                return (f'Paint Misregistration moves the painted colour '
+                        f'off the surfaces after they are shaded (by '
+                        f'{d:.1f} pixels)')
+    return None
+
+
+def _record_raster(rec):
+    """The raster facts a recorded refine was drawn with, in Kit.raster's
+    names, or None when the record has none."""
+    ra = rec.meta.get('raster') if rec is not None else None
+    if ra is None:
+        return None
+    opts = ra.get('opts')
+    return {'cull': str(ra['cull']), 'snap': float(ra['snap']),
+            'shift': float(getattr(opts, 'pixel_shift', 0.0) or 0.0),
+            'depth_bits': int(ra['depth_bits']),
+            'subset': ra.get('subset')}
+
+
+def _reproject(rec, out, prior, picture, scene, why):
+    """A re-projector from a recorded refine and its parked picture:
+    (re-projector, None) or (None, why). The key's G-buffer is checked
+    against the one the picture was shaded from when the record kept it
+    and the frame drew it by depth at its own size."""
+    from . import reproject as RP
+    sh = rec.meta.get('shade') if rec is not None else None
+    settings = None
+    if scene is None and sh is not None:
+        scene = sh['job'].scene
+    if scene is not None:
+        settings = getattr(scene, 'settings', None)
+    if settings is None and sh is not None:
+        settings = sh['job'].settings
+    if scene is None or settings is None:
+        if prior is not None:
+            prior.release()
+        return None, 'the frame left no scene to re-project'
+    moved = post_moves(settings, scene)
+    if moved is not None:
+        # R255 (field): the key would be the frame as shown, moved by a
+        # stage after it was rendered (post_moves); nothing is uploaded
+        if prior is not None:
+            prior.release()
+        return None, moved
+    raster = _record_raster(rec)
+    ra = rec.meta.get('raster') or {}
+    cpu_ids = None
+    if raster is not None and ra.get('painters') is None \
+            and not int(ra.get('subdiv_px', 0) or 0):
+        for _tex, kind, payload in rec.notes.values():
+            if kind == 'ids' and payload is not None:
+                cpu_ids = payload
+        pic = np.asarray(picture)
+        if cpu_ids is not None and \
+                np.asarray(cpu_ids).shape[:2] != pic.shape[:2]:
+            cpu_ids = None
+    return RP.arm_reprojector(scene, settings, picture, out, raster=raster,
+                              prior=prior, why=why, cpu_ids=cpu_ids)
+
+
+def arm_plain(scene, settings, picture, out, why, prior=None):
+    """R255 (field). A refine that was not recorded because its scene
+    state is refused whatever the view (preview.py `_rt_stand`): moving
+    frames are re-projected from its picture all the same. The raster
+    facts are derived where core/render derives them for its own raster
+    (reproject.plain_raster). Returns (re-projector or None, why).
+
+    The caller's contract: `picture` is the refine of `scene` under its
+    own camera with `settings`, as parked (core/render's orientation,
+    row 0 the bottom), never a picture of another view or one flipped
+    for display. No G-buffer of the refine exists to check the pairing
+    against, and the key's trial cannot see it (reproject.
+    arm_reprojector says why, with the numbers): a wrong pairing arms
+    and draws moved views from the wrong pixels."""
+    from . import reproject as RP
+    if _session()['dead'] or not _reprojectable(why):
+        if prior is not None:
+            prior.release()
+        return None, why
+    moved = post_moves(settings, scene)
+    if moved is not None:
+        # R255 (field): refused by the moving stage's name before
+        # anything is uploaded; the panel keeps the exact road's reason
+        if prior is not None:
+            prior.release()
+        _say('real-time navigation: moving frames cannot be re-projected '
+             f'either ({moved})')
+        return None, why
+    rp, why_rp = RP.arm_reprojector(
+        scene, settings, picture, out,
+        raster=RP.plain_raster(settings, scene), prior=prior, why=why)
+    if rp is None:
+        _say('real-time navigation: moving frames cannot be re-projected '
+             f'either ({why_rp})')
+        return None, why
+    _say('real-time navigation: moving frames are re-projected from the '
+         f'frame at rest ({why})')
+    said_armed(rp)
+    return rp, why
+
+
+def _arm_kit(rec, frame_last, chain_last, out, prior, lines):
+    """arm's exact road: (kit or None, why, the trial's scope or None).
+    What it would say on the console when it arms nothing goes to
+    `lines` (arm says it, or says that moving frames are re-projected)."""
+    _say_ = lines.append
     if _session()['dead']:
         LAST.update(status='refused', why=_session()['dead'])
-        return None, _session()['dead']
+        return None, _session()['dead'], 'session'
     if prior is not None and prior.dead is None \
             and rec.meta.get('redrawn'):
         # (second review) a refine drawn twice after a first attempt
         # that failed for no reason of its own: its record is two
         # attempts' events, so nothing is audited against it and
         # nothing is concluded. The kit stays as it was
-        LAST.update(status='armed', why='', passes=len(prior.steps),
-                    skipped=prior.skipped)
-        return prior, None
+        said_armed(prior)
+        return prior, None, None
     if prior is not None and prior.dead is None:
         # R255 (review): the kit stands only while the refines that
         # follow its motion are frames the hardware can redraw. One that
@@ -2091,52 +2374,50 @@ def arm(rec, frame_last, chain_last, out, prior=None):
         else:
             if gone:
                 prior.release()
-                _say(f'real-time navigation: this frame takes the '
-                     f'standard road ({gone})')
+                _say_(f'real-time navigation: this frame takes the '
+                      f'standard road ({gone})')
                 LAST.update(status='refused', why=gone)
-                return None, gone
+                return None, gone, None
             if prior.audits_left > 0 and prior.frames > 0:
                 why = audit(prior, rec, out)
                 if isinstance(why, _Declined):
                     prior.release()
-                    _say(f'real-time navigation: this frame takes the '
-                         f'standard road ({why})')
+                    _say_(f'real-time navigation: this frame takes the '
+                          f'standard road ({why})')
                     LAST.update(status='refused', why=str(why))
-                    return None, str(why)
+                    return None, str(why), None
                 if why:
                     prior.release()
-                    _say(f'real-time navigation is off for this frame '
-                         f'structure: {why}. The standard road draws it')
+                    _say_(f'real-time navigation is off for this frame '
+                          f'structure: {why}. The standard road draws it')
                     LAST.update(status='refused', why=why)
-                    return None, why
+                    return None, why, 'structure'
             prior.frames = 0
-            LAST.update(status='armed', why='', passes=len(prior.steps),
-                        skipped=prior.skipped)
-            return prior, None
+            said_armed(prior)
+            return prior, None, None
     kit, why = build(rec, frame_last, chain_last)
     if kit is None:
-        _say(f'real-time navigation: this frame takes the standard road '
-             f'({why})')
-        return None, why
+        _say_(f'real-time navigation: this frame takes the standard road '
+              f'({why})')
+        return None, why, None
     why = trial(kit, out)
     if why:
         scope = kit.scope
         kit.release()
         if scope == 'session':
-            _say(f'real-time navigation is off for this session: '
-                 f'{_session()["dead"] or why}. The standard road draws '
-                 f'every frame')
+            _say_(f'real-time navigation is off for this session: '
+                  f'{_session()["dead"] or why}. The standard road draws '
+                  f'every frame')
         elif scope in ('view', 'size', 'vote'):
-            _say(f'real-time navigation: this frame takes the standard '
-                 f'road ({why})')
+            _say_(f'real-time navigation: this frame takes the standard '
+                  f'road ({why})')
         else:
-            _say(f'real-time navigation is off for this frame structure: '
-                 f'{why}. The standard road draws it')
+            _say_(f'real-time navigation is off for this frame structure: '
+                  f'{why}. The standard road draws it')
         LAST.update(status='refused', why=why)
-        return None, why
+        return None, why, scope
     if kit.skipped:
         _say('real-time navigation: motion frames leave out '
              + ', '.join(kit.skipped) + ' (the frame at rest has them)')
-    LAST.update(status='armed', why='', passes=len(kit.steps),
-                skipped=kit.skipped)
-    return kit, None
+    said_armed(kit)
+    return kit, None, None

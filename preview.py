@@ -37,6 +37,7 @@ Rules the class keeps:
   see the difference on must never stall a final frame.
 """
 
+import copy
 import math
 import threading
 import time
@@ -863,8 +864,8 @@ class Viewport:
             if _rt.LAST.get('status') != 'armed':
                 # (review) the kit drew: whatever the last refine said
                 # (a render region that has gone since), the road is on
-                _rt.LAST.update(status='armed', why='',
-                                passes=len(kit.steps), skipped=kit.skipped)
+                # (a re-projector's line keeps the exact road's reason)
+                _rt.said_armed(kit)
             if kit.slow >= _rt.SLOW_FRAMES:
                 # the hardware is not keeping up at this size, and every
                 # frame holds the interface: this picture stays, drafts
@@ -890,6 +891,13 @@ class Viewport:
             with self.lock:
                 if self._rt_kit is kit:
                     self._rt_kit = None
+                if not getattr(kit, 'declined', False) \
+                        and not getattr(kit, 'timeout', False):
+                    # R255 (third review): the driver was asked and the
+                    # frame failed, so the target may be half drawn over
+                    # the view its key names, and texture() shows the
+                    # target whenever that view comes back
+                    self._rt_key = None
             self._rt_drop(kit)
             why = str(info).splitlines()[0] if info else 'unknown'
             _rt.LAST.update(status='refused', why=why)
@@ -899,11 +907,19 @@ class Viewport:
         self.kick(engine, standard=True)
         return False
 
-    def _rt_arm(self, rec, facts, settings, version):
+    def _rt_arm(self, rec, facts, settings, version, picture=None,
+                scene=None, camera=None, stand=None):
         """Turn a finished refine's device record into a kit (or audit
         the armed one against it). WORKER THREAD, pipeline held: every
         driver call inside crosses to the main thread like the frame's
-        own did. Never raises."""
+        own did. Never raises.
+
+        R255 (field): `picture` is the refine as parked, of `scene` under
+        `camera`. Where the exact road refuses the frame, moving frames
+        are re-projected from it (realtime.arm), and the re-projector
+        sits where a kit sits. `rec` None with `stand` (the standing
+        refusal): the refine was not recorded, and only the
+        re-projector is armed (realtime.arm_plain)."""
         try:
             from .gpu import device as _dev
             from .gpu import realtime as _rt
@@ -932,7 +948,18 @@ class Viewport:
                 out = _dev.Target(W, H)
                 with self.lock:
                     self._rt_out = out
-            kit, _why = _rt.arm(rec, facts[0], facts[1], out, prior=prior)
+            scn = None
+            if scene is not None:
+                scn = copy.copy(scene)
+                if camera is not None:
+                    scn.camera = camera
+                scn.settings = settings
+            if rec is None:
+                kit, _why = _rt.arm_plain(scn, settings, picture, out,
+                                          stand, prior=prior)
+            else:
+                kit, _why = _rt.arm(rec, facts[0], facts[1], out,
+                                    prior=prior, picture=picture, scene=scn)
             with self.lock:
                 # the trial drew into the target: whatever view it held
                 # is gone
@@ -940,14 +967,16 @@ class Viewport:
                 if kit is not None and version == self.version:
                     self._rt_kit, self._rt_version = kit, version
                     kit = None
-                elif kit is None and _rt.standing(_why):
+                if rec is not None and _rt.standing(_why):
                     # R255 (review): refused for what the scene state IS
                     # (a transparent film, Near Clip: Reject, glass).
                     # Every refine of this version would be recorded --
                     # each hidden material's pass drawn -- to hear the
                     # same answer: not recorded again until the scene or
-                    # a setting changes (_render)
-                    self._rt_stand = (version, str(_why))
+                    # a setting changes (_render). R255 (field): also
+                    # when a re-projector armed in its place -- it is
+                    # extended from the unrecorded refines
+                    self._rt_stand = (version, _why)
             self._rt_drop(kit)        # armed for a scene that moved on
         except Exception:                                       # noqa: BLE001
             import traceback
@@ -1158,6 +1187,7 @@ class Viewport:
             # the next camera may look at any of them
             rec = None
             rt_facts = None
+            stood = None
             if not draft and rect is None and holding and \
                     self.last_engaged == 'GPU':
                 try:
@@ -1171,6 +1201,8 @@ class Viewport:
                         # (_rt_arm): the frame is the unrecorded one,
                         # and the panel keeps the reason
                         _rt.said_standing(stand[1], settings)
+                        if _rt.enabled(settings):
+                            stood = stand[1]
                     elif _rt.enabled(settings):
                         post.LAST_CHAIN.clear()
                         rec = _rdev.record_begin()
@@ -1293,6 +1325,7 @@ class Viewport:
                     img, _rp = _post(img, retry)
                     self.last_engaged = 'CPU (guard)'
                     rec = None        # R255: nothing of a guarded frame
+                    stood = None
                     blk, tiles = _measure(img, retry)
                 self._black_prev = blk
                 self._black_tiles_prev = tiles
@@ -1387,7 +1420,8 @@ class Viewport:
                 img = np.concatenate(
                     [img, np.ones(img.shape[:2] + (1,), np.float32)], 2)
             img = _scrubbed(img)
-            arming = rec is not None and rt_facts is not None
+            arming = (rec is not None and rt_facts is not None) \
+                or stood is not None
             with self.lock:
                 self.frame = img
                 self.frame_rect = frame_rect
@@ -1414,7 +1448,16 @@ class Viewport:
                 # behind it
                 self._request_redraw(engine)
                 try:
-                    self._rt_arm(rec, rt_facts, settings, version)
+                    if rec is not None and rt_facts is not None:
+                        self._rt_arm(rec, rt_facts, settings, version,
+                                     picture=img, scene=scene,
+                                     camera=camera)
+                    else:
+                        # R255 (field): not recorded (the refusal stands),
+                        # re-projected all the same
+                        self._rt_arm(None, None, settings, version,
+                                     picture=img, scene=scene,
+                                     camera=camera, stand=stood)
                 finally:
                     with self.lock:
                         self.busy = False
@@ -1472,7 +1515,20 @@ class Viewport:
         """
         from .gpu import device as _dev
         with self.lock:
-            if self._rt_show and self._rt_tex is not None \
+            # R255 (third review): the target is shown when it holds THIS
+            # very view at this scene version, not only while `_rt_show`
+            # is up. kick() raised that flag again only with a kit armed
+            # and no worker busy, and the Viewport drops its kit at every
+            # frame the kit hands back: at rest on the view the hardware
+            # had drawn, after a move across a flip of the lobe vote, the
+            # screen was another view's 40 x 30 draft until the refine
+            # parked (4,800 of 4,800 pixels off this view's frame), and
+            # with a worker busy, the draft of a view visited in between
+            # (1,942 of 4,800)
+            rk, wanted = self._rt_key, self.wanted
+            here = (rk is not None and wanted is not None
+                    and rk == (wanted[0], self.version))
+            if (self._rt_show or here) and self._rt_tex is not None \
                     and not self._parked_is_wanted():
                 # R255: the newest picture is a real-time frame, and it
                 # never left the GPU -- the blit reads the target the

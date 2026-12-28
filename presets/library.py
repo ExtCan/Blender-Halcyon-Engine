@@ -2838,6 +2838,14 @@ PRESERVED = frozenset({
     # R255: how the viewport draws a moving view is the machine's
     # business, like the device it draws on
     'viewport_realtime',
+    # R255 (field): Generated Space says where the scene's procedural
+    # textures were placed, not how the picture looks, and no preset
+    # sets it. A preset applied with its reset (the default) put a
+    # scene of a file saved before 1.92 back on OBJECT, unstored, after
+    # the load had given it WORLD and stamped it: the castle's bricks
+    # were streaks again from then on, and no later load could tell.
+    # A preset leaves it where the scene has it now
+    'generated_space',
 }) | DEVICE_KEYS
 
 
