@@ -521,6 +521,9 @@ shade on the card today.
 | A Halcyon Shader whose Diffuse Color reads an image with an alpha channel, under Force Model DS_DECAL, DECAL_ALPHA or N64_BLENDRGBA | 0.79 to 0.82 on 152 pixels of the Ball. The same fault as 6a, which is fixed for Blender's own BSDF nodes only: what a master or Console shader hands those combines is R252's rule, and the Console types that are built on a texture's alpha were not measured |
 | A Halcyon Shader with a VECTOR output wired into a scalar socket (Diffuse Level from Texture Coordinate's UV) | 0.51 apart: the evaluator reads the mean of the components, `Emitter.cast` their luminance. For a Principled BSDF this round refuses the case by name (section 4) |
 
+(R261, 1.99.0: the first three rows are closed -- one cause, the corner
+light; `docs-dev/r261/corner-light.md`. The other four stand.)
+
 The pixel rate under Radiosity and ambient occlusion agrees, Screen Door
 included. The first five rows are what the sweeps with global settings ran
 into (section 7); the last two were found while reading and probing. Rows

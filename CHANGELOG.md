@@ -10,13 +10,166 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
 
 - **What was asked.** "Make Halcyon's GPU device draw the CPU device's
   picture, or refuse by name, in three cases where it engages today and draws
-  another picture": Radiosity, and ambient occlusion, at Shading Rate Vertex
-  or Face or under a light model that shades at the corners, and Normal
-  Source: Face at Shading Rate Vertex or under such a model.
-- **What was done.** The code and its tests are in this commit. The account
-  -- this entry in full, the README's *Known limitations* and
-  `docs-dev/r261/corner-light.md` -- follows in the next one, with the final
-  numbers of the suite and the sweeps.
+  another picture." All three were measured in 1.94.0's testing with Halcyon
+  Shaders, on the simulator, and are older than that release: **Radiosity** at
+  Shading Rate Vertex or Face or under a light model that shades at the
+  corners (0.027 to 0.13 from the CPU's frame on 32 to 561 pixels); **ambient
+  occlusion** at those rates (0.009 to 0.085 on 14 to 253 pixels); **Normal
+  Source: Face** at Shading Rate Vertex or under a corner-rate model (0.15 to
+  0.59 on 43 to 65 pixels). The pixel rate agreed in all three. The rule of
+  the house: the GPU device draws the CPU device's picture or refuses by name
+  and shades on the CPU; Device: CPU pictures do not change.
+- **What was done.** All three draw the CPU's picture now, at Shading Rate
+  Vertex and Face and under the four corner-rate models the finding names
+  (SEGA_MODEL3, S22_MODULATE, SATURN_ADD, RENDERWARE_PC): engaged, 0.0000005
+  apart at most, and the same bits under the four models. They had one
+  cause. No term of the lighting is applied at a different place on the two
+  devices: at a corner rate the CPU lights the corners on BOTH, and the
+  card's pass only interpolates that light and multiplies by its per-pixel
+  albedo. The devices differed in which corners were lit together. The CPU
+  device lights the corners of the triangles a frame shows, every material in
+  one run; the GPU device lit every triangle of each material, a material at
+  a time. And a corner's light is not the corner's alone: with no pixel to
+  hash, ambient occlusion and the radiosity gather draw from the job's one
+  sequential random stream there, and a shared vertex is lit through one
+  triangle of the run that holds it, with that triangle's face normal under
+  Normal Source: Face. Another run, other numbers. The GPU device now makes
+  the CPU device's own call (`core/render.frame_corner_light`). The write-up,
+  with every table, is `docs-dev/r261/corner-light.md`; the tests are
+  `tests/test_r261_corner_light.py` (22 tests, 107 checks), registered in
+  `tests/run_all.py`. The full suite on the finished tree is
+  16,072 checks; the 32 that fail are the pins that need
+  `halcyon-1.89.0.zip` beside the package, the same 32 as on 1.94.0.
+- **How to read this.** "The CPU's picture" below is the frame the CPU device
+  renders in one process, which is the frame a refused GPU frame falls back
+  to; see "Not right yet" for what Worker Processes does to these same three
+  cases on the CPU device itself. **Neither Blender nor a graphics card was
+  available to this round: all of it has run on the simulator behind
+  `tests/fakedevice` only, and not one line of it on a driver.** This round
+  changes no shader: the pass, its uniforms and its textures are 1.94.0's, and
+  one texture (the corner light) carries other numbers. The version: 1.95.0
+  to 1.98.0 are taken by the real-time rounds R257 to R260 on another branch
+  that stands on the same 1.94.0; this entry is numbered past them so the two
+  meet without renaming, and does not contain them.
+
+#### What draws the CPU's picture now (Device: GPU)
+
+- **Radiosity, and ambient occlusion, at Shading Rate Vertex and Face and
+  under every light model that shades at the corners** (Gouraud, Flat, and
+  the console machines). On 1.94.0: 0.03 to 0.13, and 0.03 to 0.07, from the
+  CPU's frame on the test scene. The noise of both was right in kind and
+  fell on other corners.
+- **Normal Source: Face at Shading Rate Vertex and under the corner-rate
+  models** (0.29 to 0.60 on 1.94.0, a few dozen pixels around each
+  silhouette). The same fault with the same size, fixed with it: a **Faceted**
+  Halcyon Shader at the vertex rate, flat-shaded faces that share their
+  vertices, and two materials with different light models on one vertex
+  (0.26).
+- **Soft traced shadows beside ambient occlusion at a corner rate** (0.68 on
+  1.94.0: the occlusion's draws moved the shadows' to other places).
+- **A frame that shades only part of itself.** An adaptive anti-aliasing pass
+  and a render region light the corners of their own pixels' triangles on the
+  CPU; the GPU device is handed the same set. On 1.94.0 both were as far off
+  as the whole frame, and a camera that looked away from most of the scene
+  moved every pixel of a frame with occlusion and radiosity (0.016 to 0.058
+  on 2,485 of 3,072 pixels).
+- **A frame the card refuses late is the CPU's again.** When the driver
+  rejects a pass after the corners were lit, the CPU shades the frame; with
+  occlusion or radiosity at a corner rate that frame was 0.03 to 0.15 from
+  Device: CPU's, because the random stream had moved. It is put back.
+
+#### What refuses by name now
+
+- **A material whose model is named in two places that disagree.** The
+  Halcyon Material panel's model override over a node that names another
+  model: with Gouraud over a Phong Halcyon Shader the CPU lights the corners
+  with the Phong formula, and the GPU device lit every pixel and engaged 0.81
+  from the CPU's frame. Found while giving the GPU device the CPU's rate
+  table to light by. It is a different fault from the three above and is
+  fenced, not drawn: the frame shades on the CPU and the console says
+  `'<material>' shades at the VERTEX rate on the CPU and its pass was built
+  for the PIXEL rate`. The override alone, with no node to disagree with,
+  shades on the card as before.
+
+#### Real-Time Navigation
+
+- **A corner light that follows the view is declined by name.** A moving
+  frame's view is the hardware's and is decided after the corner light is
+  uploaded, so a moving frame lights every triangle of a material. Where the
+  light depends on which triangles are in view -- occlusion or radiosity at
+  a corner rate (and soft traced shadows beside them), a face's own normal
+  on shared vertices at the vertex rate -- that is another picture than the
+  frame at rest, and the view navigates on drafts: `the corner light of '<material>'
+  depends on which triangles are in view (...)`. The recorded refine
+  measures it (the light it drew against the light of the whole material)
+  and the real-time road reads the number, at every refine.
+- Two of the three cases were declined on 1.94.0 as well, under a name that
+  was not theirs (`the corner light ... follows the camera and costs 33 ms`,
+  a budget line that a faster machine would not have printed). Normal
+  Source: Face on shared vertices armed, and replayed a light that was no
+  frame's.
+- **A plain vertex- or face-rate scene arms as it did**, and its moving frame
+  is the standard road's (0.00 % of pixels differ). A recorded refine of such
+  a scene lights the triangles in view and, for the record, every triangle;
+  1.94.0 lit every triangle once. An F12 lights the triangles in view only.
+
+#### What changes when you update
+
+- **Device: GPU pictures with Radiosity or ambient occlusion at a corner
+  rate change**: their corner noise is the CPU device's now (the same amount
+  of it, on other corners). So do pictures with Normal Source: Face, flat
+  shading or a Faceted shader at the vertex rate on meshes whose faces share
+  vertices, around their silhouettes. Meshes exported from Blender share
+  vertices only inside one polygon, so there it is the first kind that
+  shows.
+- **Such a scene navigates on drafts, and says why.** Before, it armed or
+  was declined by a budget line as the machine's speed had it, and an armed
+  one replayed the light of every triangle, which was no frame's at rest.
+- **A material with a model override over a node of another model** renders
+  on the CPU on Device: GPU, by name. It rendered on the card, wrong.
+- **Device: CPU pictures do not change**, in any of this.
+
+#### Not right yet
+
+- **Device: CPU with Worker Processes draws these three cases differently
+  from Device: CPU in one process, and always has.** The cause is the CPU
+  device's own: each band of a split frame lights the corners its rows show,
+  from a random stream of its own. The whole frame against three bands, on
+  1.94.0 and on this release: occlusion at Shading Rate Vertex 0.034 on 43
+  pixels, radiosity at Shading Rate Face 0.14 on 1,426, Normal Source: Face
+  at Shading Rate Vertex 0.17 on 12; a plain corner-rate frame and the pixel
+  rate are the same bits. A corner run of more than 16,384 corners on more
+  than one thread is cut the same way. The brief's rule is that CPU pictures
+  do not change, so this is measured and left. Ending it means giving a
+  corner a random stream and an owner of its own, which changes every CPU
+  picture with occlusion or a gather at a corner rate.
+- **With occlusion or radiosity at a corner rate the corner noise changes
+  when the camera moves**, on both devices: it is a function of the
+  triangles in view. That is the CPU device's picture.
+- **Four of the seven faults 1.94.0 listed are still open**, none of them
+  this cause: Vertex Snapping with an image texture, a filtered texture
+  under a corner-rate combine, a Halcyon Shader's image alpha under the
+  three decal combines, and a vector output wired into a scalar socket.
+
+#### Tests
+
+- `tests/test_r261_corner_light.py` is new: 22 tests, 107 checks, in four
+  groups -- the three cases (K), what shared their cause (S), the mechanism
+  (M), real time (R). On 1.94.0 every one of the 22 fails. No pin of an
+  earlier round moved, and no function of the CPU road changed: `_shade_all`
+  and everything it calls are 1.94.0's text.
+- The full suite (`python3 -m halcyon.tests.run_all`, 61 minutes on four
+  shared cores): 16,072 checks, 16,040 pass and 32 fail. All 32 are the pins
+  that need `halcyon-1.89.0.zip` beside the package, which this machine does
+  not have; the same 32 fail on 1.94.0 (15,965 checks there, and this
+  file's 107 on top).
+- A sweep of 240 random frames at the corner rates, on both devices and both
+  trees: no Device: CPU frame moved a bit; 165 engaged another picture than
+  the CPU's on 1.94.0 and one does now -- one 8-bit step on one pixel under
+  N64_SHADE, where the corner light is the same bits on both devices and the
+  interpolated value sits on a rounding step (the rebuilt third barycentric
+  of 1.94.0's "Not right yet", still open); the 72 frames that were the
+  CPU's already are the same bits.
 
 ## [1.94.0] — 2026-12-06
 

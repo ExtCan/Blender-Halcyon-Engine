@@ -1956,7 +1956,16 @@ driver road and compares the two frames across textured and constant inputs,
 shadows on, off and ray-traced, the shading rates and a set of light models;
 checks each remaining fence by its refusal text; pins the two cut-out corners
 of the CPU device and the Screen Door corners of the driver road the round
-found; and arms the real-time road on scenes of such materials.
+found; and arms the real-time road on scenes of such materials. One holds
+1.99: `tests/test_r261_corner_light.py` renders Radiosity, ambient occlusion
+and Normal Source: Face at Shading Rate Vertex and Face and under four
+corner-rate light models on both devices and compares the frames; does the
+same for what shared their cause (a Faceted shader, flat faces and two
+materials on shared vertices, soft traced shadows, an anti-aliasing refine
+pass, a render region); records every corner-light run of a frame on both
+roads and holds them to the same triangles and the same random stream; holds
+a frame the driver refuses late to the CPU device's bits; and checks the
+real-time road's verdict on a corner light that follows the view.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2086,6 +2095,18 @@ of this has run on a hardware GPU yet.
   2026-10-04, `docs-dev/suite_1.90.0_fix2.log:12823-12878`). On a driver
   the exponential curves are driver-rounded and one 8-bit level may move
   at a step edge.
+- **The corner rates** (Shading Rate Vertex and Face, and every light model
+  that shades there). The lighting of such a material is the CPU's on both
+  devices: the corners are lit over a white surface, the pass interpolates
+  them and multiplies by its own per-pixel albedo, and no light, shadow,
+  occlusion or gather is written in GLSL. Since 1.99 the corner light is the
+  CPU road's own run: the corners of the triangles the frame shows, every
+  material of a rate together, on the job's random stream -- so Radiosity,
+  ambient occlusion and Normal Source: Face at those rates are the CPU
+  device's picture (they were up to 0.13, 0.085 and 0.59 from it; the card
+  had lit every triangle of each material apart, and a corner's light is not
+  always the corner's own). A material whose model is named in two places
+  that disagree about the rate refuses by name.
 - **The period light units and combiners** (1.90.0): GX and the DS unit
   shade in GLSL; the thirteen combiners interpolate CPU-lit, quantised
   corners and apply the machine's rule in the pass. **Refusing by name,
@@ -2406,9 +2427,12 @@ size and the Area lamp's contour: llvmpipe compiled and drew them, no hardware
 driver has.
 
 Not run on any driver, hardware or software: 1.93's Real-Time Navigation and
-its Principled emitter, and 1.94's Principled maps. The rounds that wrote
-them had neither Blender nor a graphics card, so every statement about them
-rests on the strict GLSL front-end, its NumPy simulator and the fake device.
+its Principled emitter, 1.94's Principled maps, and 1.99's corner light. The
+rounds that wrote them had neither Blender nor a graphics card, so every
+statement about them rests on the strict GLSL front-end, its NumPy simulator
+and the fake device. (1.99 changes no shader and no draw: the corner-light
+texture of a vertex- or face-rate pass carries other numbers, computed on the
+CPU as before.)
 The emitter is a few lines over arithmetic the Specular BSDF already runs on
 drivers, and 1.94's per-pixel surface is more text of the kind Halcyon
 Shaders already run there -- further texture chains, a normal chain,
@@ -2676,7 +2700,7 @@ is the fastest way to tell me what happened.
   through an instanced collection are read live at every F12.
 
 **Real-Time Navigation and Blender's own materials carry open items too
-(1.93, 1.94).**
+(1.93, 1.94, 1.99).**
 
 - **No driver has drawn the real-time road.** What a card can still say: its
   fill rule against the CPU's on shared edges, the depth precision left after
@@ -2720,19 +2744,43 @@ is the fastest way to tell me what happened.
   rebuilt from the other two) and is also behind the vertex-snapping and
   filtered-texture items below; the measurements are in
   `docs-dev/r256/principled.md`, section 9.
-- **Seven faults of the GPU device were measured in 1.94's testing and not
-  changed**, all with Halcyon Shaders, on the simulator: Radiosity, and
-  ambient occlusion, at Shading Rate Vertex or Face or under a light model
-  that shades there (0.03 to 0.13, and 0.009 to 0.085, from the CPU's frame;
-  the pixel rate agrees); Normal Source: Face at Shading Rate Vertex or under
-  such a model (0.15 to 0.59; Shading Rate Face agrees); Vertex Snapping
+- **Four faults of the GPU device measured in 1.94's testing are still
+  open**, all with Halcyon Shaders, on the simulator: Vertex Snapping
   with an image texture (three pixels of the test object, up to 1.4); a
   filtered texture under a corner-rate combine (one 8-bit step on
   one to three pixels); a Halcyon Shader whose Diffuse Color reads an image
   with an alpha channel under DS_DECAL, DECAL_ALPHA or N64_BLENDRGBA (0.8);
   and a vector output wired into a scalar socket of a Halcyon Shader (0.51).
   Render those looks on Device: CPU where the difference matters; the
-  measurements are in `docs-dev/r256/principled.md`.
+  measurements are in `docs-dev/r256/principled.md`. The other three of
+  that list -- Radiosity, ambient occlusion and Normal Source: Face at the
+  corner rates -- are the CPU device's picture since 1.99
+  (`docs-dev/r261/corner-light.md`), on the simulator only.
+- **Occlusion or radiosity at a corner rate keeps a moving view on drafts.**
+  Since 1.99 such a frame at rest (and at F12) is the CPU device's picture,
+  whose corner noise depends on which triangles are in view. A moving frame
+  cannot know that set before the hardware has drawn it, so the real-time
+  road declines the frame by name (`the corner light of '<material>' depends
+  on which triangles are in view`) and the standard road draws the motion.
+  The same holds for a face's own normal (Normal Source: Face, flat
+  shading, Faceted) at the vertex rate on a mesh whose faces share vertices;
+  a mesh exported from Blender shares them only inside one polygon. The
+  refine measures the difference, so a scene without one arms as before.
+- **On Device: CPU, Worker Processes changes those same pictures, and
+  always has.** With ambient occlusion or radiosity at Shading Rate Vertex
+  or Face (or under a light model that shades there), or Normal Source: Face
+  at the vertex rate, a frame split into bands is not the frame rendered in
+  one process: each band lights the corners its own rows show, from a random
+  stream of its own (0.034, 0.14 and 0.17 on the test scene; a plain
+  corner-rate frame and the pixel rate are the same bits). A corner run of
+  more than 16,384 corners on more than one thread is cut the same way.
+  Device: GPU draws the one-process picture. Found in 1.99's testing and not
+  changed: ending it gives every corner a random stream of its own, which
+  moves every CPU picture with occlusion or a gather at a corner rate.
+- **A material's model named in two places that disagree shades on the CPU**
+  (1.99): the Halcyon Material panel's model override over a node that names
+  a model of another shading rate. The console names the material and both
+  rates. Set the model in one place.
 - **A Max Composite with an empty Base draws another picture on Device: GPU,
   master shaders included.** Found in 1.93's testing and not changed: two Mix
   layers of Halcyon Shaders at Amount 0.5 over an empty Base are 0.36 from
@@ -3463,6 +3511,9 @@ halcyon/
     test_r255_realtime.py  test_r255_principled.py
                  and 1.94.0's: a Principled BSDF's maps on the driver:
     test_r256_principled.py
+                 and 1.99.0's: the corner light of a vertex- or face-rate
+                 pass, on both devices:
+    test_r261_corner_light.py
   docs/          the preview sheets
   legacy_import.py   the 2.79 importer
   sparking.py        the Sparking! ZERO material importer (FModel .json)
