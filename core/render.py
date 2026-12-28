@@ -27,7 +27,8 @@ from . import reyes as REYES            # R251 C119 (MAT-B)
 from . import shading as SH
 from . import combine as CB          # R251 material pack (MAT-A)
 from .bvh import BVH
-from .nodeeval import Closure, GraphEvaluator, ShadeContext, to_color, to_value
+from .nodeeval import (Closure, DROPPED, GraphEvaluator, ShadeContext,
+                       to_color, to_value)
 from .texture import Texture
 
 EMPTY = -1
@@ -625,7 +626,11 @@ def closure_rank(cl, n, area=None):
     side's, 'hw': the masters' clipped sum's} -- over whatever `n`
     points `cl` was evaluated on, each point counted by `area` when one
     is given. `ShadeJob.lobe_rank` evaluates it ONCE per material over
-    the material's own surface."""
+    the material's own surface.
+
+    A master lobe its blend has DROPPED (nodeeval.DROPPED: an amount the
+    tree holds at an end) is no lobe of the material and has no vote: it
+    is none of the kinds read here, as in closure_to_surface."""
     if area is None:
         def mean(x):
             return float(np.mean(x))
@@ -663,6 +668,22 @@ def closure_to_surface(cl, ctx, settings, material=None, rank=None):
     `rank` (a `closure_rank` dict, or a callable returning one or None)
     is the per-MATERIAL vote behind the picks that cannot blend; without
     one the batch's own mean weights vote, as they always did.
+
+    A MASTER LOBE AT ZERO WEIGHT CONTRIBUTES NOTHING, in two parts:
+
+    * per pixel -- a pixel no master lobe reaches (their weights total
+      1e-6 or less) is the surface its plain lobes make alone, slot for
+      slot and its normal too: the plain branch's own arithmetic, run for
+      those pixels (see `plain_slots` and the end of the master branch);
+    * per material -- a master lobe its blend has DROPPED, an amount the
+      tree itself holds at an end (nodeeval.DROPPED), is no lobe of the
+      material: it blends nothing, names nothing and has no vote.
+
+    So Mix Shader at Fac 1 of (a master shader, a Blender BSDF node) is
+    the picture of that node alone. What a LIVE master names by the vote
+    -- the model, the extras -- is still one answer for the material, as
+    it has to be: under a factor per pixel the plain side's pixels are its
+    own surface, shaded with the material's one model.
     """
     n = ctx.n
     surf = SH.Surface(n)
@@ -737,6 +758,11 @@ def closure_to_surface(cl, ctx, settings, material=None, rank=None):
     diff_model = None
 
     for kind, w, p in cl.items:
+        if kind == DROPPED:
+            # a master lobe on the side its blend dropped: nothing of it
+            # is shaded (not its Normal either). It is in the list so
+            # that a blend which keeps nothing is not the EMPTY closure
+            continue
         w = np.clip(np.asarray(w, np.float32).reshape(-1), 0.0, None)
         if w.shape[0] != n:
             w = np.broadcast_to(w, (n,)).copy()
@@ -791,6 +817,82 @@ def closure_to_surface(cl, ctx, settings, material=None, rank=None):
         elif kind == 'HOLDOUT':
             transp += w
 
+    def plain_slots(s):
+        """The plain branch: the slots of Surface `s` from the plain
+        lobes' own weights, pixel by pixel. A closure with no master lobe
+        is this and nothing more; under master lobes it is run for the
+        pixels none of them reaches, on a second Surface that starts
+        where `surf` stands here (the material's fallback and what the
+        plain lobes wrote in the loop above)."""
+        # EVERY slot is decided PER PIXEL, from that pixel's own lobe
+        # weights. These read `np.any(...)` over the batch, so one
+        # pixel's surface hung on which other pixels happened to be
+        # shaded with it: a pure-emission pixel of a masked Mix Shader
+        # (Diffuse, Emission) kept the material's fallback diffuse fully
+        # LIT when its chunk, its pool band or its render region lay
+        # wholly on the emission side, and had no diffuse at all when
+        # one diffuse pixel shared the batch -- a hard edge through the
+        # glow wherever a batch boundary fell (1280x960 in-process: 27929
+        # pixels of the demo ball, 1.93 apart).
+        #
+        # A pixel whose closure carries NO diffuse weight has no diffuse
+        # response -- Blender's own answer for an Emission, a Glossy, a
+        # Glass or a Transparent alone: diffuse level 0 and NO ambient
+        # share (the ambient term is the diffuse colour's answer to the
+        # ambient pool, and it does not read the level), over a WHITE
+        # diffuse colour. White, not black: nothing at the pixel rate
+        # reads it any more, and the two roads that do read the colour
+        # alone want the identity -- the corner road's `light x albedo`
+        # (a black albedo would wipe the glow and the highlight the
+        # corners just lit) and a see-through pixel's refraction tint.
+        # It must not hang on the colour either way: the deferred pass
+        # fills its diffuse slot from the graph's own colour chain, so
+        # only the LEVEL and the AMBIENT can say "no diffuse" on both
+        # devices. The graph-less material and the empty closure never
+        # reach here (the early return above keeps the fallback surface).
+        has_d = diff_w > 1e-6
+        s.diffuse = np.where(
+            has_d[:, None], diff / np.maximum(diff_w, 1e-6)[:, None],
+            np.float32(1.0)).astype(np.float32)
+        s.diffuse_level = np.clip(diff_w, 0.0, 1.0)
+        # ...and WITH a diffuse weight the ambient level carries the
+        # diffuse SHARE of the pixel's covered surface: the weight that
+        # answers the pool over the coverage (1 - the Transparent
+        # share). A lobe at any weight above zero kept the whole ambient
+        # term, so a Fac running up to 1 dropped the lobe's colour times
+        # the pool where it arrived; the share fades it out with the
+        # lobe. A share within float noise of the whole IS the whole, so
+        # a Diffuse, a Translucent, a Principled at Metallic 0 and any
+        # of them mixed with a Transparent alone keep their ambient bit
+        # for bit.
+        share = amb_w / np.maximum(1.0 - transp, 1e-6)
+        part = has_d & (share < 1.0 - 1e-6)
+        s.ambient = np.where(
+            has_d, np.where(part, s.ambient * np.clip(share, 0.0, 1.0),
+                            s.ambient),
+            np.float32(0.0)).astype(np.float32)
+        # the specular side had the same shape: level 0 without a glossy
+        # weight (it always was), the colour the material's own there
+        has_s = spec_w > 1e-6
+        s.specular = np.where(
+            has_s[:, None], spec / np.maximum(spec_w, 1e-6)[:, None],
+            s.specular).astype(np.float32)
+        s.specular_level = np.clip(spec_w, 0.0, 1.0)
+        # ...and the roughness: a pixel no rough-carrying lobe reaches
+        # keeps the material's own (it read roughness 0, exponent 8192,
+        # the moment a rough lobe shared its batch)
+        has_r = rough_w > 1e-6
+        r = np.clip(rough_acc / np.maximum(rough_w, 1e-6), 0.0, 1.0)
+        # Blender roughness -> a Phong/Blinn exponent, the classic mapping
+        g = np.minimum(np.maximum(2.0 / np.maximum(r * r * r * r, 1e-5) - 2.0,
+                                  0.5).astype(np.float32), 8192.0)
+        s.roughness = np.where(has_r, r, s.roughness).astype(np.float32)
+        s.glossiness = np.where(has_r, g,
+                                s.glossiness).astype(np.float32)
+        s.emission = emis
+        s.opacity = np.clip(1.0 - transp, 0.0, 1.0)
+        s.reflect = np.clip(refr, 0.0, 1.0)
+
     if halcyon:
         # Every master lobe contributes BY ITS WEIGHT: the parameters blend
         # in material space -- which is exactly how the fixed-function era
@@ -805,6 +907,38 @@ def closure_to_surface(cl, ctx, settings, material=None, rank=None):
             wsum += hwl
         hw = np.clip(wsum, 0.0, 1.0)
         norm_w = np.maximum(wsum, np.float32(1e-6))
+        # A PIXEL NO MASTER LOBE REACHES IS ITS PLAIN LOBES' SURFACE.
+        # `hmix` weighs each master's field by its share of the master
+        # weight, and at a total of nothing every field came out 0,
+        # whatever its neutral value. The slots mixed with the plain side
+        # further down were put right there; the ones only a master
+        # carries were not -- Brilliance 0 where it is 1 (the diffuse
+        # term stopped following the lamp: pow(cos, 0)), an IOR of 1, a
+        # Fresnel and a Rim power of 0, black Fresnel, rim, reflection and
+        # sheen colours -- and the ones the mix gets to another way than
+        # the plain branch does were its own (the ambient level beside a
+        # glossy and a transparent share, the specular colour and the
+        # roughness of a pixel with no such lobe, a plain glossy lobe's
+        # metallic and anisotropy, a glass lobe's IOR). Mix Shader at Fac
+        # 1 of (a Halcyon Shader, a Diffuse BSDF) was 1.45 from that
+        # Diffuse BSDF alone on 136 of the demo Ball's 152 pixels, and
+        # under a mask as the Fac 65 of them were neither side's picture.
+        #
+        # So such a pixel is not derived a second way: it is the plain
+        # branch itself (plain_slots), run on a Surface that starts where
+        # this one stands, and taken slot for slot below. Nothing here is
+        # computed for a batch every pixel of which a master reaches --
+        # one master at full weight, every blend of masters -- and those
+        # shade bit for bit as they did. "Reaches" is this function's own
+        # bar for a weight (1e-6: float noise under it is no share).
+        absent = wsum <= np.float32(1e-6)
+        lone = None
+        if np.any(absent):
+            lone = SH.Surface.__new__(SH.Surface)
+            for name in SH.Surface.__slots__:
+                setattr(lone, name, getattr(surf, name))
+            plain_slots(lone)
+        plain_normal = normal         # what the plain lobes bent it to
 
         def hmix(key, default, colour=False):
             acc = np.zeros((n, 3), np.float32) if colour \
@@ -1132,75 +1266,30 @@ def closure_to_surface(cl, ctx, settings, material=None, rank=None):
         if votes is not None and gloss_model is not None and \
                 votes['spec'] > votes['hw']:
             model = gloss_model
+        if lone is not None:
+            # the pixels no master lobe reaches: every per-fragment slot
+            # is the plain branch's (a slot neither branch wrote is one
+            # array in both, and stays)
+            for name in SH.Surface.__slots__:
+                mine, theirs = getattr(surf, name), getattr(lone, name)
+                if mine is theirs or not isinstance(mine, np.ndarray) \
+                        or mine.ndim < 1 or mine.shape[0] != n:
+                    continue
+                gone = absent.reshape((n,) + (1,) * (mine.ndim - 1))
+                setattr(surf, name, np.where(gone, theirs, mine)
+                        .astype(mine.dtype, copy=False))
+            if normal is not plain_normal:
+                # ...and no master's Normal bends them (nor its Faceted
+                # flag): the plain lobes' own, or the surface's as it is.
+                # An array for every batch of the material, whoever fills
+                # it, so that no pixel's normal hangs on its batch
+                bent = plain_normal if plain_normal is not None else ctx.N
+                normal = np.where(absent[:, None],
+                                  np.asarray(bent, np.float32),
+                                  np.asarray(normal, np.float32)) \
+                    .astype(np.float32)
     else:
-        # EVERY slot is decided PER PIXEL, from that pixel's own lobe
-        # weights. These read `np.any(...)` over the batch, so one
-        # pixel's surface hung on which other pixels happened to be
-        # shaded with it: a pure-emission pixel of a masked Mix Shader
-        # (Diffuse, Emission) kept the material's fallback diffuse fully
-        # LIT when its chunk, its pool band or its render region lay
-        # wholly on the emission side, and had no diffuse at all when
-        # one diffuse pixel shared the batch -- a hard edge through the
-        # glow wherever a batch boundary fell (1280x960 in-process: 27929
-        # pixels of the demo ball, 1.93 apart).
-        #
-        # A pixel whose closure carries NO diffuse weight has no diffuse
-        # response -- Blender's own answer for an Emission, a Glossy, a
-        # Glass or a Transparent alone: diffuse level 0 and NO ambient
-        # share (the ambient term is the diffuse colour's answer to the
-        # ambient pool, and it does not read the level), over a WHITE
-        # diffuse colour. White, not black: nothing at the pixel rate
-        # reads it any more, and the two roads that do read the colour
-        # alone want the identity -- the corner road's `light x albedo`
-        # (a black albedo would wipe the glow and the highlight the
-        # corners just lit) and a see-through pixel's refraction tint.
-        # It must not hang on the colour either way: the deferred pass
-        # fills its diffuse slot from the graph's own colour chain, so
-        # only the LEVEL and the AMBIENT can say "no diffuse" on both
-        # devices. The graph-less material and the empty closure never
-        # reach here (the early return above keeps the fallback surface).
-        has_d = diff_w > 1e-6
-        surf.diffuse = np.where(
-            has_d[:, None], diff / np.maximum(diff_w, 1e-6)[:, None],
-            np.float32(1.0)).astype(np.float32)
-        surf.diffuse_level = np.clip(diff_w, 0.0, 1.0)
-        # ...and WITH a diffuse weight the ambient level carries the
-        # diffuse SHARE of the pixel's covered surface: the weight that
-        # answers the pool over the coverage (1 - the Transparent
-        # share). A lobe at any weight above zero kept the whole ambient
-        # term, so a Fac running up to 1 dropped the lobe's colour times
-        # the pool where it arrived; the share fades it out with the
-        # lobe. A share within float noise of the whole IS the whole, so
-        # a Diffuse, a Translucent, a Principled at Metallic 0 and any
-        # of them mixed with a Transparent alone keep their ambient bit
-        # for bit.
-        share = amb_w / np.maximum(1.0 - transp, 1e-6)
-        part = has_d & (share < 1.0 - 1e-6)
-        surf.ambient = np.where(
-            has_d, np.where(part, surf.ambient * np.clip(share, 0.0, 1.0),
-                            surf.ambient),
-            np.float32(0.0)).astype(np.float32)
-        # the specular side had the same shape: level 0 without a glossy
-        # weight (it always was), the colour the material's own there
-        has_s = spec_w > 1e-6
-        surf.specular = np.where(
-            has_s[:, None], spec / np.maximum(spec_w, 1e-6)[:, None],
-            surf.specular).astype(np.float32)
-        surf.specular_level = np.clip(spec_w, 0.0, 1.0)
-        # ...and the roughness: a pixel no rough-carrying lobe reaches
-        # keeps the material's own (it read roughness 0, exponent 8192,
-        # the moment a rough lobe shared its batch)
-        has_r = rough_w > 1e-6
-        r = np.clip(rough_acc / np.maximum(rough_w, 1e-6), 0.0, 1.0)
-        # Blender roughness -> a Phong/Blinn exponent, the classic mapping
-        g = np.minimum(np.maximum(2.0 / np.maximum(r * r * r * r, 1e-5) - 2.0,
-                                  0.5).astype(np.float32), 8192.0)
-        surf.roughness = np.where(has_r, r, surf.roughness).astype(np.float32)
-        surf.glossiness = np.where(has_r, g,
-                                   surf.glossiness).astype(np.float32)
-        surf.emission = emis
-        surf.opacity = np.clip(1.0 - transp, 0.0, 1.0)
-        surf.reflect = np.clip(refr, 0.0, 1.0)
+        plain_slots(surf)
         if model is None:
             model = gloss_model or diff_model
 
@@ -4678,12 +4767,23 @@ def shade_vertex_rate(job, tri_subset, rate, st=None):
 
 
 def bi_node_props(mat):
-    """The BI material node's props dict from a material's graph, or None."""
+    """The BI material node's props dict from a material's graph, or None.
+
+    The first BI Material of the tree, wired or not, as it always was --
+    but for one the tree itself DROPS (nodeeval.dropped_nodes: Mix Shader
+    at Fac 1 of a BI Material and a Diffuse BSDF). Its lobe shades
+    nothing and names nothing, and the panels read from here are the
+    material's: Subsurface Scattering scattered the Diffuse BSDF the
+    blend kept, and Shadow > Cast took its shadow off the floor."""
     graph = getattr(mat, 'graph', None) if mat is not None else None
     if not graph:
         return None
-    for node in graph.get('nodes', {}).values():
-        if node.get('bl_idname') == 'HALCYON_BIMaterialNode':
+    from .nodeeval import dropped_nodes
+    nodes = graph.get('nodes', {})
+    gone = dropped_nodes(nodes, graph.get('output'), 'Surface')
+    for nid, node in nodes.items():
+        if nid not in gone and \
+                node.get('bl_idname') == 'HALCYON_BIMaterialNode':
             return node.get('props', {})
     return None
 

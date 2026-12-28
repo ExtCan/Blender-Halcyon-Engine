@@ -199,10 +199,15 @@ def _node_of(graph):
     Cartoon Shader feeding the output), or None."""
     if not graph:
         return None
+    # (not one the tree itself drops -- nodeeval.dropped_nodes: Mix Shader
+    # at Fac 1 of two Anime Shaders read the Screen Shadow Length of the
+    # dropped one, 1.830 apart on 9 pixels)
+    from .nodeeval import dropped_nodes
     nodes = graph.get('nodes', {}) or {}
-    for nd in nodes.values():
-        if nd.get('bl_idname') in ('HALCYON_AnimeShaderNode',
-                                   'HALCYON_CartoonNode'):
+    gone = dropped_nodes(nodes, graph.get('output'), 'Surface')
+    for nid, nd in nodes.items():
+        if nid not in gone and nd.get('bl_idname') in (
+                'HALCYON_AnimeShaderNode', 'HALCYON_CartoonNode'):
             return nd
     return None
 

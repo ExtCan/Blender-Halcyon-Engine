@@ -14,7 +14,7 @@ GLSL/HLSL compiler for coded-shader nodes, and a complete GPU port of all
 three stages that is held to the CPU picture pixel for pixel — same frame,
 same numbers, on either device, in any band, on any worker. Everything is
 Python and NumPy, nothing compiled, and the whole engine runs headless
-without Blender for its 16,444-check test suite.
+without Blender for its 16,618-check test suite.
 
 ![one toy, sixteen looks](docs/halcyon_contact_sheet.png)
 
@@ -73,8 +73,8 @@ eight categories · 143 resolution presets · 114 Pre-Made material templates
 in fourteen families · twelve sky modes, 303 skies, 48 waters, ten infinite
 grounds · real volumes (eight scattering models, mesh containers, voxels) ·
 416 render settings, every one proven to change what it claims · a
-16,444-check suite that runs without Blender · about 161,000 lines
-of Python and NumPy (294,000 with the tests), no compiled dependencies.
+16,618-check suite that runs without Blender · about 162,000 lines
+of Python and NumPy (297,000 with the tests), no compiled dependencies.
 
 ---
 
@@ -1951,9 +1951,14 @@ the CPU device's frame, its fences by name, the blends of shader nodes
 the frame pass refuses, and a shader node's own linked sockets, read from
 the node tree: a mask the frame probe's sixteen fragments miss, a second
 view on the first view's plan, and every socket of every shader node
-against the probe shown every pixel. `tests/fuzz_r255_trees.py` draws
-random trees of shader nodes on both devices from two views; it is run by
-hand, not by `run_all`.
+against the probe shown every pixel. And it holds that a master shader a
+blend keeps at zero weight contributes nothing, on the CPU device first:
+the picture is the node the blend keeps, bit for bit; under a mask a
+pixel the master shader does not reach is the other node's own surface;
+and one reading of the tree names the master shader for the closure and
+for the shading rate alike.
+`tests/fuzz_r255_trees.py` draws random trees of shader nodes on both
+devices from two views; it is run by hand, not by `run_all`.
 
 The GPU pipeline is tested headlessly too: the same GLSL the driver compiles
 is executed by the compiler's own NumPy backend against the same packed
@@ -2252,7 +2257,9 @@ and *Real-Time Navigation* below); neither has run on a hardware GPU yet.
   with master shaders, or Glossy with Metallic); an amount held at an end,
   which is no blend but the side it keeps (a Fac or Mix Amount at 0 or 1, a
   Color Blend at 0, a Composite layer at Amount 0 or a Mix layer at Amount 1,
-  unlinked or fed by a Value node); one node alone under a Max Blend, Shellac
+  unlinked or fed by a Value node -- on Device: CPU too: a master shader on
+  the side it drops names nothing, not the model nor the shading rate); one
+  node alone under a Max Blend, Shellac
   or Composite layer whose amount is not linked. **An empty socket** beside
   other shader nodes shades on the CPU, by name, and so does one that scales
   the node it is alone with (a Max Shellac's empty Base above Color Blend 1,
@@ -2737,16 +2744,28 @@ is the fastest way to tell me what happened.
   Value or an RGB node, or put the texture on one Halcyon Shader's own
   sockets (Convert to Halcyon Shader does that for one of Blender's BSDF
   nodes alone).
-- **Four older things the random-tree generator found** (1.93,
-  `tests/fuzz_r255_trees.py`), none of them fixed. On both devices: a master
-  shader that a blend holds at zero weight changes the picture of the
-  Blender BSDF node the blend keeps (Mix Shader at Fac 1 of a Halcyon Shader
-  and a Diffuse BSDF is not the Diffuse BSDF alone). On Device: GPU only: a
-  Brilliance of exactly 0, where a face is turned away from a lamp; a
+- **Three older things the random-tree generator found** (1.93,
+  `tests/fuzz_r255_trees.py`), none of them fixed, each on Device: GPU only:
+  a Brilliance of exactly 0, where a face is turned away from a lamp; a
   Halcyon Shader mixed with a Max material, the Halcyon Shader first and at
   least as heavy, from some views; a Roughness of exactly 0 under Override
   Cook-Torrance, on one pixel. The numbers are in the CHANGELOG's 1.93.0
-  entry under "Not right yet".
+  entry under "Not right yet". (The fourth is closed: a master shader that a
+  blend holds at zero weight contributes nothing, and Mix Shader at Fac 1 of
+  a Halcyon Shader and a Diffuse BSDF is the Diffuse BSDF alone.)
+- **Under a linked factor a material still has one shading model.** A
+  blend's amount that is left unlinked or fed by a Value node drops the
+  side it gives no weight, master shader and all. A linked factor does not,
+  whatever it reads: the pixels the master shader does not reach are the
+  other node's own surface, shaded the way the material's master shader
+  names. Beside a Halcyon Shader as the Add menu makes it that is the
+  other node's own picture; a Diffuse BSDF mixed by a mask with a Toon
+  Halcyon Shader is lit through Toon on its own side too, and with a
+  Console Emulation, an Anime or a Cartoon Shader that master's way.
+- **A Blender BSDF node a blend drops still hands on its Normal**, on both
+  devices: Mix Shader at Fac 0 of a Diffuse BSDF and a Diffuse BSDF with a
+  normal map bends the first one. Older than 1.93; what 1.93 closed is the
+  master shaders' half of it.
 - **Alpha Threshold does nothing at the Vertex and Face shading rates, nor
   at any rate under a console shading model** (their combine runs on the
   same corner road), on either device: that road takes its alpha from the

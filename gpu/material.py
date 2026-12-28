@@ -4681,29 +4681,13 @@ def _held_constant(nodes, sock):
     node's type, on both roads (nodeeval.n_value, emit.e_value).
     Anything else linked is taken to vary per pixel -- an image, a mask,
     arithmetic over them, and equally a chain that happens to compute a
-    constant, which only sampling could tell (R255 review)."""
-    link = (sock or {}).get('link')
-    hops = 0
-    while link:
-        src = (nodes or {}).get(link[0]) or {}
-        kind = str(src.get('bl_idname', ''))
-        if kind == 'NodeReroute' and hops < 64:
-            hops += 1
-            link = ((src.get('inputs') or [{}])[0] or {}).get('link')
-            if not link:
-                return False, None        # a Reroute fed by nothing
-            continue
-        if kind == 'ShaderNodeValue':
-            try:
-                return True, float((src.get('props') or {}).get('value',
-                                                                0.5))
-            except (TypeError, ValueError):
-                return True, None
-        return False, None
-    try:
-        return True, float((sock or {}).get('default'))
-    except (TypeError, ValueError):
-        return True, None
+    constant, which only sampling could tell (R255 review).
+
+    The rule itself is the evaluator's (nodeeval.held_amount): the CPU's
+    blends ask it which side they DROP, so "held at an end" is one
+    reading of the tree on both devices."""
+    from ..core.nodeeval import held_amount
+    return held_amount(nodes, sock)
 
 
 #: R255 (third reading): the nodes that read NOTHING of the surface -- no
@@ -5062,8 +5046,15 @@ def _lobe_mismatch(a, b, slot):
     whatever the weights are at a pixel: closure_to_surface turns the
     weights into the levels and the ambient share, and averages every
     other parameter by them."""
-    ia = list(getattr(a, 'items', None) or ())
-    ib = list(getattr(b, 'items', None) or ())
+    from ..core.nodeeval import DROPPED
+
+    def lobes(cl):
+        # (a master lobe its own blend has dropped -- a group node that
+        # holds a Mix Shader at an end -- is compared as the master lobe
+        # at weight zero it was before the evaluator named it)
+        return [('HALCYON' if kind == DROPPED else kind, w, p)
+                for kind, w, p in (getattr(cl, 'items', None) or ())]
+    ia, ib = lobes(a), lobes(b)
     if [k for k, _w, _p in ia] != [k for k, _w, _p in ib]:
         return 'the lobes they carry'
     chain = ('GLOSSY',) if slot == 'specular' else ('DIFFUSE', 'HALCYON')

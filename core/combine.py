@@ -722,11 +722,20 @@ def _master_node(mat):
     graph = getattr(mat, 'graph', None) if mat is not None else None
     if not graph:
         return None
-    for node in graph.get('nodes', {}).values():
-        if node.get('bl_idname') in ('HALCYON_ShaderNode',
-                                     # R252: the Console Emulation Shader
-                                     # carries Toon Size and Toon Steps too
-                                     'HALCYON_ConsoleShaderNode'):
+    # (not a node the tree itself drops -- nodeeval.dropped_nodes. Under
+    # Mix Shader at Fac 1 of a Toon Halcyon Shader and a DS Toon node the
+    # table was built from the dropped one's Toon Size: with the model
+    # the kept node's, as first_in_trees now has it, still 0.905 from the
+    # DS node alone on 31 pixels of the demo Ball)
+    from .nodeeval import dropped_nodes
+    nodes = graph.get('nodes', {})
+    gone = dropped_nodes(nodes, graph.get('output'), 'Surface')
+    for nid, node in nodes.items():
+        if nid not in gone and node.get('bl_idname') in (
+                'HALCYON_ShaderNode',
+                # R252: the Console Emulation Shader
+                # carries Toon Size and Toon Steps too
+                'HALCYON_ConsoleShaderNode'):
             return node
     return None
 

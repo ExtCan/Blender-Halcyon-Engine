@@ -58,6 +58,18 @@ pass carries it per pixel, and at the Vertex and Face rates, where the
 pass is handed its alpha and no more. tests/fuzz_r255_trees.py draws the
 trees nobody thought of.
 
+What that generator found first is held by tests q17 to q19: a master
+shader a blend holds at ZERO WEIGHT. Mix Shader at Fac 1 of (a Halcyon
+Shader, a Diffuse BSDF) was not the Diffuse BSDF alone on Device: CPU
+(1.674 apart on 136 of the Ball's 152 pixels): the collapse of the closure
+weighed a master's fields by a share of nothing, and every one read 0;
+and a lobe that weighed nothing still named the model, the normal's
+carrier and -- before any closure was read -- the material's shading
+rate, wire carve and combine. A master lobe at zero weight contributes
+nothing now: per pixel (a pixel no master lobe reaches is its plain
+lobes' own surface) and per material (an amount the tree holds at an end
+drops its side: nodeeval.DROPPED, dropped_inputs).
+
     python -m halcyon.tests.test_r255_principled
 """
 import re
@@ -2994,6 +3006,931 @@ def test_q16_a_corner_rate_pass_is_handed_its_alpha_and_no_more():
     bake, why = _probed(rig, mixed('Specular Level', thr=50.0))
     check('... but not one on its Specular Level',
           why is None and bake is not None, str(why))
+
+
+# ------------------------------------------- a master shader at zero weight
+
+
+#: the generator's second view (fuzz_r255_trees.SIDE_VIEW): the Box's faces
+#: are turned away from both lamps there
+_SIDE = (-9.0, 0.2, 2.0)
+_WARM = (0.8, 0.3, 0.2, 1.0)
+
+
+def _halcyon(model='PHONG', nid='a', color=(0.1, 0.2, 0.9, 1.0)):
+    return _with(_master(nid, color), props={'model': model})
+
+
+def _is_alone(label, graph, alone, slot=1, **kw):
+    """`graph` on Device: CPU is the picture of `alone`, bit for bit."""
+    want = _render({slot: alone}, 'CPU', **kw)[0]
+    got = _render({slot: graph}, 'CPU', **kw)[0]
+    d = np.abs(want - got).max(axis=2)
+    return check(label, np.array_equal(want, got),
+                 f'{float(d.max()):.3f} apart on {int((d > 1e-4).sum())} '
+                 f'pixels')
+
+
+def test_q17_a_master_shader_a_blend_drops_changes_nothing():
+    """Found by fuzz_r255_trees, older than 1.93.0. Mix Shader at Fac 1 of
+    (a Halcyon Shader, a Diffuse BSDF) keeps the Diffuse BSDF, and on
+    Device: CPU it was not the picture of that Diffuse BSDF alone: 1.674
+    apart on 136 of the demo Ball's 152 pixels, 1.180 on 527 of the Box's,
+    0.844 on 1,184 of the floor's (64 x 48).
+
+    render.closure_to_surface blends a master shader's fields by its
+    share of the master weight, and at a share of nothing every one came
+    out 0 whatever its neutral value -- Brilliance among them, whose
+    neutral value is 1, so the diffuse term stopped following the lamp.
+    And a master lobe at weight zero still named everything that cannot
+    blend: its model shaded the Blender BSDF node (a Toon one, bands), its
+    Faceted flag and its Normal bent it, and the model picked the
+    material's shading rate, wire carve and combine before any closure
+    was read (a Gouraud one: 0.537 on 146 pixels with the fields put
+    right; a Console Emulation Shader 0.819 on all 152; a BI Material's
+    Subsurface Scattering panel 0.447 on 152).
+
+    Both devices drew it, since the frame probe bakes what this function
+    hands it -- and where Brilliance 0 met a face turned away from the
+    lamps the driver road left the CPU device as well: ten of the twelve
+    frames the generator counted as engaged apart (1.928 on 19 pixels of
+    the Box).
+
+    An amount the tree holds at an end is no blend (nodeeval.DROPPED):
+    the side it keeps is the material."""
+    blue = _halcyon()
+    nodes = (('a Diffuse BSDF', _plain('ShaderNodeBsdfDiffuse', 'b',
+                                       Color=_WARM)),
+             ('a Glossy BSDF', _plain('ShaderNodeBsdfGlossy', 'b',
+                                      Color=_WARM)),
+             ('a Principled BSDF', _principled('b', base=_WARM)))
+    for where, slot in (('the Ball', 1), ('the Box', 2), ('the floor', 0)):
+        for label, node in nodes:
+            _is_alone(f'Mix Shader at Fac 1 of (a Halcyon Shader, {label}) '
+                      f'on {where}: {label} alone, bit for bit',
+                      _tree(_mix(blue, node, 1.0), blue, node), _tree(node),
+                      slot)
+    for label, node in (
+            ('a Metallic BSDF', _plain('ShaderNodeBsdfMetallic', 'b',
+                                       Base_Color=_WARM)),
+            ('a Specular BSDF', _plain('ShaderNodeEeveeSpecular', 'b',
+                                       Base_Color=_WARM)),
+            ('a Principled BSDF at Metallic 0.5',
+             _principled('b', base=_WARM, Metallic=0.5)),
+            ('a Transparent BSDF', _plain('ShaderNodeBsdfTransparent', 'b')),
+            ('an Emission', _plain('ShaderNodeEmission', 'b', Color=_WARM))):
+        _is_alone(f'... of (a Halcyon Shader, {label}): {label} alone',
+                  _tree(_mix(blue, node, 1.0), blue, node), _tree(node))
+    d = _plain('ShaderNodeBsdfDiffuse', 'b', Color=_WARM)
+    alone = _tree(d)
+    # ---- every master shader, as the Add menu makes it; and the models
+    # that name a shading rate, the wire carve or a console's combine
+    for idname in _MASTERS:
+        m = _real(idname, 'a')
+        _is_alone(f'Mix Shader at Fac 1 of ({GM.SHADER_NODE_LABELS[idname]}, '
+                  f'a Diffuse BSDF): the Diffuse BSDF alone',
+                  _tree(_mix(m, d, 1.0), m, d), alone)
+    for model in ('TOON', 'GOURAUD', 'FLAT', 'WIREFRAME', 'CONSTANT'):
+        m = _halcyon(model)
+        _is_alone(f'... of (a Halcyon Shader set to {model}, a Diffuse '
+                  f'BSDF): the Diffuse BSDF alone (not its model, its rate '
+                  f'or its wires)', _tree(_mix(m, d, 1.0), m, d), alone)
+    for what, props in (('Subsurface Scattering on', {'sss_enable': True}),
+                        ('Shadow > Cast off', {'shadow_cast': False}),
+                        ('Shadeless', {'shadeless': True})):
+        m = _real('HALCYON_BIMaterialNode', 'a', props=props)
+        _is_alone(f'... of (a BI Material with {what}, a Diffuse BSDF): the '
+                  f'panel is the dropped node\'s, not the material\'s',
+                  _tree(_mix(m, d, 1.0), m, d), alone)
+    m = _real('HALCYON_MaxStandardNode', 'a', props={'faceted': True})
+    _is_alone('... of (a Max Standard material with Faceted, a Diffuse '
+              'BSDF): its face normals are not the Diffuse BSDF\'s',
+              _tree(_mix(m, d, 1.0), m, d), alone)
+    # ---- under the settings that take another road
+    toon = _halcyon('TOON')
+    for label, kw in (('the Vertex rate', dict(shading_rate='VERTEX')),
+                      ('the Face rate', dict(shading_rate='FACE')),
+                      ('Override Oren-Nayar', dict(force_model='OREN_NAYAR')),
+                      ('Override PS1', dict(force_model='PS1_MODULATE')),
+                      ('Screen Door', dict(transparency='STIPPLE')),
+                      ('the A-Buffer', dict(transparency='ABUFFER')),
+                      ('ray-traced shadows', dict(shadow_default='RAY'))):
+        _is_alone(f'Mix Shader at Fac 1 of (a Toon Halcyon Shader, a Diffuse '
+                  f'BSDF) under {label}: the Diffuse BSDF alone',
+                  _tree(_mix(toon, d, 1.0), toon, d), alone, **kw)
+    # ---- every blend that holds an amount at an end, and what holds it
+    one = dict(_VALUE, id='v1', props={'value': 1.0})
+    zero = dict(_VALUE, id='v0', props={'value': 0.0})
+    hop = {'id': 'rr', 'bl_idname': 'NodeReroute', 'props': {},
+           'inputs': [_sk('Input', 'VALUE', 0.0, ['v1', 0])],
+           'outputs': [{'name': 'Output', 'type': 'VALUE'}]}
+    d2 = _plain('ShaderNodeBsdfDiffuse', 'b2', Color=(0.2, 0.7, 0.3, 1.0))
+    inner = _mix(toon, d, 1.0, nid='mi')
+    for label, graph, kept in (
+            ('Mix Shader at Fac 0 of (a Diffuse BSDF, the Toon one)',
+             _tree(_mix(d, toon, 0.0), toon, d), alone),
+            ('Mix Shader, its Fac a Value node at 1',
+             _tree(_mix(toon, d, 0.5, fac_link=['v1', 0]), toon, d, one),
+             alone),
+            ('... behind a Reroute',
+             _tree(_mix(toon, d, 0.5, fac_link=['rr', 0]), toon, d, one, hop),
+             alone),
+            ('... a Value node at 0, the Toon one second',
+             _tree(_mix(d, toon, 0.5, fac_link=['v0', 0]), toon, d, zero),
+             alone),
+            ('Max Blend at Mix Amount 1', _tree(_blend(toon, d, 1.0), toon, d),
+             alone),
+            ('Max Blend at Mix Amount 0, the Toon one second',
+             _tree(_blend(d, toon, 0.0), toon, d), alone),
+            ('Max Blend at Mix Amount 1 through the mixing curve',
+             _tree(_blend(toon, d, 1.0, props={'use_curve': True}), toon, d),
+             alone),
+            ('Max Blend at Mix Amount 0 through the mixing curve',
+             _tree(_blend(d, toon, 0.0, props={'use_curve': True}), toon, d),
+             alone),
+            ('Max Shellac at Color Blend 0, the Toon one its Shellac',
+             _tree(_shellac(d, toon, 0.0), toon, d), alone),
+            ('Max Composite, a Mix layer at Amount 1 over the Toon one',
+             _tree(_composite(toon, d, 'MIX', amount=1.0), toon, d), alone),
+            ('Max Composite, the Toon one a Mix layer at Amount 0',
+             _tree(_composite(d, toon, 'MIX', amount=0.0), toon, d), alone),
+            ('Max Composite, the Toon one an Add layer at Amount 0',
+             _tree(_composite(d, toon, 'ADD', amount=0.0), toon, d), alone),
+            ('Mix Shader at 0.5 of (Mix Shader at Fac 1 of (the Toon one, a '
+             'Diffuse BSDF), another)',
+             _tree(_mix(inner, d2, 0.5), inner, toon, d, d2),
+             _tree(_mix(d, d2, 0.5), d, d2)),
+            ('Mix Shader at Fac 1 of (the Toon one, nothing): what Mix '
+             'Shader at Fac 1 of (a Diffuse BSDF, nothing) is, black',
+             _tree(_mix(toon, None, 1.0), toon),
+             _tree(_mix(d, None, 1.0), d))):
+        _is_alone(f'{label}: the side it keeps', graph, kept)
+    # ---- between master shaders: the one the blend keeps is the
+    # material, whatever the other one names
+    red = _halcyon('PHONG', 'k', (0.9, 0.2, 0.1, 1.0))
+    bent = _link(_halcyon('TOON'), Normal=['geo', 0])
+    for label, m, more in (
+            ('a Gouraud Halcyon Shader (the first master of the tree)',
+             _halcyon('GOURAUD'), ()),
+            ('a Halcyon Shader with a linked Normal', bent, (_GEO,)),
+            ('a Max Standard material with Faceted',
+             _real('HALCYON_MaxStandardNode', 'a', props={'faceted': True}),
+             ()),
+            ('a Console Emulation Shader',
+             _real('HALCYON_ConsoleShaderNode', 'a'), ())):
+        _is_alone(f'Mix Shader at Fac 1 of ({label}, a Phong Halcyon '
+                  f'Shader): the Phong one alone',
+                  _tree(_mix(m, red, 1.0), m, red, *more), _tree(red))
+    # ...and the dials of a material that sit on a master node and are
+    # read off the tree: the dropped node's are not the material's
+    from . import test_r252_console as C2
+    ds = next(n for n in C2.console_graph(
+        {'console': 'DS', 'ds_type': 'TOON'},
+        [_sk('Diffuse Color', 'RGBA', [0.1, 0.3, 0.9, 1.0]),
+         _sk('Opacity', 'VALUE', 1.0),
+         _sk('Toon Size', 'VALUE', 0.3)])['nodes'].values()
+        if n['bl_idname'] == 'HALCYON_ConsoleShaderNode')
+    ds = dict(ds, id='k')
+    wide = _with(_halcyon('TOON'), Toon_Size=0.9)
+    _is_alone('Mix Shader at Fac 1 of (a Toon Halcyon Shader at Toon Size '
+              '0.9, a DS Toon node at 0.3): the DS node alone, its own toon '
+              'table', _tree(_mix(wide, ds, 1.0), wide, ds), _tree(ds))
+    near = _real('HALCYON_AnimeShaderNode', 'a', Screen_Shadow=1.0,
+                 Screen_Shadow_Length=4.0)
+    far = _real('HALCYON_AnimeShaderNode', 'k', Screen_Shadow=1.0)
+    _is_alone('Mix Shader at Fac 1 of (an Anime Shader whose Screen Shadow '
+              'reaches 4 pixels, one whose reaches 24): the second alone, '
+              'its own cel dials', _tree(_mix(near, far, 1.0), near, far),
+              _tree(far))
+    # ---- the driver road follows: the probe bakes from the same function
+    p = _principled('b', base=_WARM)
+    rig = _ball_job()
+    con = _real('HALCYON_ConsoleShaderNode', 'a')
+    for label, graph, kept in (
+            ('Mix Shader at Fac 1 of (a Halcyon Shader, a Diffuse BSDF)',
+             _tree(_mix(blue, d, 1.0), blue, d), alone),
+            ('... of (a Toon Halcyon Shader, a Principled BSDF)',
+             _tree(_mix(toon, p, 1.0), toon, p), _tree(p)),
+            ('... of (a Gouraud Halcyon Shader, a Diffuse BSDF)',
+             _tree(_mix(_halcyon('GOURAUD'), d, 1.0), _halcyon('GOURAUD'),
+                   d), alone),
+            ('... of (a Console Emulation Shader, a Diffuse BSDF)',
+             _tree(_mix(con, d, 1.0), con, d), alone)):
+        _agrees(label, graph)
+        (bake, why), (want, _w) = _probed(rig, graph), _probed(rig, kept)
+        off = sorted(k for k in set(bake or ()) | set(want or ())
+                     if (bake or {}).get(k) != (want or {}).get(k))
+        check('... and the frame probe bakes for it what it bakes for the '
+              'node alone, shown every pixel of the Ball',
+              bake is not None and want is not None and not off,
+              f'{why} / {", ".join(off[:8])}')
+    # the generator's own trees: the Box from the side, where its faces
+    # are turned away from both lamps (engaged, 1.928 apart on 19 pixels)
+    sp = _plain('ShaderNodeEeveeSpecular', 'b', Base_Color=_WARM)
+    lam, bli = _halcyon('LAMBERT'), _halcyon('BLINN')
+    for label, graph, kw in (
+            ('Mix Shader at Fac 1 of (a Lambert Halcyon Shader, a Principled '
+             'BSDF)', _tree(_mix(lam, p, 1.0), lam, p), {}),
+            ('Mix Shader at Fac 1 of (a Blinn Halcyon Shader, a Specular '
+             'BSDF)', _tree(_mix(bli, sp, 1.0), bli, sp), {}),
+            ('Max Blend at Mix Amount 1 through the curve of (a Toon Halcyon '
+             'Shader, a Diffuse BSDF)',
+             _tree(_blend(toon, d, 1.0, props={'use_curve': True}), toon, d),
+             {}),
+            ('Mix Shader at Fac 0 of (a Diffuse BSDF, a Lambert Halcyon '
+             'Shader) under Screen Door',
+             _tree(_mix(d, lam, 0.0), lam, d), dict(transparency='STIPPLE')),
+            ('Max Blend at Mix Amount 1 of (a Halcyon Shader, a Specular '
+             'BSDF) under Override PS1 and Screen Door',
+             _tree(_blend(blue, sp, 1.0), blue, sp),
+             dict(force_model='PS1_MODULATE', transparency='STIPPLE')),
+            ('Mix Shader at Fac 1 of (a Halcyon Shader, a Diffuse BSDF) at '
+             'the Vertex rate', _tree(_mix(blue, d, 1.0), blue, d),
+             dict(shading_rate='VERTEX'))):
+        GS._PLAN_CACHE.clear()
+        cpu, gpu, v = _pair({2: graph}, prep=_from(_SIDE), **kw)
+        dd = np.abs(gpu - cpu).max(axis=2)
+        check(f'the Box from the side, {label}: the driver road is the CPU '
+              f'device\'s frame', v.get('engaged') is True
+              and float(dd.max()) <= TOL,
+              f'engaged {v.get("engaged")}, {float(dd.max()):.3f} apart on '
+              f'{int((dd > TOL).sum())} pixels')
+
+
+def _lobe_of(node, n, **ctx_kw):
+    """The parameters of the ONE lobe a shader node hands on, evaluated
+    at `n` points (its own evaluator's, every key it writes)."""
+    ctx = ShadeContext(n)
+    ctx.settings = RenderSettings()
+    ctx.N[:] = (0.0, 0.0, 1.0)
+    ctx.Ng[:] = (0.0, 0.0, 1.0)
+    ctx.I[:] = (0.0, 0.0, -1.0)
+    ev = GraphEvaluator(_lone(node), ctx, {}, None)
+    cl, _disp = ev.evaluate_surface()
+    return cl.items[0][2]
+
+
+def _slots(surf, i):
+    """Every per-fragment slot of pixel `i` of a Surface, as bytes."""
+    from ..core import shading as SH
+    out = {}
+    for name in SH.Surface.__slots__:
+        v = getattr(surf, name, None)
+        if isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == surf.n:
+            out[name] = np.ascontiguousarray(v[i]).tobytes()
+    return out
+
+
+def test_q18_a_pixel_no_master_lobe_reaches_is_its_plain_lobes_surface():
+    """The same collapse, per pixel. Under a mask as the Fac of Mix Shader
+    (a Halcyon Shader, a Diffuse BSDF), 71 of the Ball's 152 pixels were
+    the Halcyon Shader's picture, 16 the Diffuse BSDF's and 65 neither's
+    (up to 1.177 from the nearer): the plain side's pixels were derived a
+    second way inside the master branch, and every field only a master
+    carries read 0 there.
+
+    A pixel no master lobe reaches is the plain branch's own surface now,
+    slot for slot, whatever the lobe that is not there holds -- and its
+    normal too. What a LIVE master names for the material is still one
+    answer: the model, the extras."""
+    from ..core import shading as SH
+    # ---- frames: whose picture is each pixel of the Ball
+    blue = _halcyon()
+    marker = _plain('ShaderNodeEmission', 'e', Color=(0.0, 1.0, 1.0, 1.0))
+    ball = np.abs(_render({1: _tree(marker)}, 'CPU')[0][..., :3]
+                  - np.array([0.0, 1.0, 1.0], np.float32)).max(axis=2) < 1e-5
+
+    def picture(*nodes):
+        return _render({1: _tree(*nodes)}, 'CPU')[0]
+
+    def whose(mine, theirs, m, node, thr, *more, bar=0.0):
+        """(pixels that are the master's picture `mine`, the node's
+        `theirs`, neither's, how far the last are from the nearer) under
+        the mask x > thr, which is the node"""
+        both = picture(_mix(m, node, fac_link=['gt', 0]), m, node,
+                       _GEO, _SEP, _gt(thr), *more)
+        dm = np.abs(both - mine).max(axis=2)
+        dn = np.abs(both - theirs).max(axis=2)
+        is_m = ball & (dm <= bar)
+        is_n = ball & (dn <= bar) & ~is_m
+        rest = ball & ~is_m & ~is_n
+        far = float(np.minimum(dm, dn)[rest].max()) if rest.any() else 0.0
+        return int(is_m.sum()), int(is_n.sum()), int(rest.sum()), far
+
+    blue_alone = picture(blue)
+    for label, node in (
+            ('a Diffuse BSDF', _plain('ShaderNodeBsdfDiffuse', 'b',
+                                      Color=_WARM)),
+            ('a Principled BSDF', _principled('b', base=_WARM)),
+            ('a Glossy BSDF', _plain('ShaderNodeBsdfGlossy', 'b',
+                                     Color=_WARM)),
+            ('an Emission', _plain('ShaderNodeEmission', 'b', Color=_WARM))):
+        node_alone = picture(node)
+        for thr, on in ((-0.9, 81), (-0.5, 11)):
+            got = whose(blue_alone, node_alone, blue, node, thr)
+            check(f'a mask on {on} of the Ball\'s 152 pixels over (a Halcyon '
+                  f'Shader, {label}): every pixel is one side\'s picture, '
+                  f'bit for bit', got[:3] == (152 - on, on, 0),
+                  f'{got[0]} the Halcyon Shader\'s, {got[1]} the node\'s, '
+                  f'{got[2]} neither\'s (up to {got[3]:.3f} from the nearer)')
+    d = _plain('ShaderNodeBsdfDiffuse', 'b', Color=_WARM)
+    d_alone = picture(d)
+    bent = _link(_halcyon(), Normal=['geo', 0])
+    # (to float32's last bits there: the batch's normal is an array, which
+    # the shading normalises, and the Diffuse BSDF alone hands none back)
+    got = whose(picture(bent, _GEO), d_alone, bent, d, -0.9, _GEO, bar=1e-5)
+    check('... with a Normal linked on the Halcyon Shader: the Diffuse '
+          'BSDF\'s 81 pixels are not bent by it', got[:3] == (71, 81, 0),
+          f'{got[0]} / {got[1]} / {got[2]} (up to {got[3]:.3f})')
+    got = whose(picture(_halcyon('TOON')), d_alone, _halcyon('TOON'), d, -0.9)
+    check('... under a Toon Halcyon Shader its own 71 pixels are its '
+          'picture, and nothing of the Diffuse BSDF\'s 81 is further from '
+          'that node alone than Toon is from Phong on one surface',
+          got[0] == 71 and got[1] + got[2] == 81 and got[3] < 0.7,
+          f'{got[0]} / {got[1]} / {got[2]} (up to {got[3]:.3f})')
+    note(f'the model is the material\'s, one answer by the vote: under a '
+         f'Toon master {got[1]} of the Diffuse BSDF\'s 81 pixels are its '
+         f'own picture and {got[2]} are its surface lit through Toon, up to '
+         f'{got[3]:.3f} away (1.177 before, with every master-only field '
+         f'at 0)')
+
+    # ---- the collapse itself, on closures: every master shader's own
+    # lobe (each key its evaluator writes, off its neutral value where a
+    # socket sets it) beside every kind of plain lobe
+    n = 5
+    weight = np.array([0.0, 1.0, 0.0, 0.4, 1e-7], np.float32)
+    absent = weight <= 1e-6
+    mat = Material(name='m', index=0, diffuse=(0.31, 0.47, 0.11),
+                   specular=(0.9, 0.8, 0.7), ambient_level=0.6,
+                   roughness=0.45, glossiness=33.0, ior=1.7, metallic=0.2,
+                   reflect_level=0.1, emission=(0.2, 0.1, 0.0),
+                   emission_level=0.5)
+    st = RenderSettings()
+    c4 = lambda c: np.tile(np.array([c], np.float32), (n, 1))     # noqa: E731
+    full = lambda v: np.full(n, v, np.float32)                    # noqa: E731
+
+    def plain(kind):
+        """The plain lobes of one kind of Blender node, at the weight the
+        blend leaves them (1 - the master's)."""
+        w = (1.0 - weight).astype(np.float32)
+        cl = Closure()
+        if kind == 'DIFFUSE':
+            cl.add('DIFFUSE', w, color=c4((0.9, 0.6, 0.2, 1.0)),
+                   roughness=full(0.35), model='LAMBERT')
+        elif kind == 'GLOSSY':
+            cl.add('GLOSSY', w, color=c4((0.9, 0.6, 0.2, 1.0)),
+                   roughness=full(0.35), model='COOK_TORRANCE',
+                   metallic=full(1.0), anisotropy=full(0.3),
+                   rotation=full(0.25))
+        elif kind == 'PRINCIPLED':
+            cl.add('DIFFUSE', w * 0.5, color=c4((0.9, 0.6, 0.2, 1.0)),
+                   roughness=full(0.5), model='LAMBERT')
+            cl.add('GLOSSY', w * 0.5, color=c4((1.0, 1.0, 1.0, 1.0)),
+                   roughness=full(0.5), model='COOK_TORRANCE')
+            cl.add('TRANSPARENT', w * 0.25, color=c4((1.0, 1.0, 1.0, 1.0)))
+        elif kind in ('GLASS', 'REFRACTION'):
+            cl.add(kind, w, color=c4((0.7, 0.9, 0.8, 1.0)),
+                   roughness=full(0.1), ior=full(1.33))
+        elif kind == 'EMISSION':
+            cl.add('EMISSION', w, color=c4((0.9, 0.3, 0.1, 1.0)),
+                   strength=full(2.0))
+        elif kind == 'HOLDOUT':
+            cl.add('HOLDOUT', w)
+        elif kind is not None:              # TRANSPARENT, TRANSLUCENT
+            cl.add(kind, w, color=c4((0.3, 0.8, 0.3, 1.0)))
+        else:
+            # no plain lobe at all: what a lobe that weighs nothing makes
+            cl.add('DIFFUSE', np.zeros(n, np.float32),
+                   color=c4((0.5, 0.5, 0.5, 1.0)))
+        return cl
+
+    def collapse(cl, sub=None):
+        """closure_to_surface on `cl`; on the pixels `sub` alone when one
+        is given (every lobe's arrays cut down to them)."""
+        k = n
+        if sub is not None:
+            k = int(np.count_nonzero(sub))
+            cut = Closure()
+            for kind, w, pr in cl.items:
+                cut.items.append((kind, np.asarray(w)[sub], {
+                    key: (v[sub] if isinstance(v, np.ndarray)
+                          and v.ndim >= 1 and v.shape[0] == n else v)
+                    for key, v in pr.items()}))
+            cl = cut
+        ctx = ShadeContext(k)
+        ctx.N[:] = (0.0, 0.0, 1.0)
+        ctx.Ng[:] = (0.0, 0.0, 1.0)
+        return R.closure_to_surface(cl, ctx, st, mat)
+
+    kinds = (None, 'DIFFUSE', 'GLOSSY', 'PRINCIPLED', 'GLASS', 'REFRACTION',
+             'EMISSION', 'TRANSPARENT', 'TRANSLUCENT', 'HOLDOUT')
+    hot = dict(Diffuse_Level=1.5, Specular_Level=2.0, Glossiness=77.0,
+               Roughness=0.9, Ambient=0.3, Opacity=0.4, IOR=2.4,
+               Anisotropy=0.6, Metalness=0.7, Soften=0.5, Reflection=0.8,
+               Translucency=0.3, Toon_Size=0.9, Toon_Smooth=0.4,
+               Rim_Amount=0.6)
+    for idname in _MASTERS:
+        who = GM.SHADER_NODE_LABELS[idname]
+        node = _real(idname, 'a')
+        if idname == 'HALCYON_ShaderNode':
+            node = _with(node, **{k: v for k, v in hot.items() if any(
+                sk['name'] == k.replace('_', ' ') for sk in node['inputs'])})
+        lobe = _lobe_of(node, n)
+        off, moved = [], []
+        for kind in kinds:
+            cl = Closure([('HALCYON', weight.copy(), lobe)])
+            alone = plain(kind)
+            if kind is not None:
+                cl.items += alone.items
+            surf, model, nrm = collapse(cl)
+            want, _wm, _wn = collapse(alone)
+            for i in np.nonzero(absent)[0]:
+                a, b = _slots(surf, i), _slots(want, i)
+                off += [f'{name}@{kind}' for name in b
+                        if a.get(name) != b[name]]
+            # a pixel a master does reach is what it is in a batch with
+            # no such pixel beside it
+            there, _m, _n = collapse(cl, ~absent)
+            for j, i in enumerate(np.nonzero(~absent)[0]):
+                a, b = _slots(surf, i), _slots(there, j)
+                moved += [f'{name}@{kind}' for name in b
+                          if a.get(name) != b[name]]
+        check(f'{who} beside every kind of plain lobe: where it weighs '
+              f'nothing (0, and float noise under 1e-6) every slot is the '
+              f'plain lobes\' own, bitwise', not off,
+              ', '.join(sorted(set(off))[:8]))
+        check('... where it weighs anything, every slot is what it is in a '
+              'batch with no such pixel, bitwise', not moved,
+              ', '.join(sorted(set(moved))[:8]))
+    # the neutral values that read 0: named, on one closure
+    lobe = _lobe_of(_real('HALCYON_ShaderNode', 'a'), n)
+    cl = Closure([('HALCYON', np.zeros(n, np.float32), lobe)])
+    cl.add('DIFFUSE', np.ones(n, np.float32), color=c4((0.9, 0.6, 0.2, 1.0)))
+    surf, model, _nrm = collapse(cl)
+    check('a LIVE master lobe that weighs nothing in a whole batch (a mask '
+          'the batch lies outside of) still names the model, the '
+          'material\'s one answer: Toon here, by the batch\'s own vote',
+          collapse(Closure([('HALCYON', np.zeros(n, np.float32),
+                             dict(lobe, model='TOON'))] + cl.items[1:]))[1]
+          == 'TOON' and model == lobe.get('model'), str(model))
+    fresh = SH.Surface(n)
+    wrong = [name for name in ('brilliance', 'fresnel_power', 'rim_power',
+                               'fresnel_color', 'rim_color', 'reflect_color',
+                               'sheen_color', 'sheen_roughness', 'refraction',
+                               'toon_size', 'toon_smooth', 'toon_steps',
+                               'specular2', 'glossiness2')
+             if not np.array_equal(getattr(surf, name), getattr(fresh, name))]
+    check('a Halcyon Shader at weight 0 beside a Diffuse BSDF: Brilliance, '
+          'the Fresnel and Rim powers and colours, the reflection and sheen '
+          'colours and the toon dials are their neutral values (each read '
+          '0)', not wrong, ', '.join(wrong))
+    check('... and the IOR, the roughness and the specular colour are the '
+          'material\'s own, as for the Diffuse BSDF alone (1, 0 and black)',
+          bool(np.all(surf.ior == np.float32(1.7)))
+          and bool(np.all(surf.ray_ior == np.float32(1.7)))
+          and bool(np.all(surf.roughness == np.float32(0.45)))
+          and bool(np.all(surf.specular == np.array((0.9, 0.8, 0.7),
+                                                   np.float32))),
+          f'{surf.ior[0]} {surf.ray_ior[0]} {surf.roughness[0]} '
+          f'{surf.specular[0]}')
+    # ...and a plain lobe's own picks, which the master branch overwrote
+    cl = Closure([('HALCYON', np.zeros(n, np.float32), lobe)])
+    cl.items += plain('GLOSSY').items
+    cl.items[1] = ('GLOSSY', np.ones(n, np.float32), cl.items[1][2])
+    surf = collapse(cl)[0]
+    check('a Halcyon Shader at weight 0 beside a Metallic BSDF: metallic, '
+          'anisotropy and rotation are the glossy lobe\'s (each read the '
+          'master\'s 0)', bool(np.all(surf.metallic == 1.0))
+          and bool(np.all(surf.anisotropy == np.float32(0.3)))
+          and bool(np.all(surf.aniso_rot == np.float32(0.25))),
+          f'{surf.metallic[0]} {surf.anisotropy[0]} {surf.aniso_rot[0]}')
+    # three plain lobes at once: the ambient level the mix reached
+    # another way (it read 1 - what is neither transparent nor diffuse)
+    cl = Closure([('HALCYON', np.zeros(n, np.float32), lobe)])
+    three = Closure()
+    three.add('DIFFUSE', full(0.4), color=c4((0.9, 0.6, 0.2, 1.0)))
+    three.add('GLOSSY', full(0.3), color=c4((1.0, 1.0, 1.0, 1.0)),
+              roughness=full(0.3), model='COOK_TORRANCE')
+    three.add('TRANSPARENT', full(0.3), color=c4((1.0, 1.0, 1.0, 1.0)))
+    cl.items += three.items
+    got, want = collapse(cl)[0].ambient, collapse(three)[0].ambient
+    check('... beside a Diffuse, a Glossy and a Transparent lobe at 0.4 / '
+          '0.3 / 0.3: the ambient level is the diffuse share of what is '
+          'covered, 0.6 x 4/7 (it read 0.7)',
+          bool(np.array_equal(got, want))
+          and abs(float(got[0]) - 0.6 * 0.4 / 0.7) < 1e-6,
+          f'{got[0]} against {want[0]}')
+    # ---- the normal: no master's Normal bends a pixel it does not reach
+    up = c4((0.0, 0.0, 1.0))
+    tilt = c4((1.0, 0.0, 0.0))
+    side = c4((0.0, 1.0, 0.0))
+    cl = Closure([('HALCYON', weight.copy(), dict(lobe, normal=tilt))])
+    cl.add('DIFFUSE', (1.0 - weight).astype(np.float32),
+           color=c4((0.9, 0.6, 0.2, 1.0)))
+    nrm = np.asarray(collapse(cl)[2])
+    check('the normal of a pixel no master reaches is the surface\'s own; '
+          'of the others, the master\'s',
+          nrm.shape == (n, 3) and bool(np.array_equal(nrm[absent], up[absent]))
+          and bool(np.array_equal(nrm[~absent], tilt[~absent])), str(nrm))
+    cl.items[1] = ('DIFFUSE', cl.items[1][1], dict(cl.items[1][2],
+                                                   normal=side))
+    nrm = np.asarray(collapse(cl)[2])
+    check('... or the plain lobe\'s, where that has one',
+          bool(np.array_equal(nrm[absent], side[absent]))
+          and bool(np.array_equal(nrm[~absent], tilt[~absent])), str(nrm))
+    faceted = Closure([('HALCYON', weight.copy(),
+                        dict(lobe, faceted=True))])
+    faceted.add('DIFFUSE', (1.0 - weight).astype(np.float32),
+                color=c4((0.9, 0.6, 0.2, 1.0)))
+    ctx = ShadeContext(n)
+    ctx.N[:] = (0.0, 0.0, 1.0)
+    ctx.Ng[:] = (0.6, 0.0, 0.8)
+    nrm = np.asarray(R.closure_to_surface(faceted, ctx, st, mat)[2])
+    check('... and a master\'s Faceted flag is its own pixels\' too',
+          bool(np.array_equal(nrm[absent], ctx.N[absent]))
+          and bool(np.array_equal(nrm[~absent], ctx.Ng[~absent])), str(nrm))
+    nrm_all = np.asarray(collapse(cl, absent)[2])
+    check('a batch no master reaches at all hands back an array as well '
+          '(no pixel\'s normal hangs on its batch)',
+          nrm_all.shape == (int(absent.sum()), 3)
+          and bool(np.array_equal(nrm_all, side[absent])), str(nrm_all))
+    no_bend = Closure([('HALCYON', weight.copy(), lobe)])
+    no_bend.add('DIFFUSE', (1.0 - weight).astype(np.float32),
+                color=c4((0.9, 0.6, 0.2, 1.0)))
+    check('a master that bends nothing leaves the normal as it was: none',
+          collapse(no_bend)[2] is None)
+
+    # ---- a master lobe its blend has DROPPED is no lobe of the material
+    tooned = dict(lobe, model='TOON', normal=tilt, faceted=True,
+                  bi_extras={'who': 'bi'}, anime_extras={'who': 'anime'})
+    for kind in kinds[1:]:
+        alone = plain(kind)
+        cl = Closure([(NE.DROPPED, np.zeros(n, np.float32), tooned)]
+                     + alone.items)
+        surf, model, nrm = collapse(cl)
+        want, wmodel, wnrm = collapse(alone)
+        same = all(_slots(surf, i) == _slots(want, i) for i in range(n))
+        check(f'a dropped master lobe beside {kind.lower()} lobes: the '
+              f'surface, the model, the normal and the extras of those '
+              f'lobes alone', same and model == wmodel and nrm is wnrm
+              and surf.bi is None and surf.anime_ramp is None,
+              f'slots {same}, {model} / {wmodel}, normal {nrm is wnrm}, '
+              f'{surf.bi} {surf.anime_ramp}')
+    surf, model, nrm = collapse(Closure([(NE.DROPPED, np.zeros(n, np.float32),
+                                          tooned)]))
+    check('a dropped master lobe ALONE is a closure whose lobes weigh '
+          'nothing -- no diffuse, no ambient, opaque, the material\'s model '
+          '-- and not the empty closure, the material\'s fallback surface',
+          bool(np.all(surf.diffuse_level == 0.0))
+          and bool(np.all(surf.ambient == 0.0))
+          and bool(np.all(surf.opacity == 1.0))
+          and bool(np.all(surf.specular_level == 0.0))
+          and bool(np.all(surf.emission == 0.0)) and model == 'PHONG'
+          and nrm is None,
+          f'{surf.diffuse_level[0]} {surf.ambient[0]} {surf.opacity[0]} '
+          f'{model}')
+    live = dict(lobe, model='BLINN')
+    two = Closure([(NE.DROPPED, np.zeros(n, np.float32), tooned),
+                   ('HALCYON', np.ones(n, np.float32), live)])
+    surf, model, nrm = collapse(two)
+    want, wmodel, wnrm = collapse(Closure([('HALCYON', np.ones(n, np.float32),
+                                            live)]))
+    check('... and beside a live master lobe: that master alone (the '
+          'dropped one\'s Normal carried the bend while it was a lobe)',
+          all(_slots(surf, i) == _slots(want, i) for i in range(n))
+          and model == wmodel == 'BLINN' and nrm is None and wnrm is None
+          and surf.bi is None and surf.anime_ramp is None,
+          f'{model} / {wmodel}, normal {nrm is None}')
+    rank = R.closure_rank(two, n)
+    check('closure_rank: a dropped lobe has no vote',
+          rank['masters'] == (1.0,) and rank['hw'] == 1.0, str(rank))
+    was = Closure([('HALCYON', np.zeros(n, np.float32), tooned),
+                   ('HALCYON', np.ones(n, np.float32), live)])
+    check('(the same two as LIVE lobes, the first at weight 0 by a factor '
+          'that varies: its Normal still carries -- the vote\'s, as before)',
+          np.asarray(collapse(was)[2]).shape == (n, 3)
+          and collapse(was)[1] == 'BLINN')
+
+
+def test_q19_the_side_a_blend_drops_is_read_from_the_tree():
+    """nodeeval.dropped_inputs: which side a blend drops, read from the
+    tree without evaluating anything -- the rule its evaluators shade by
+    (a dropped side's master lobes go on as DROPPED) and the rule the
+    questions asked of a tree before any closure exists are answered by
+    (first_in_trees: the model, and with it the shading rate, the wire
+    carve and a console's combine; render.bi_node_props: a BI Material's
+    panels). One reading, so the closure and the dispatch cannot name two
+    different master shaders for one material."""
+    from ..core import console as CON
+    d = _plain('ShaderNodeBsdfDiffuse', 'b', Color=_WARM)
+    d2 = _plain('ShaderNodeBsdfDiffuse', 'b2', Color=(0.2, 0.7, 0.3, 1.0))
+    toon = _halcyon('TOON')
+    val = lambda v, nid='v': dict(_VALUE, id=nid, props={'value': v})  # noqa
+
+    def drops(node, *others):
+        nodes = {x['id']: x for x in (node, toon, d, d2) + others}
+        return sorted(NE.dropped_inputs(nodes, node))
+
+    # ---- the Mix Shader
+    for label, fac, link, others, want in (
+            ('at Fac 1', 1.0, None, (), [1]),
+            ('at Fac 0', 0.0, None, (), [2]),
+            ('at Fac 0.5', 0.5, None, (), []),
+            ('at Fac 0.999999', 0.999999, None, (), []),
+            ('at Fac 0.99999999, which is 1 in the float32 the node '
+             'computes with', 0.99999999, None, (), [1]),
+            ('at a Fac past 1 (the node clamps it)', 1.5, None, (), [1]),
+            ('at a Fac under 0', -0.25, None, (), [2]),
+            ('its Fac a Value node at 1', 0.5, ['v', 0], (val(1.0),), [1]),
+            ('its Fac a Value node at 0', 1.0, ['v', 0], (val(0.0),), [2]),
+            ('its Fac a Value node at 0.3', 1.0, ['v', 0], (val(0.3),), []),
+            ('its Fac an image (which reads 1 wherever it may)', 1.0,
+             ['tex', 1], (_IMAGE,), []),
+            ('its Fac arithmetic over a Value node (1 in fact)', 1.0,
+             ['mth', 0], (val(1.0), _math('mth', 'MULTIPLY', ['v', 0], 1.0)),
+             []),
+            ('its Fac a clock', 1.0, ['osc', 0], (_CLOCK,), []),
+            ('its Fac a number that is none', float('nan'), None, (), []),
+            ('its Fac a socket with nothing to read', None, None, (), [])):
+        got = drops(_mix(toon, d, fac, fac_link=link), *others)
+        check(f'a Mix Shader {label}: drops {want or "nothing"}', got == want,
+              str(got))
+    hop = {'id': 'rr', 'bl_idname': 'NodeReroute', 'props': {},
+           'inputs': [_sk('Input', 'VALUE', 0.0, ['v', 0])],
+           'outputs': [{'name': 'Output', 'type': 'VALUE'}]}
+    check('... a Value node at 1 behind a Reroute: the first',
+          drops(_mix(toon, d, 0.5, fac_link=['rr', 0]), val(1.0), hop) == [1])
+    check('... a Reroute fed by nothing: nothing',
+          drops(_mix(toon, d, 1.0, fac_link=['rr', 0]),
+                dict(hop, inputs=[_sk('Input', 'VALUE', 1.0)])) == [])
+    table = {'v': val(1.0), 'rr': hop, 'tex': _IMAGE}
+    socks = (_sk('Fac', 'VALUE', 0.25), _sk('Fac', 'VALUE', 0.25, ['v', 0]),
+             _sk('Fac', 'VALUE', 0.25, ['rr', 0]),
+             _sk('Fac', 'VALUE', 0.25, ['tex', 1]), _sk('Fac', 'VALUE', None))
+    check('"held at an end" is ONE reading of the tree on both devices: '
+          'gpu/material._held_constant is nodeeval.held_amount',
+          [GM._held_constant(table, sk) for sk in socks]
+          == [NE.held_amount(table, sk) for sk in socks]
+          == [(True, 0.25), (True, 1.0), (True, 1.0), (False, None),
+              (True, None)],
+          str([GM._held_constant(table, sk) for sk in socks]))
+    # ---- the Max Blend, with and without its curve
+    for label, amount, props, links, others, want in (
+            ('at Mix Amount 1', 1.0, {}, None, (), [0]),
+            ('at Mix Amount 0', 0.0, {}, None, (), [1]),
+            ('at Mix Amount 0.75', 0.75, {}, None, (), []),
+            ('at Mix Amount 1 through the curve', 1.0, {'use_curve': True},
+             None, (), [0]),
+            ('at Mix Amount 0.75 through the curve, its Upper (a factor of '
+             '1)', 0.75, {'use_curve': True}, None, (), [0]),
+            ('at Mix Amount 0.25 through the curve, its Lower (a factor of '
+             '0)', 0.25, {'use_curve': True}, None, (), [1]),
+            ('at Mix Amount 0.5 through the curve', 0.5, {'use_curve': True},
+             None, (), []),
+            ('at Mix Amount 1 through a curve whose Upper is an image', 1.0,
+             {'use_curve': True}, {'Upper': ['tex', 1]}, (_IMAGE,), []),
+            ('its Mix Amount a Value node at 1', 0.5, {},
+             {'Mix Amount': ['v', 0]}, (val(1.0),), [0])):
+        got = drops(_blend(toon, d, amount, props=props, links=links),
+                    *others)
+        check(f'a Max Blend {label}: drops {want or "nothing"}',
+              got == want, str(got))
+    # ---- the Max Shellac and the Max Composite
+    check('a Max Shellac at Color Blend 0 drops its Shellac; above 0 '
+          'nothing; never its Base',
+          drops(_shellac(d, toon, 0.0)) == [1]
+          and drops(_shellac(d, toon, 0.5)) == []
+          and drops(_shellac(d, toon, 1.5)) == [])
+    check('a Max Composite drops a layer at Amount 0, in either mode',
+          drops(_composite(d, toon, 'MIX', amount=0.0)) == [1]
+          and drops(_composite(d, toon, 'ADD', amount=0.0)) == [1])
+    check('... and what is under a Mix layer at Amount 1; under an Add '
+          'layer nothing', drops(_composite(toon, d, 'MIX', amount=1.0)) == [0]
+          and drops(_composite(toon, d, 'ADD', amount=1.0)) == []
+          and drops(_composite(toon, d, 'MIX', amount=0.5)) == [])
+    three = _composite(toon, d, 'MIX', second=d2, amount=1.0, Amount_2=1.0)
+    check('... a second Mix layer at Amount 1 drops the Base and the first',
+          drops(three) == [0, 1], str(drops(three)))
+    inner = _mix(d, d2, 0.5, nid='mi')
+    over = _composite(toon, inner, 'MIX', amount=1.0)
+    check('... but for a layer that is not one shader node, the tree cannot '
+          'say it covers (an empty one covers nothing): nothing is named',
+          drops(over, inner) == [], str(drops(over, inner)))
+    cl = GraphEvaluator(_tree(over, inner, toon, d, d2), ShadeContext(3),
+                        {}, None).evaluate_surface()[0]
+    check('... and the evaluator, which has the layer in hand, drops the '
+          'Base all the same (more than the tree names, never less)',
+          [k for k, _w, _p in cl.items] == [NE.DROPPED, 'DIFFUSE', 'DIFFUSE'],
+          str([k for k, _w, _p in cl.items]))
+    check('a Max Top/Bottom, a Max Double Sided and an Add Shader hold no '
+          'end', drops(_topbottom(toon, d)) == []
+          and drops(_doublesided(toon, d)) == []
+          and drops(_add(toon, d)) == [] and drops(d) == [])
+
+    # ---- what the evaluators hand on
+    def kinds(graph, n=3):
+        cl = GraphEvaluator(graph, ShadeContext(n), {}, None) \
+            .evaluate_surface()[0]
+        return [(k, float(np.asarray(w, np.float32).reshape(-1)[0]))
+                for k, w, _p in cl.items]
+
+    check('Mix Shader at Fac 1 of (a master, a Diffuse BSDF): the master '
+          'lobe goes on as a dropped one, the Diffuse BSDF at its own '
+          'weight', kinds(_tree(_mix(toon, d, 1.0), toon, d))
+          == [(NE.DROPPED, 0.0), ('DIFFUSE', 1.0)],
+          str(kinds(_tree(_mix(toon, d, 1.0), toon, d))))
+    check('... at Fac 0.5 both are lobes',
+          kinds(_tree(_mix(toon, d, 0.5), toon, d))
+          == [('HALCYON', 0.5), ('DIFFUSE', 0.5)])
+    check('... of (a Diffuse BSDF, a Glossy BSDF): a plain lobe is handed '
+          'on as it was, at weight zero',
+          kinds(_tree(_mix(d, _glossy('g'), 1.0), d, _glossy('g')))
+          == [('DIFFUSE', 0.0), ('GLOSSY', 1.0)])
+    summed = _add(toon, d, nid='ad')
+    check('a dropped side that holds a master AND a plain lobe: the master '
+          'lobe alone is renamed',
+          kinds(_tree(_mix(summed, _glossy('g'), 1.0), summed, toon, d,
+                      _glossy('g')))
+          == [(NE.DROPPED, 0.0), ('DIFFUSE', 0.0), ('GLOSSY', 1.0)],
+          str(kinds(_tree(_mix(summed, _glossy('g'), 1.0), summed, toon, d,
+                          _glossy('g')))))
+    check('a Max Composite\'s Add layer at Amount 1 covers nothing: the '
+          'master under it is a lobe at its full weight',
+          kinds(_tree(_composite(toon, d, 'ADD', amount=1.0), toon, d))
+          == [('HALCYON', 1.0), ('DIFFUSE', 1.0)],
+          str(kinds(_tree(_composite(toon, d, 'ADD', amount=1.0), toon, d))))
+    outer = _mix(_mix(toon, d, 1.0, nid='mi'), d2, 0.5)
+    check('a dropped lobe stays dropped through the blends above it',
+          kinds(_tree(outer, _mix(toon, d, 1.0, nid='mi'), toon, d, d2))
+          == [(NE.DROPPED, 0.0), ('DIFFUSE', 0.5), ('DIFFUSE', 0.5)])
+    # (the frame pass's rule for a blend weighed per pixel compares a
+    # dropped lobe as the master lobe at weight zero it was)
+    lobe = _lobe_of(_halcyon(), 3)
+    flat = lambda w: np.full(3, w, np.float32)                    # noqa: E731
+    dif = ('DIFFUSE', flat(1.0), {'color': np.ones((3, 4), np.float32)})
+    gone_a = Closure([(NE.DROPPED, flat(0.0), dict(lobe, model='TOON',
+                                                   bi_extras={'a': 1})), dif])
+    gone_b = Closure([(NE.DROPPED, flat(0.0), dict(lobe, model='PHONG',
+                                                   bi_extras={'b': 2})), dif])
+    live_b = Closure([('HALCYON', flat(0.0), dict(lobe, model='PHONG')), dif])
+    check('lobe_route_block\'s comparison of two shader nodes reads a '
+          'dropped lobe as the master lobe it was: its model and extras '
+          'are free, and it is the same lobes as a master at weight zero',
+          GM._lobe_mismatch(gone_a, gone_b, 'diffuse') is None
+          and GM._lobe_mismatch(gone_a, live_b, 'diffuse') is None
+          and GM._lobe_mismatch(gone_a, Closure([dif]), 'diffuse')
+          == 'the lobes they carry',
+          f'{GM._lobe_mismatch(gone_a, gone_b, "diffuse")} / '
+          f'{GM._lobe_mismatch(gone_a, live_b, "diffuse")}')
+    curve = _max('HALCYON_MaxBlendNode',
+                 (('Material 1', d), ('Material 2', toon)),
+                 props={'use_curve': True}, Mix_Amount=0.3, Lower=0.3,
+                 Upper=0.7)
+    got = {n: kinds(_tree(curve, toon, d), n)
+           for n in (1, 2, 3, 5, 7, 11, 64, 100, 1000, 4099)}
+    check('Max Blend at Mix Amount 0.3 through a curve from 0.3 to 0.7: '
+          'the side the tree keeps is kept whole and the dropped one '
+          'weighs exactly nothing in every batch (the curve reads batch '
+          'means of Lower and Upper, a float32 sum from the numbers)',
+          all(v == [('DIFFUSE', 1.0), (NE.DROPPED, 0.0)]
+              for v in got.values()),
+          str({n: v for n, v in got.items()
+               if v != [('DIFFUSE', 1.0), (NE.DROPPED, 0.0)]}))
+
+    # ---- the questions asked of the tree before any closure exists
+    st = RenderSettings()
+
+    def model_of(graph):
+        return R.material_model(Material(name='m', index=0, graph=graph), st)
+
+    gou = _halcyon('GOURAUD')
+    check('material_model: a Gouraud Halcyon Shader a blend drops does not '
+          'name the model -- the material\'s own, Phong',
+          model_of(_tree(_mix(gou, d, 1.0), gou, d)) == 'PHONG',
+          str(model_of(_tree(_mix(gou, d, 1.0), gou, d))))
+    check('... at Fac 0.5 it does, as it did',
+          model_of(_tree(_mix(gou, d, 0.5), gou, d)) == 'GOURAUD')
+    check('... and under a factor that is 1 in fact but linked (the tree '
+          'does not hold it)',
+          model_of(_tree(_mix(gou, d, 1.0, fac_link=['tex', 1]), gou, d,
+                         _IMAGE)) == 'GOURAUD')
+    loose = _tree(d, gou)
+    check('... a master that is not wired at all answers as it always did '
+          '(the old question)', model_of(loose) == 'GOURAUD')
+    check('... beside a blend that holds an end as well: it is not wired '
+          'to the side that blend drops, or to any',
+          model_of(_tree(_mix(d2, d, 1.0), d, d2, gou)) == 'GOURAUD')
+    red = _halcyon('PHONG', 'k', (0.9, 0.2, 0.1, 1.0))
+    check('... between two masters the one the blend keeps names it, '
+          'whichever comes first in the tree',
+          model_of(_tree(_mix(gou, red, 1.0), gou, red)) == 'PHONG'
+          and model_of(_tree(_mix(red, gou, 0.0), gou, red)) == 'PHONG'
+          and model_of(_tree(_mix(red, gou, 1.0), red, gou)) == 'GOURAUD')
+    both = _tree(_mix(gou, gou, 1.0), gou)
+    check('... one master on BOTH sides is kept by the side that keeps it',
+          model_of(both) == 'GOURAUD')
+    con = _real('HALCYON_ConsoleShaderNode', 'a')
+    check('console_node: a Console Emulation Shader a blend drops is not '
+          'the material\'s (no combine, no rate of its own)',
+          CON.console_node(_tree(_mix(con, d, 1.0), con, d)) is None
+          and CON.console_node(_tree(_mix(con, d, 0.5), con, d)) is not None)
+    wire = _with(_halcyon('WIREFRAME'), props={'wire_size': 3.0})
+    mat = Material(name='m', index=0, graph=_tree(_mix(wire, d, 1.0), wire, d))
+    check('material_wire_size: nor is its wire width',
+          R.material_wire_size(mat) == 1.0
+          and R.material_wire_size(Material(
+              name='m', index=0, graph=_tree(_mix(wire, d, 0.5), wire, d)))
+          == 3.0, str(R.material_wire_size(mat)))
+    bi = _real('HALCYON_BIMaterialNode', 'a', props={'sss_enable': True})
+    check('bi_node_props: a BI Material a blend drops has no panel '
+          '(Subsurface Scattering, Shadow, the light group)',
+          R.bi_node_props(Material(name='m', index=0, graph=_tree(
+              _mix(bi, d, 1.0), bi, d))) is None
+          and R.bi_sss_params(Material(name='m', index=0, graph=_tree(
+              _mix(bi, d, 0.5), bi, d))) is not None
+          and R.bi_sss_params(Material(name='m', index=0,
+                                       graph=_tree(d, bi))) is not None
+          and R.bi_sss_params(Material(name='m', index=0, graph=_tree(
+              _mix(d2, d, 1.0), d, d2, bi))) is not None)
+    # a node group on a dropped side goes with it; one on the kept side
+    # is asked
+    grouped = {'id': 'grp', 'bl_idname': 'ShaderNodeGroup', 'props': {},
+               'inputs': [], 'outputs': [{'name': 'Shader', 'type': 'SHADER'}],
+               'group': {'nodes': {
+                   'a': gou,
+                   'gout': {'id': 'gout', 'bl_idname': 'NodeGroupOutput',
+                            'props': {}, 'outputs': [], 'inputs': [
+                                _sk('Shader', 'SHADER', None, ['a', 0])]}},
+                   'group_output': 'gout'}}
+    check('a master inside a node group: named while the group\'s side is '
+          'kept, not when the blend drops it',
+          model_of(_tree(_mix(grouped, d, 0.5), grouped, d)) == 'GOURAUD'
+          and model_of(_tree(_mix(grouped, d, 0.0), grouped, d)) == 'GOURAUD'
+          and model_of(_tree(_mix(grouped, d, 1.0), grouped, d)) == 'PHONG')
+    held_in = dict(grouped, group={'nodes': {
+        'a': gou, 'b': d,
+        'm': _mix(gou, d, 1.0),
+        'gout': {'id': 'gout', 'bl_idname': 'NodeGroupOutput', 'props': {},
+                 'outputs': [], 'inputs': [
+                     _sk('Shader', 'SHADER', None, ['m', 0])]}},
+        'group_output': 'gout'})
+    check('... and a blend INSIDE a group drops its own side',
+          model_of(_tree(held_in)) == 'PHONG')
+    # ...but the tree of the material does not see into a group's wiring
+    # from outside: where the sides of that blend come IN through the
+    # group's own sockets, the evaluator, which has the closures in hand,
+    # still drops the master, and the node wired to the socket answers
+    # for the model as it always did
+    through = dict(grouped, inputs=[
+        _sk('A', 'SHADER', None, ['a', 0]),
+        _sk('B', 'SHADER', None, ['b', 0])],
+        group={'nodes': {
+            'gin': {'id': 'gin', 'bl_idname': 'NodeGroupInput', 'props': {},
+                    'inputs': [], 'outputs': [
+                        {'name': 'A', 'type': 'SHADER'},
+                        {'name': 'B', 'type': 'SHADER'}]},
+            'm': dict(_mix(None, None, 1.0), inputs=[
+                _sk('Fac', 'VALUE', 1.0),
+                _sk('Shader', 'SHADER', None, ['gin', 0]),
+                _sk('Shader', 'SHADER', None, ['gin', 1])]),
+            'gout': {'id': 'gout', 'bl_idname': 'NodeGroupOutput',
+                     'props': {}, 'outputs': [], 'inputs': [
+                         _sk('Shader', 'SHADER', None, ['m', 0])]}},
+            'group_output': 'gout'})
+    check('a blend inside a group over shaders that come in through the '
+          'group\'s sockets: the evaluator drops the master all the same '
+          '(more than the tree names, never less)',
+          kinds(_tree(through, gou, d))
+          == [(NE.DROPPED, 0.0), ('DIFFUSE', 1.0)],
+          str(kinds(_tree(through, gou, d))))
+    note(f'... there the tree\'s question is still answered by the node '
+         f'wired to the socket: {model_of(_tree(through, gou, d))}')
+
+    # ---- the two readings cannot disagree: over random trees, every
+    # master node the tree names as dropped hands on no live lobe
+    from . import fuzz_r255_trees as F
+    rng = np.random.default_rng(255)
+    named = unsound = trees = held = 0
+    for _i in range(400):
+        graph, _words = F.Tree(rng, 0.25).build()
+        nodes = graph['nodes']
+        gone = NE.dropped_nodes(nodes, graph['output'], 'Surface')
+        ev = GraphEvaluator(graph, ShadeContext(4), {}, None)
+        cl = ev.evaluate_surface()[0]
+        live = {id(p) for k, _w, p in cl.items if k == 'HALCYON'}
+        trees += 1
+        held += bool(gone)
+        for nid in gone:
+            own = ev.cache.get((nid, 0))
+            if nodes[nid]['bl_idname'] not in GM.MASTER_NODES \
+                    or not isinstance(own, Closure):
+                continue
+            named += 1
+            unsound += any(id(p) in live for _k, _w, p in own.items)
+    check(f'over {trees} random trees, {held} with a held end: none of the '
+          f'{named} master shaders the tree names as dropped hands a live '
+          f'lobe to the Surface', named > 20 and unsound == 0,
+          f'{unsound} of {named}')
 
 
 def test_r1_a_principled_scene_navigates_in_real_time():

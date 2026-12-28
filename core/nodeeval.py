@@ -58,6 +58,236 @@ class Closure:
         return len(self.items)
 
 
+#: The kind a MASTER lobe goes on under once a blend has DROPPED its side:
+#: an amount the tree itself holds at an end (held_amount -- a Mix Shader
+#: at Fac 1, a Max Blend at Mix Amount 0, a Max Shellac at Color Blend 0,
+#: a Max Composite layer at Amount 0 or under a Mix layer at Amount 1).
+#:
+#: "An amount held at an end is no blend": the side it keeps is the
+#: material. The frame pass has read it so since 1.93.0
+#: (gpu/material._shader_sides); the CPU handed the dropped side on at
+#: weight zero, and a master lobe at weight zero still named everything
+#: render.closure_to_surface cannot blend -- the model, the python extras,
+#: the normal's carrier, Faceted -- over the Blender BSDF node the blend
+#: kept. Under this kind nothing shades it and nothing votes for it:
+#: closure_to_surface and closure_rank read past it. It stays in the list
+#: so that a blend which keeps NOTHING is still a closure whose lobes
+#: weigh nothing (black, as Mix Shader at Fac 1 of a Diffuse BSDF and an
+#: empty socket always was) and not the EMPTY closure, which is the
+#: material's fallback surface.
+#:
+#: Only a master lobe is renamed. What a plain lobe hands on whatever it
+#: weighs (its normal, a glossy lobe's metallic and anisotropy, a glass
+#: lobe's IOR: the last of its kind) is as it was.
+DROPPED = 'DROPPED'
+
+
+def held_amount(nodes, sock):
+    """(constant, number) of an amount socket: whether what it holds is
+    ONE number for the whole surface, and that number when it can be
+    read. Decided from the tree, never from the fragments in hand.
+
+    Unlinked, it is the socket's own default. Fed by a Value node
+    (through Reroutes), it is that node's number: a constant by the
+    node's type, on both roads (n_value, gpu/emit.e_value). Anything
+    else linked is taken to vary per pixel -- an image, a mask,
+    arithmetic over them, and equally a chain that happens to compute a
+    constant, which only sampling could tell (R255 review).
+
+    One rule for both devices: gpu/material._held_constant is this
+    function, and the blends below ask it which side they drop."""
+    link = (sock or {}).get('link')
+    hops = 0
+    while link:
+        src = (nodes or {}).get(link[0]) or {}
+        kind = str(src.get('bl_idname', ''))
+        if kind == 'NodeReroute' and hops < 64:
+            hops += 1
+            link = ((src.get('inputs') or [{}])[0] or {}).get('link')
+            if not link:
+                return False, None        # a Reroute fed by nothing
+            continue
+        if kind == 'ShaderNodeValue':
+            try:
+                return True, float((src.get('props') or {}).get('value',
+                                                                0.5))
+            except (TypeError, ValueError):
+                return True, None
+        return False, None
+    try:
+        return True, float((sock or {}).get('default'))
+    except (TypeError, ValueError):
+        return True, None
+
+
+def _input_index(node, name):
+    """Where the socket `GraphEvaluator.input(node, name)` reads sits in
+    the node's inputs (the first of that name or identifier), or None."""
+    for i, sock in enumerate(node.get('inputs') or ()):
+        if sock.get('name') == name or sock.get('identifier') == name:
+            return i
+    return None
+
+
+def _held_number(nodes, node, name):
+    """The number socket `name` of `node` holds for the WHOLE surface when
+    the tree itself says it is one (held_amount), as the float32 the
+    evaluator computes with; None for anything that can vary, a socket
+    the node does not have and a number that cannot be read. (A number
+    that is none comes back as it is: it is neither end.)"""
+    i = _input_index(node, name)
+    if i is None:
+        return None
+    const, number = held_amount(nodes, node['inputs'][i])
+    if not const or number is None:
+        return None
+    return float(np.float32(number))
+
+
+def _held_mx_factor(nodes, node):
+    """The factor a Max Blend's tree holds for the whole surface, or None:
+    Mix Amount (clamped, as n_mx_blend clamps it) and, with the mixing
+    curve on, that amount through the curve where Lower and Upper are
+    held too."""
+    held = _held_number(nodes, node, 'Mix Amount')
+    if held is None:
+        return None
+    held = min(max(held, 0.0), 1.0)
+    if (node.get('props') or {}).get('use_curve'):
+        lower = _held_number(nodes, node, 'Lower')
+        upper = _held_number(nodes, node, 'Upper')
+        if lower is None or upper is None:
+            return None
+        held = float(MX.mix_curve(lower, upper, np.float32(held)))
+    return held
+
+
+#: the shader nodes whose evaluator hands on at least one lobe whatever
+#: its sockets hold: what a Max Composite's Mix layer must be for
+#: dropped_inputs to say, WITHOUT evaluating, that it covers what is
+#: under it (n_mx_composite itself passes over a layer whose closure is
+#: empty)
+_LOBE_NODES = frozenset({
+    'HALCYON_ShaderNode', 'HALCYON_ConsoleShaderNode',
+    'HALCYON_AnimeShaderNode', 'HALCYON_CartoonNode',
+    'HALCYON_BIMaterialNode', 'HALCYON_MaxStandardNode',
+    'HALCYON_MaxRaytraceNode',
+    'ShaderNodeBsdfDiffuse', 'ShaderNodeBsdfGlossy', 'ShaderNodeBsdfGlass',
+    'ShaderNodeBsdfMetallic', 'ShaderNodeEeveeSpecular',
+    'ShaderNodeBsdfRefraction', 'ShaderNodeBsdfTransparent',
+    'ShaderNodeBsdfTranslucent', 'ShaderNodeBsdfPrincipled',
+    'ShaderNodeEmission', 'ShaderNodeHoldout'})
+
+#: the blends that can hold an amount at an end
+_HOLDING_BLENDS = ('ShaderNodeMixShader', 'HALCYON_MaxBlendNode',
+                   'HALCYON_MaxShellacNode', 'HALCYON_MaxCompositeNode')
+
+
+def dropped_inputs(nodes, node):
+    """The shader sockets of a blend whose side the TREE drops: positions
+    in the node's inputs, read without evaluating anything. `nodes` is
+    the node table of the tree `node` stands in.
+
+    An amount held at an end (held_amount) is no blend:
+
+    * a Mix Shader at Fac 1 drops its first Shader, at Fac 0 its second;
+    * a Max Blend at Mix Amount 1 drops Material 1, at 0 Material 2 --
+      with the mixing curve on, where the amount through the curve is an
+      end (_held_mx_factor);
+    * a Max Shellac at Color Blend 0 drops its Shellac;
+    * a Max Composite drops a layer held at Amount 0 and, under a Mix
+      layer held at Amount 1 (the node's default), the Base and every
+      layer before it.
+
+    The evaluators below drop these sides (their master lobes go on as
+    DROPPED), and first_in_trees does not ask a master node that is
+    wired to dropped sides alone. One function, so that the closure and
+    the questions asked of the tree without evaluating it name ONE
+    master shader for the material wherever the tree shows the drop.
+
+    The evaluator, which has the closures in hand, may drop MORE than
+    this names, never less, in the two places a tree cannot be read. A
+    Composite's Mix layer covers what is under it only if its closure is
+    not empty: this says so only for a layer that is one shader node
+    (_LOBE_NODES), and n_mx_composite drops by what it finds. And a
+    blend inside a node group drops what comes IN through the group's
+    own sockets, which the tree the group node stands in does not show:
+    a master wired to such a socket is still asked there, as it always
+    was."""
+    idname = node.get('bl_idname')
+    if idname not in _HOLDING_BLENDS:
+        return frozenset()
+    if idname == 'ShaderNodeMixShader':
+        held = _held_number(nodes, node, 'Fac')
+        if held is not None and held >= 1.0:
+            return frozenset((1,))
+        if held is not None and held <= 0.0:
+            return frozenset((2,))
+        return frozenset()
+    if idname == 'HALCYON_MaxBlendNode':
+        held = _held_mx_factor(nodes, node)
+        side = None
+        if held is not None and held >= 1.0:
+            side = _input_index(node, 'Material 1')
+        elif held is not None and held <= 0.0:
+            side = _input_index(node, 'Material 2')
+        return frozenset() if side is None else frozenset((side,))
+    if idname == 'HALCYON_MaxShellacNode':
+        held = _held_number(nodes, node, 'Color Blend')
+        side = _input_index(node, 'Shellac') \
+            if held is not None and held <= 0.0 else None
+        return frozenset() if side is None else frozenset((side,))
+    gone = set()
+    under = [_input_index(node, 'Base')]
+    props = node.get('props') or {}
+    for i in (1, 2, 3, 4):
+        at = _input_index(node, f'Material {i}')
+        if at is None or not node['inputs'][at].get('link'):
+            continue                  # an unused layer is no side at all
+        held = _held_number(nodes, node, f'Amount {i}')
+        if held is not None and held <= 0.0:
+            gone.add(at)
+        elif held is not None and held >= 1.0 and \
+                str(props.get(f'mode{i}', 'MIX')) != 'ADD':
+            link = node['inputs'][at].get('link')
+            hops = 0
+            src = (nodes or {}).get(link[0]) or {}
+            while src.get('bl_idname') == 'NodeReroute' and hops < 64:
+                hops += 1
+                link = ((src.get('inputs') or [{}])[0] or {}).get('link')
+                src = (nodes or {}).get(link[0]) or {} if link else {}
+            if src.get('bl_idname') in _LOBE_NODES:
+                gone.update(u for u in under if u is not None)
+        under.append(at)
+    return frozenset(gone)
+
+
+def dropped_nodes(nodes, root, socket=None):
+    """The ids of the nodes of ONE tree that are wired into node `root`
+    (its input `socket` alone, when one is given) through sides a blend
+    DROPS and through nothing else (dropped_inputs): what the tree holds
+    at zero weight by an amount held at an end. A node that is not wired
+    in at all is not among them, and neither is one that some kept side
+    still reaches."""
+    if not any((node or {}).get('bl_idname') in _HOLDING_BLENDS
+               for node in nodes.values()):
+        return frozenset()
+    kept = set()
+    todo = [s['link'][0] for s in (nodes.get(root) or {}).get('inputs') or ()
+            if s.get('link') and (socket is None or socket in (
+                s.get('name'), s.get('identifier')))]
+    while todo:
+        nid = todo.pop()
+        if nid in kept or nid not in nodes:
+            continue
+        kept.add(nid)
+        gone = dropped_inputs(nodes, nodes[nid])
+        todo.extend(s['link'][0]
+                    for i, s in enumerate(nodes[nid].get('inputs') or ())
+                    if s.get('link') and i not in gone)
+    return frozenset(_feeders(nodes, root, socket) - kept)
+
+
 class ShadeContext:
     """Everything a node can ask about the fragment being shaded."""
 
@@ -2025,10 +2255,25 @@ def first_in_trees(graph, pick, _output='output', _socket='Surface'):
     nothing asked groups before, and a group left over beside a
     Principled material must not start shading it per face or carving
     it into wires.
+
+    One answer is no longer the old one: a node the tree itself DROPS is
+    not asked (dropped_nodes: wired to the output through nothing but
+    the side of a blend whose amount is held at the end that drops it --
+    Mix Shader at Fac 1 of a Gouraud Halcyon Shader and a Diffuse BSDF).
+    The evaluator hands such a master on as a lobe nothing shades, so
+    the closure names the model of the side the blend KEEPS; asked here
+    it still named the rate, the wire carve and the combine, and the
+    Diffuse BSDF was lit at the vertex rate, or carved into wires, or
+    drawn through a console's combine. A node group on a dropped side
+    goes with it. A node that is not wired at all answers as it always
+    did.
     """
     nodes = (graph or {}).get('nodes') or {}
+    gone = dropped_nodes(nodes, (graph or {}).get(_output), _socket)
     groups = []
     for nid, node in nodes.items():
+        if nid in gone:
+            continue
         got = pick(node)
         if got is not None:
             return got
@@ -2970,10 +3215,27 @@ def n_principled(ev, node):
     return {'BSDF': cl}
 
 
+def _dropped(cl):
+    """The side a blend drops, as it is handed on: every lobe at the
+    weight zero the blend gives it, a master lobe under the kind nothing
+    shades (DROPPED)."""
+    if not any(kind == 'HALCYON' for kind, _w, _p in cl.items):
+        return cl
+    return Closure([(DROPPED if kind == 'HALCYON' else kind, w, p)
+                    for kind, w, p in cl.items])
+
+
 def n_mix_shader(ev, node):
     fac = np.clip(ev.input(node, 'Fac', VALUE), 0.0, 1.0)
     a = ev.input(node, 1, SHADER)
     b = ev.input(node, 2, SHADER)
+    # a Fac the tree holds at an end is no blend: the side it keeps is
+    # the material, and a master shader on the other one names nothing
+    gone = dropped_inputs(ev.nodes, node)
+    if 1 in gone:
+        a = _dropped(a)
+    if 2 in gone:
+        b = _dropped(b)
     out = Closure()
     for kind, w, p in a.items:
         out.items.append((kind, w * (1.0 - fac), p))
@@ -3529,12 +3791,30 @@ def _mx_weighted(a, wa, b, wb):
 
 def n_mx_blend(ev, node):
     fac = np.clip(ev.input(node, 'Mix Amount', VALUE), 0.0, 1.0)
-    if _prop(node, 'use_curve', False):
+    curve = bool(_prop(node, 'use_curve', False))
+    if curve:
         fac = MX.mix_curve(_mx_mean(ev, node, 'Lower', 0.25),
                            _mx_mean(ev, node, 'Upper', 0.75), fac)
     fac = fac.astype(np.float32)
-    return {'Surface': _mx_weighted(_mx_shader(ev, node, 'Material 1'), 1.0 - fac,
-                                    _mx_shader(ev, node, 'Material 2'), fac)}
+    one = _mx_shader(ev, node, 'Material 1')
+    two = _mx_shader(ev, node, 'Material 2')
+    # the factor the tree holds at an end drops a side (n_mix_shader)
+    gone = dropped_inputs(ev.nodes, node)
+    if gone:
+        first = _input_index(node, 'Material 1') in gone
+        side = one if first else two
+        left = _dropped(side)
+        if first:
+            one = left
+        else:
+            two = left
+        if curve and left is not side:
+            # a master shader went with the dropped side. The curve reads
+            # its ends from batch means of Lower and Upper, a float32 sum
+            # away from the numbers themselves: the side the tree keeps
+            # is kept at that end exactly, in every batch
+            fac = np.full(ev.n, 1.0 if first else 0.0, np.float32)
+    return {'Surface': _mx_weighted(one, 1.0 - fac, two, fac)}
 
 
 def n_mx_doublesided(ev, node):
@@ -3562,8 +3842,10 @@ def n_mx_topbottom(ev, node):
 
 def n_mx_shellac(ev, node):
     k = np.maximum(ev.input(node, 'Color Blend', VALUE), 0.0).astype(np.float32)
-    return {'Surface': _mx_weighted(_mx_shader(ev, node, 'Base'), 1.0,
-                                    _mx_shader(ev, node, 'Shellac'), k)}
+    top = _mx_shader(ev, node, 'Shellac')
+    if dropped_inputs(ev.nodes, node):
+        top = _dropped(top)       # Color Blend held at 0: the Base alone
+    return {'Surface': _mx_weighted(_mx_shader(ev, node, 'Base'), 1.0, top, k)}
 
 
 def n_mx_composite(ev, node):
@@ -3573,7 +3855,18 @@ def n_mx_composite(ev, node):
         if not len(layer):
             continue
         amt = np.maximum(ev.input(node, f'Amount {i}', VALUE), 0.0).astype(np.float32)
-        if str(_prop(node, f'mode{i}', 'MIX')) == 'ADD':
+        add = str(_prop(node, f'mode{i}', 'MIX')) == 'ADD'
+        # (what dropped_inputs reads from the tree, by what is found
+        # here: this layer's closure is not empty)
+        held = _held_number(ev.nodes, node, f'Amount {i}')
+        if held is not None:
+            if held <= 0.0:
+                layer = _dropped(layer)       # a layer held at Amount 0
+            elif not add and held >= 1.0:
+                # a Mix layer held at full Amount: everything under it
+                # is weighed by 1 - 1
+                result = _dropped(result)
+        if add:
             result = _mx_weighted(result, 1.0, layer, np.minimum(amt, 2.0))
         else:
             a = np.minimum(amt, 1.0)

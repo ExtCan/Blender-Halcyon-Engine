@@ -29,20 +29,24 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
   are `tests/test_r255_realtime.py` (82 tests) and
-  `tests/test_r255_principled.py` (22 tests), registered in
+  `tests/test_r255_principled.py` (25 tests), registered in
   `tests/run_all.py`; `tests/fuzz_r255_trees.py` draws random node trees on
   both devices and is run by hand. The whole suite on this tree:
-  16,412 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,586 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,444 checks in all).
+  before (16,618 checks in all). That is the count this entry first went
+  out with, 16,444, and the 174 of its last part. The last part was run
+  on a machine with no reference GLSL compiler, where what a check needs
+  and the machine lacks is a note: 16,572 pass of 16,604 there, the same
+  32 failing.
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
   CPU road's fixed cost -- then "What a second reading found" (the round was
   reviewed before it was called done, and what the review showed is fixed
   here), "What reading the fixes found" (the fixes were reviewed too), "A
-  shader node's own linked socket" (an item this entry first left under
-  "Not right yet", closed since), "What changes when you update" and "Not
-  right yet". The numbers were
+  shader node's own linked socket" and "A master shader at zero weight"
+  (two items this entry first left under "Not right yet", closed since),
+  "What changes when you update" and "Not right yet". The numbers were
   measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
@@ -699,16 +703,157 @@ the write-up's section 6c has the measurements.
   Brilliance of exactly 0 is another picture on the driver where a face is
   turned away from a lamp; a Halcyon Shader mixed with a Max material
   engages up to 0.81 from the CPU's frame from one view; and a Roughness of
-  exactly 0 under Override Cook-Torrance is one pixel apart. Each is under
-  "Not right yet" with its numbers.
+  exactly 0 under Override Cook-Torrance is one pixel apart. The first is
+  closed in the next part; the other three are under "Not right yet" with
+  their numbers.
+
+#### A master shader at zero weight (another item left open)
+
+This entry first went out with this under "Not right yet": a master shader
+at zero weight changes the CPU's picture of the node beside it. It is
+closed here; the write-up's section 6d has the measurements.
+
+- **What was open.** Mix Shader at Fac 1 of (Halcyon Shader, Diffuse BSDF)
+  keeps the Diffuse BSDF, and on Device: CPU it was not the picture of
+  that Diffuse BSDF alone: 1.67 apart on 136 of the demo Ball's 152
+  pixels, 1.18 on 527 of the Box's, 0.84 on 1,184 of the floor's (1.45,
+  1.13 and 0.74 with the green Diffuse BSDF this entry first measured).
+  The collapse of a closure into one surface
+  (`core/render.closure_to_surface`) blends a master shader's fields by
+  its share of the master weight, and at a share of nothing every one of
+  them came out 0, whatever its neutral value -- Brilliance among them,
+  whose neutral value is 1, so the diffuse term stopped following the
+  lamp; seventeen slots of the surface in all. Putting those right showed
+  the rest. A master lobe at weight zero still named everything that
+  cannot blend: its model shaded the node the blend kept, its Faceted flag
+  and its linked Normal bent it. And before any closure is read, the
+  tree's first master shader had named the material's shading rate, wire
+  carve and combine, a BI Material its panels, a cel master its dials and
+  a DS node its toon table. With the fields put right, the Diffuse BSDF
+  beside a Halcyon Shader set to Gouraud was still lit at the vertex rate
+  (0.54 on 146 pixels), beside a Console Emulation Shader it still went
+  through the console's combine (0.82 on all 152), a BI Material's
+  Subsurface Scattering still scattered it (0.45 on 152), and its Shadow >
+  Cast off still took the Ball's shadow off the floor.
+- **A master lobe at zero weight contributes nothing now, in two parts.**
+  *Per pixel:* a pixel no master lobe reaches is the surface its plain
+  lobes make alone, slot for slot and its normal too. It is the same
+  arithmetic a tree with no master shader runs, run for those pixels, so
+  the two cannot drift apart again. *Per material:* an amount the tree
+  itself holds at an end drops its side, on the CPU as it has on the
+  driver since the blend rule above -- a Mix Shader at Fac 0 or 1; a Max
+  Blend at Mix Amount 0 or 1, through its mixing curve too where Lower
+  and Upper are held; a Max Shellac at Color Blend 0; a Max Composite
+  layer at Amount 0, and what lies under a Mix layer at Amount 1. Held
+  means what it meant above: unlinked, or fed by a Value node through
+  Reroutes, and it is one rule on both devices now
+  (`core/nodeeval.held_amount`). A master shader on a dropped side is no
+  lobe of the material: it blends nothing, names nothing, bends nothing
+  and has no vote.
+- **The questions asked of a tree before it is evaluated follow the same
+  reading.** Which master names the model -- and with it the shading
+  rate, the wire carve and width, a console's combine and options -- a BI
+  Material's Subsurface Scattering, Shadow and light-group panels, a cel
+  master's dials and the DS toon table are not taken from a node the tree
+  drops (`nodeeval.dropped_inputs`, the one reading the evaluator shades
+  by). A node that is not wired at all answers as it always did. So does
+  one wired to a socket of a node GROUP whose blend, inside, drops what
+  comes in there: the closure is right, and the tree of the material
+  cannot see that drop from outside.
+- **So Mix Shader at Fac 1 of (a master shader, a Blender BSDF node) is
+  that node alone, bit for bit.** Held by frames: each of the seven
+  master shaders as the Add menu makes it; a Halcyon Shader set to Toon,
+  Gouraud, Flat, Wireframe or Constant; a BI Material with Subsurface
+  Scattering, with Shadow > Cast off, Shadeless; a Max Standard material
+  with Faceted; beside a Diffuse, Glossy, Metallic, Specular, Principled
+  or Transparent BSDF or an Emission; on the Ball, the Box and the floor;
+  at the Pixel, Vertex and Face rates, under an Override model, Screen
+  Door, the A-Buffer and ray-traced shadows; for each blend above, a
+  Value node for the amount, and a blend inside another. Between two
+  master shaders the one the blend keeps is the material, whichever
+  stands first in the tree (a Gouraud one dropped beside a Phong one was
+  0.79 on 146 pixels; one with a linked Normal 2.26 on 140). A master
+  shader dropped beside an empty socket draws
+  black and opaque, as a Blender BSDF node there always did (it was black
+  at alpha 0 in every transparency mode but None: Opacity's neutral value
+  is 1, and it read 0).
+- **Under a factor per pixel, a pixel the master shader does not reach is
+  the other node's own surface.** With a mask by position as the Fac of
+  Mix Shader (Halcyon Shader, Diffuse BSDF), 71 of the Ball's 152 pixels
+  were the Halcyon Shader's picture, 16 the Diffuse BSDF's and 65
+  neither's; they are 71 and 81 now, bit for bit, and a Normal linked on
+  the Halcyon Shader no longer bends the other 81. That is the surface.
+  What a live master NAMES is still one answer for the material, as it
+  has to be -- its shading model above all, which lights the other node's
+  pixels too. A Halcyon Shader as the Add menu makes it names the model
+  Blender's nodes shade with, so there each pixel is one side's picture;
+  a Toon one, a Console Emulation, an Anime or a Cartoon Shader does not:
+  see "Not right yet".
+- **Device: GPU follows**, since the frame probe bakes from the same
+  function: for these trees it bakes what it bakes for the node alone.
+  Where a share of nothing read Brilliance 0 and a face was turned away
+  from the lamps, the driver road had left the CPU device too (1.93 on 19
+  pixels of the demo Box). The generator's four runs of 700 trees again,
+  5,600 frames, before and after: 12 and 2 engaged apart, 2,784 and 2,798
+  engaged within 0.0001, 2,804 and 2,800 refused with the CPU's frame bit
+  for bit. Nine of the ten frames this was engage within 0.0001; the
+  tenth is refused by name with the CPU's frame, for a Glossy BSDF the
+  same blend drops ("Not right yet"); six frames that were refused, each
+  a master shader dropped beside an empty socket, engage. The two frames
+  left are a Max material mixed with a Halcyon Shader and a Roughness of
+  exactly 0 under Override Cook-Torrance.
+- **What it does not touch.** The CPU device's frames of the same 2,800
+  trees from both views, on the tree as it stood and on this one: 5,171
+  of 5,600 are the same bits, and each of the 429 that are not is a frame
+  in which a master lobe weighed nothing somewhere. Nothing is computed
+  for a batch every pixel of which a master reaches -- one master shader,
+  any blend of master shaders that weighs to a whole -- and a tree with
+  none of the four blends is not walked.
+- **What it costs.** A batch that holds a pixel no master lobe reaches
+  pays for the plain branch and for taking its slots: the collapse of
+  100,000 pixels of a Halcyon Shader beside a Diffuse BSDF, with no master
+  on 45 % of them, takes 61 ms where it took 48 (and 48 as before with a
+  master on every pixel). A 960 x 720 frame of the demo scene whose floor
+  is such a blend by a mask takes 791 ms for 704 to 713; at Fac 0.5, or
+  with one Halcyon Shader there, what it took. A blend held at an end is
+  the plain branch alone, 20 ms for 50. Asking the tree which master names
+  the model costs 7 to 11 microseconds a material whose tree holds a
+  blend, where it cost 1.
+- **How it is held.** Three tests of `tests/test_r255_principled.py`
+  (`test_q17` to `test_q19`, 174 checks): the frames above; the
+  collapse on closures, every master shader's own lobe beside ten kinds
+  of plain lobes, slot for slot and bitwise; the rule's edges one by one,
+  and its two readers held to each other over random trees. On the tree
+  as it stood 83 of them fail as pictures or slots (`1.674 apart on 136
+  pixels`), 22 hold, and 69 are never reached because the rule is not
+  there to ask. 50 mutants of the fix each fail at least one check.
 
 #### What changes when you update
 
-- **Pictures on Device: CPU: none**, at F12 or in the viewport -- but for a
-  stale one that is now fresh: with a still camera, a material edit that
-  swapped which small pieces are opaque (one Alpha Clip plate hidden, another
-  shown) could be served the G-buffer from before the edit, at rest and on a
-  repeated F12, on both devices. The cache's key reads the whole subset now.
+- **Pictures on Device: CPU: one kind of material changes**, at F12 and in
+  the viewport: a blend that holds a master shader at zero weight. Where the
+  amount is held at an end -- a Mix Shader at Fac 0 or 1, a Max Blend at Mix
+  Amount 0 or 1, a Max Shellac at Color Blend 0, a Max Composite layer at
+  Amount 0 or under a Mix layer at Amount 1; unlinked, or fed by a Value
+  node -- the material is the side the blend keeps and nothing of the
+  master shader on the other. The node beside such a master was lit as if
+  every face looked at every lamp (its diffuse term no longer followed
+  them); it is shaded as that node alone now, and no longer takes the
+  dropped master's model, its Normal or Faceted flag, its shading rate,
+  wires or console combine, its BI panels, its cel dials. Where the factor
+  is linked, each pixel the master shader does not reach is the other
+  node's own surface. And a master shader dropped beside an empty socket is
+  black and opaque where it was a hole (alpha 0) under Sorted, Screen Door
+  and the A-Buffer. Bit for bit as before: a material with one master
+  shader; a blend, linked or not, in which master shaders carry weight at
+  every pixel and none sits on a side held at its end; every tree that
+  holds no master shader. On Device: GPU the same materials follow, since
+  the frame pass bakes what the CPU device hands it.
+- **...and a stale one is now fresh**: with a still camera, a material edit
+  that swapped which small pieces are opaque (one Alpha Clip plate hidden,
+  another shown) could be served the G-buffer from before the edit, at rest
+  and on a repeated F12, on both devices. The cache's key reads the whole
+  subset now.
 - **Pictures on Device: GPU, at F12 and at rest: two kinds of material change
   road.** A Principled material inside the fences above shades on the card
   where its frame shaded on the CPU; the simulator's frame is within 0.00001
@@ -844,22 +989,42 @@ the write-up's section 6c has the measurements.
   still has its alpha judged on the sixteen fragments in the opaque pass
   (1.000 from the CPU's frame on 176 pixels where they all read one).
   Nothing Blender exports reaches this.
-- **A master shader at zero weight changes the CPU's picture of the node
-  beside it.** Mix Shader at Fac 1 of (Halcyon Shader, Diffuse BSDF) keeps
-  the Diffuse BSDF, and on Device: CPU it is not the picture of that
-  Diffuse BSDF alone: 1.45 apart on 136 of the demo Ball's 152 pixels. The
-  CPU blends a master shader's fields by its share of the master weight,
-  and at a share of nothing every one of them comes out 0 -- Brilliance
-  among them, whose neutral value is 1, so the diffuse term stops following
-  the lamp. Under a mask as the Fac, 65 of those 152 pixels are neither
-  side's picture. Both devices draw it (the frame pass bakes what the CPU
-  hands it). Older than this round, found by its random-tree generator (ten
-  of 5,600 frames), and left: it is a question about the CPU's pictures.
+- **Under a linked factor a material still has one shading model.** A
+  master shader that a linked factor gives no weight is not dropped: an
+  image, a mask, arithmetic that comes to 1 and a clock at its end are all
+  read as able to vary, and neither the tree nor a sampled vote can say
+  that such a factor is at its end over the whole surface. Its own pixels
+  are right, and the other node's are that node's surface, shaded the way
+  the master shader names for the material: its model, its rate, a
+  console's combine, the cel. Mix Shader by a mask of (a master shader, a
+  Diffuse BSDF), the Diffuse BSDF's 81 pixels of the demo Ball: under a
+  Halcyon Shader set to Phong (the model Blender's nodes shade with),
+  Lambert, Blinn or Oren-Nayar, and under a Max Standard or a Max
+  Raytrace material, all 81 are that node's picture, bit for bit. Under
+  one set to Toon 65 of them are lit through Toon, up to 0.60 away (1.18
+  before this entry's fix); set to Flat 65 (1.07); set to Gouraud 78, at
+  the vertex rate (0.54), where 9 of the master's own 71 are not its
+  picture alone either; and all 81 under a Console Emulation Shader
+  (0.63), an Anime Shader (1.15), a Cartoon Shader (0.60) or a BI
+  Material (0.08, where it was 1.53). What would lift it is a shading
+  model per pixel. Where the blend is meant to be an end, leave the
+  factor unlinked or feed it from a Value node.
+- **A Blender BSDF node a blend drops still hands on its Normal** (a Glossy
+  BSDF its anisotropy and rotation, a Glass BSDF its IOR): a plain lobe's
+  are written by the last lobe that carries one, whatever it weighs. Mix
+  Shader at Fac 0 of (a Diffuse BSDF, a Diffuse BSDF with a linked Normal)
+  is 1.59 from the first one alone on 140 of the Ball's 152 pixels, in
+  either order and on both devices (the driver road refuses the bent
+  normal by name and takes the CPU's frame); a dropped Glossy BSDF's
+  linked Rotation sends a material the card could have shaded to the CPU,
+  by name. Older than this round, met while the master shaders' half of
+  it was closed, and left: that change was kept to master shaders.
 - **A Brilliance of exactly 0 on Device: GPU.** Where a face is turned away
   from a lamp the driver's frame leaves the CPU's: one Halcyon Shader at
   Brilliance 0 on the demo Box, 2.23 apart on 19 pixels from one view (2.20
   on 47 at the Vertex rate; none at Brilliance 0.001). Older than this
-  round; the item above reaches it with no Brilliance socket in sight.
+  round. (A master shader at zero weight used to reach it with no
+  Brilliance socket in sight; it no longer does.)
 - **A Halcyon Shader mixed with a Max material on Device: GPU.** Mix Shader
   (Halcyon Shader, Max Raytrace material) with nothing linked, the Halcyon
   Shader first and at least as heavy: from one view of the demo scene 0.68
