@@ -29,12 +29,13 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   of shader nodes that had been shading another picture on the GPU device.
   The write-up, with every table, is `docs-dev/r255/realtime.md`; the tests
   are `tests/test_r255_realtime.py` (89 tests),
-  `tests/test_r255_principled.py` (20 tests) and
-  `tests/test_r255_alpha_threshold.py` (11 tests), registered in
+  `tests/test_r255_principled.py` (20 tests),
+  `tests/test_r255_alpha_threshold.py` (11 tests) and
+  `tests/test_r255_alpha_chain.py` (20 tests), registered in
   `tests/run_all.py`. The whole suite on this tree:
-  16,510 checks pass, and the 32 that pin frames against the 1.89.0 release
+  16,978 checks pass, and the 32 that pin frames against the 1.89.0 release
   zip fail wherever that zip is not beside the package, as they did
-  before (16,542 checks in all; fifteen of them are the GLSL reference
+  before (17,010 checks in all; fifteen of them are the GLSL reference
   compiler's, and are notes on a machine without one).
 - **How to read this.** Four parts follow -- the hardware road for a moving
   view, Blender's own materials on the card, the loop around every frame, the
@@ -43,8 +44,9 @@ All notable changes to Halcyon are recorded here. Dates are ISO 8601.
   here), "What reading the fixes found" (the fixes were reviewed too),
   "What a third reading found", "What the first field tests found", "The
   Alpha Threshold at every shading rate" (the one question the readings
-  left open, answered), "What changes when you update" and "Not right
-  yet". The numbers were measured on
+  left open, answered), "The rest of the alpha chain at every shading
+  rate" (what that answer left beside it, done the same way), "What
+  changes when you update" and "Not right yet". The numbers were measured on
   four cores shared with other jobs. **Neither Blender nor a graphics card
   was available to this round**: every statement about the GPU device rests on
   the strict GLSL front-end and its simulator behind `tests/fakedevice` --
@@ -743,9 +745,10 @@ seventeen mutants of the change fails one of them).
   list; a PlayStation texel of 0000 is skipped under flat and Gouraud
   alike). What a Gouraud polygon interpolates is its light, never whether
   a texel is there -- which is the corner road's own rule for alpha.
-- **One statement, three callers.** `core/render.ShadeJob._alpha_cutoff` is
+- **One statement, three roads.** `core/render.ShadeJob._alpha_cutoff` is
   the pixel road's statement (the same bits), and the corner road's albedo
-  pass and the punch-through z-pass call it too. It runs first, on the
+  pass and the punch-through z-pass run it too (the two shading roads
+  through the one chain of the next section). It runs first, on the
   clamped Opacity: before the alpha law, as on the pixel road, and before
   the Model 3 node's alpha levels, so that one number is tested on every
   road and a fragment is there on all of them or on none (Opacity 0.49
@@ -791,10 +794,147 @@ seventeen mutants of the change fails one of them).
   the signature (for the two alpha modes that read it), with the
   see-through flag the gate above asks.
 
+#### The rest of the alpha chain at every shading rate (both devices)
+
+The section above answered for one statement of the pixel road's alpha
+chain and filed the others under "Not right yet": the corner road's
+albedo pass ran the clamp, the cutoff, the Model 3 alpha levels and the
+alpha law, and returned before everything else the same function does to
+a fragment's alpha. They are answered the same way: per fragment, at every
+rate. `tests/test_r255_alpha_chain.py` holds it (20 tests; each fails on
+the tree the section above left, and of 102 mutants of the change 101 fail
+a check; the one that does not, and one more that fails a check of the
+code's text alone, change nothing a frame can show -- both are named in
+the write-up, section 6e).
+
+- **What the corner road skipped, measured.** The demo Ball (152 pixels at
+  64 x 48), Device: CPU: the pixels of the frame's alpha plane that differ
+  between the Pixel rate and the Vertex rate.
+
+  | the material's option | Screen Door | Transparency None | opaque pass of Sorted Blend, A-Buffer |
+  | --- | --- | --- | --- |
+  | Edge Opacity 0.1 | 9 | 0 | 151 |
+  | Transparency Fresnel 2 | 66 | 0 | 152 |
+  | Transparency Specular 1 at Alpha 0.3, a wide highlight | 37 | 0 | 131 |
+  | Shadows Only | 136 | 136 | 136 |
+  | Cast Only | 152 | 152 | 152 |
+  | Object Color, the object's alpha at 0.4 | 152 | 152 | 152 |
+  | an Env hole | 152 | 152 | 152 |
+
+  The first five are the list "Not right yet" carried. (Its 12 pixels for
+  Edge Opacity were measured at a Fresnel Power of 2; at the socket's
+  default of 3 it is 9. Its Transparency Specular "showed no pixel"
+  because at Alpha 1 the step changes nothing; below 1 it does.) The last
+  two were found making the chain one: the Blender Internal node's Object
+  Color scales the material's alpha by the object's under its Transparency
+  panel, and an Env hole -- the world along the view ray at alpha 0 -- is
+  the last statement of the same function. A catcher, Cast Only, the
+  object's alpha and a hole differ in EVERY mode, Transparency None
+  included, because they are written after the alpha law: a Shadows Only
+  floor at the Vertex rate was an opaque black floor. And an Env hole was
+  another colour as well, on all 152 pixels (up to 1.5 apart): its albedo
+  times the sky its corners saw. The third column is what a material
+  nothing flagged see-through writes: an exported material with an Edge
+  Opacity, a Transparency Fresnel, Shadows Only or Cast Only is see-through
+  in the blended modes, and its layers shade per pixel at every rate.
+- **Per fragment, at every rate.** The decision is the threshold's and so
+  are its reasons: what a Gouraud or a flat polygon interpolates is its
+  light, never whether a fragment is there, and the corner road says of
+  itself that its alpha comes from the pixel pass. For the two steps that
+  read the lamps that means the lamps are asked AT the fragment. A
+  catcher's alpha is the shadow on that pixel: two triangles of floor
+  interpolating what their four corners see would catch nothing.
+  Transparency Specular turns a pixel opaque by that pixel's own highlight,
+  in the shading model the material is lit with -- so under Screen Door at
+  the Vertex rate the kept pixels follow the per-pixel highlight while the
+  colour shows the corners' one, the way a cut-out texture's edge is sharp
+  over interpolated light.
+- **One chain.** `core/render.ShadeJob._alpha_chain` is the pixel road's
+  statements in the pixel road's order -- the clamped Opacity, the Fresnel's
+  replacement, the highlight, the cutoff, the Edge blend, the law, the
+  catcher, Cast Only, a discard -- and both roads call it; `shade_batch`
+  holds no statement of it any more. The albedo branch had a shorter copy,
+  and the copy fell behind each time the chain grew: it had no law until
+  1.92's review and no cutoff until the section above. The Model 3 alpha
+  levels are still the corner road's alone, after the cutoff and before
+  the Edge blend (see "Not right yet"). What the steps read is fetched
+  through one statement for both roads too: `_bend` (the graph's normal,
+  Normal Source: Face, a linked Displacement's bump -- the albedo pass had
+  returned before any of it, so an Edge Opacity would have read the
+  interpolated normal), `_lit` (the one door to the lamps), `_object_colour`
+  and `_env_holes`.
+- **What it costs, and when.** A pass that asks the lamps per pixel costs
+  what the pixel rate costs, so the albedo pass asks them only where a step
+  would read the answer and the answer can reach the frame: always for a
+  catcher; for Transparency Specular not under Transparency None (the law
+  forces the alpha after it) and not while every fragment's alpha is 1
+  going in, where `(1 - t) * 1 + t` is exactly 1 (checked for each of the
+  1,065,353,217 float32 values of t in [0, 1]). The Blender Internal
+  node's Transparency Specular is 1 by default, so without the second rule
+  an opaque material with the panel on would be lit twice. The normal is
+  bent only when a step reads it. A material that does ask is lit twice at
+  a corner rate: at its corners for its colour, at its pixels for its
+  alpha.
+- **A catcher is black and a hole is the world under every combine.** A
+  light of zero times an albedo is black; a machine's combine of the two is
+  not a product. Under Override Shader eleven of the 28 shading models that
+  take the corner road made a colour of a catcher's black corners (0.10 to
+  1.0 on the Ball): the Saturn's add, what the PS2, Direct3D and the DS's
+  toon and highlight modes carry beside the colour, the Mega Drive's ramp,
+  the three decals, the PSP's add and the 3DO. The albedo pass now says
+  which fragments it has finished and with what colour
+  (`ShadeJob._final`), and the corner road shows those as they are. The
+  light passes are written before that and are what they were.
+- **Batches.** The albedo pass shades every corner-rate fragment of the
+  frame in shared chunks that cut across materials; the pixel road shades
+  one material per call and builds a Bump node's gradient fields when a
+  material is cut. Nothing read the difference until a normal bent by a
+  Bump node reached the alpha: with the Ball in four batches, 8 of its 152
+  pixels then read another alpha than at the Pixel rate. A material whose
+  alpha reads past its Opacity (`core/scene.alpha_reads_past_opacity`,
+  read from the node tree) is dispatched as the pixel road dispatches it
+  (`render._shade_material`, the one loop body for both); every other
+  material's fragments stay in the shared chunks, cut where they always
+  were.
+- **Nothing else moved.** 2,112 frames that use none of these options are
+  the same bits on the tree before this and after it: the demo scene under
+  each of the 121 presets (and under every third with a see-through and a
+  textured Ball), 1,680 frames across every transparency mode, every rate,
+  eleven overridden shading models and twelve materials, frames large
+  enough to be cut into batches, and 105 on Device: GPU (the simulator; 90
+  of them shade on the driver).
+- **Device: GPU agrees, by refusing what its pass does not carry.** An Edge
+  Opacity (outside Transparency None, where it is inert), a catcher, Cast
+  Only, an Object Color alpha and an Env hole were refused by name already:
+  the frame was the CPU's, which at the corner rates was the wrong one and
+  is the Pixel rate's alpha plane now on both devices. A Transparency
+  Fresnel was not refused. The pass engaged and stippled the Alpha slider
+  -- the item "Not right yet" kept beside this one: alpha 1.0 apart on 66
+  pixels at the Pixel rate, on 1.92.0 too -- and with the corner road
+  running the chain it would have been every rate. Transparency Specular
+  was the same hole (37 pixels inside the wide highlight), and in the
+  opaque pass of the blended modes, where the pass writes no alpha at all,
+  the Fresnel was up to 0.75 apart on all 152. Each is refused by name now
+  (`the material's Transparency Fresnel replaces its alpha per pixel, and
+  the frame pass carries that term in its transparent layers alone`). It
+  is refused and not carried because an alpha per pixel under an ordered
+  compare is the keep-or-drop cliff the probe already refuses a linked
+  Opacity for, where a driver's last bit flips whole pixels. What stays on
+  the card: both dials under Transparency None, which forces the alpha;
+  Transparency Specular at an Alpha of 1; a see-through material's layers
+  in the blended modes, which carry both terms; and a frame such a material
+  is not in, mirrors included.
+
 #### What changes when you update
 
-- **Pictures on Device: CPU: one kind changes, in a scene that sets an
-  Alpha Threshold** (the default is 0, off, and no shipped preset sets one).
+- **Pictures on Device: CPU change for two kinds of material, both on the
+  corner road only**: a material shading at the Vertex or Face rate, or
+  under a console shading model at any rate (54 of the 121 presets shade at
+  one of those rates, and a Console Emulation Shader always does). At the
+  Pixel rate nothing moves; the corner road takes the Pixel rate's alpha.
+  The two kinds are the next two items.
+- **A material under the Alpha Threshold, in a scene that sets one** (the
+  default is 0, off, and no shipped preset sets one).
   A material whose Opacity is under the threshold, shading at the Vertex or
   Face rate or under a console shading model at any rate, took no notice of
   the threshold and is cut by it now, as it always was at the Pixel rate.
@@ -808,6 +948,56 @@ seventeen mutants of the change fails one of them).
   set the Alpha Threshold under the material's Opacity, or to 0. Device:
   GPU dropped such a material at those rates on 1.92.0 wherever its frame
   shaded on the card, and drops it again.
+- **A material with one of seven alpha options, at those rates.** The
+  options: an Edge Opacity off 1 (the Halcyon Shader's and the Console
+  Emulation Shader's); on the Blender Internal node, a Transparency Fresnel,
+  a Transparency Specular above 0 under an Alpha below 1 or over a Fresnel
+  (the dial is 1 by default whenever the Transparency panel is on), Shadows
+  Only, Cast Only, and Object Color with the Transparency panel on over an
+  object whose alpha is below 1; and the Env hole blend mode. Each did
+  nothing to the alpha at the corner rates and does now what it does at the
+  Pixel rate:
+  - **Under Screen Door** (the Mega Drive and Sega Model 2 presets shade
+    per face under it) all seven, because there the alpha decides which
+    pixels of a surface the frame keeps: the rim of an Edge Opacity, the
+    part of a Fresnel material that faces the camera and the highlight of a
+    Transparency Specular are kept or dropped as at the Pixel rate.
+  - **Under Transparency None as well** (the Super FX preset shades per
+    face under it), four of them, because they are written after the alpha
+    law: a Shadows Only material is a shadow catcher -- black, its alpha
+    the shadow on each pixel -- where it was an opaque black surface; a
+    Cast Only material has no alpha where it was drawn solid; the object's
+    alpha reaches the frame; an Env hole shows the world along the view ray
+    at alpha 0 where it showed its albedo lit by the sky at its corners.
+  - **Under Sorted Blend and A-Buffer** an exported material with an Edge
+    Opacity, a Transparency Fresnel, Shadows Only, Cast Only or an Alpha
+    below 1 does not move: it is see-through, and its layers shaded per
+    pixel at every rate already. What moves there is an Object Color's
+    alpha and an Env hole, which stay in the opaque pass, and the alpha of
+    a material nothing flagged see-through (a scene built by hand).
+  - **The three decal shading models** (Decal (Nintendo DS), Decal by texel
+    alpha, Blend by texel alpha (N64)) read the alpha, so those pixels
+    change colour with it; and under Override Shader a Shadows Only material
+    is black under every console combine, where eleven of them made a colour
+    of it.
+  - **Render time.** A Shadows Only material, and a Transparency Specular
+    material that can turn a pixel opaque, are lit per pixel as well as per
+    corner at those rates: their alpha is the lamps' answer at the pixel.
+  - There is no switch back. For an Edge Opacity, the two Transparency
+    dials and Object Color the old picture is the option switched off (an
+    Edge Opacity of 1, a dial at 0, the box cleared). A Shadows Only or a
+    Cast Only material's old picture at these rates -- an opaque black
+    surface, a surface drawn in full -- was never what either box means.
+- **Pictures on Device: GPU: a Transparency Fresnel or Transparency
+  Specular material changes road.** A Blender Internal material with a
+  Transparency Fresnel, or with its Transparency Specular above 0 under an
+  Alpha below 1, shades on the CPU, by name, under Screen Door -- and a
+  Fresnel one nothing flagged see-through does in the opaque pass of the
+  blended modes -- where its frame shaded on the card with another alpha
+  than the CPU device's (the Alpha slider's stipple; no alpha at all in the
+  blended modes). It takes the CPU device's picture, the one meant, and the
+  CPU's shading time for the frame. Under Transparency None, and for a
+  see-through material's layers, nothing changes road.
 - **Other pictures on Device: CPU: none**, at F12 or in the viewport -- but
   for a stale one that is now fresh: with a still camera, a material edit
   that swapped which small pieces are opaque (one Alpha Clip plate hidden,
@@ -939,37 +1129,41 @@ seventeen mutants of the change fails one of them).
   the sixteen fragments see one value, the frame engages with it, and the
   plan outlives the view it was made from. A standing risk since 1.92's
   entry, not closed here.
-- **Edge Opacity does nothing at the Vertex and Face shading rates under
-  Screen Door, nor at any rate under a console shading model** (their
-  combine runs on the same corner road). That road's albedo pass runs the
-  Alpha Threshold and the alpha law and returns before every other step of
-  the pixel road's alpha chain: the Edge Opacity blend at the silhouette
-  (the alpha of 12 pixels of the demo Ball differs between the Pixel and
-  the Vertex rate at Edge Opacity 0.1), and the Blender Internal node's
-  Transparency Fresnel (66 pixels), Shadows Only (136) and Cast Only (all
-  152). Under Sorted Blend and A-Buffer such a material is see-through and
-  its layers shade per pixel at every rate, so it is Screen Door's opaque
-  pass that differs. Older than this round, found beside the threshold,
-  and left: it is the same question about the CPU's pictures, and more
-  than one statement moved (the Edge blend and the Fresnel read the bent
-  normal, the catcher the lamps' shadow, and the albedo pass computes
-  neither). The two devices agree on three of the four, because the frame
-  pass refuses an Edge Opacity, a Shadows Only and a Cast Only material by
-  name.
-- **A Transparency Fresnel material under Screen Door is another picture on
-  Device: GPU at the Pixel rate.** The CPU's pixel road replaces the alpha
-  by the Blender Internal node's Transparency Fresnel before the stipple;
-  the frame pass engages and stipples the Opacity socket. Alpha 1.0 apart
-  on 66 pixels of the demo Ball at Fresnel 2.0, on 1.92.0 too (none at
-  the Vertex rate, where neither device applies it: the item above). Found
-  while measuring that item, and left: the pass's Screen Door chain needs
-  the Fresnel term its layer chain has, or the material a refusal by name.
+- **The Model 3 node's Alpha Steps do not reach a see-through material's
+  layers.** The 32 levels are a statement of the corner road's opaque pass:
+  under Screen Door they step what the stipple compares. Under Sorted Blend
+  and A-Buffer a Model 3 material below Opacity 1 is see-through, its
+  layers shade on the pixel road, and that road has never stepped them:
+  the demo Ball at Opacity 0.49 blends at 0.49 with the option on or off
+  (no pixel of its 152 differs), where its level is 0.5. As old as the
+  option (1.91), found making the alpha chain one, and left: it is the
+  mirror of what this round closed -- a step of the corner road the pixel
+  road lacks -- and it is the blended modes' pictures that would move. The
+  chain's `levels` argument is the whole of it.
+- **A Blender Internal material with its Transparency panel on takes a
+  Screen Door frame off the card.** Its Transparency Specular is 1 by
+  default, so below an Alpha of 1 its alpha is an alpha per pixel, and
+  under Screen Door the frame pass refuses that by name (as it refuses a
+  linked Opacity there): the frame shades on the CPU. Setting Transparency
+  Specular to 0 keeps a constant Alpha on the card. Carrying the highlight
+  and the Fresnel in the pass's Screen Door chain is possible -- its layer
+  chain has both -- but a driver's last bit then decides which pixels of
+  the stipple are kept, and the pass would have to be held to the CPU's
+  frame some other way than bit for bit.
+- **The light passes of an Env hole at a corner rate are its corners'.** The
+  beauty is the world along the view ray, per fragment, at every rate now.
+  The Diffuse and Light passes of such a material are still the corner
+  road's product -- the sky its corners saw, times its albedo -- where the
+  pixel road reports the lit surface the hole stands for. Neither is a
+  pass of the hole. Older than this round, and left as it was.
 - **A Coded Shader's `discard` does not reach the frame.** The compiler
   returns the discard mask and the node hands it on, but the shading looks
   for it under a key the node evaluator never writes, so no alpha is cut:
   142 of the demo Ball's 152 fragments discard in the program and the
   frame keeps every one. As old as the node, found building a probe for
-  the items above, and left.
+  the alpha chain, and left. (When the mask does arrive it is the chain's
+  last statement on both roads: the corner road's albedo pass had none,
+  and hands it on now -- held by a test that files a mask by hand.)
 - **A decal shading model can land one 8-bit step from the CPU device**
   (0.004) where a blended colour sits exactly on a half step of the 8-bit
   texel: the two devices round that tie their own way. Two of 1,080

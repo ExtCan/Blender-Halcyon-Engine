@@ -553,6 +553,48 @@ def _probe_material(job, gbuf, mi, py, px, frags=None, layer=False,
                     'in the opaque pass, and the frame pass carries no '
                     'alpha test outside Screen Door -- this material '
                     'shades on the CPU exactly')
+    if not (layer or secondary) \
+            and str(getattr(st, 'transparency', 'SORTED')) != 'NONE':
+        # R255 (the alpha chain at every rate): the Blender Internal
+        # node's Transparency Fresnel REPLACES the alpha by a function
+        # of N . V, and its Transparency Specular turns the highlight
+        # opaque. The pass carries both terms in its transparent LAYERS
+        # (assemble_frame, `layer`) and in nothing else: its Screen Door
+        # chain stipples the Opacity (_stipple_alpha_lines), and outside
+        # Screen Door it writes no alpha at all. So this engaged and
+        # drew another alpha than the CPU's pixel road: 1.0 apart on 66
+        # pixels of the demo Ball at Fresnel 2 under Screen Door, on 37
+        # inside a wide highlight at Alpha 0.3, and by up to 0.75 on all
+        # 152 in the opaque pass of Sorted Blend (each on 1.92 too) --
+        # at the pixel rate only, while the CPU's corner road applied
+        # neither; that road runs the whole chain now
+        # (render.ShadeJob._alpha_chain), so it would have been every
+        # rate. Refused by name rather than carried: an alpha per pixel
+        # under an ordered compare is the keep / drop cliff the rule
+        # below refuses a linked Opacity for (a driver's last bit flips
+        # whole pixels), and the opaque target has no alpha to carry it
+        # in. Transparency None forces the alpha after both, on both
+        # devices: nothing to refuse there. A material the split knows
+        # is see-through is asked under Screen Door alone -- the one
+        # mode where its fragments are in this pass; in the blended
+        # modes they are layers, which carry the terms, and a refusal
+        # of a pass with no fragment would only leave the material
+        # without one in the plan (the Alpha Threshold gate above makes
+        # the same exception)
+        _fres = bool(np.any(np.asarray(surf.bi_transp_fresnel) != 0.0))
+        _hl = bool(np.any(np.asarray(surf.bi_spectra) > 0.0)) and (
+            _fres or bool(np.any(np.asarray(surf.opacity) < 1.0)))
+        if _fres or _hl:
+            from ..core.scene import material_see_through as _see
+            if stipple_mode or mat is None or _see(mat) is None:
+                _what = ('Transparency Fresnel replaces its alpha'
+                         if _fres else
+                         'Transparency Specular turns its highlights '
+                         'opaque')
+                return None, None, (
+                    f"the material's {_what} per pixel, and the frame "
+                    'pass carries that term in its transparent layers '
+                    'alone -- this material shades on the CPU exactly')
     # (R213: Opacity is a per-pixel socket now -- a linked chain is
     # emitted and both devices threshold the same per-pixel alpha; an
     # opacity varying WITHOUT a granted chain still refuses through the

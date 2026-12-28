@@ -324,10 +324,13 @@ def test_a5_the_machines_alpha_levels_step_what_survived():
 
 
 def test_a6_one_statement_for_every_road():
-    """The cutoff is one statement (ShadeJob._alpha_cutoff) with three
-    callers: the pixel road, the corner road's albedo pass and the
-    punch-through z-pass. A road that reads the threshold on its own is
-    the next one to disagree, which is how this was lost."""
+    """The cutoff is one statement (ShadeJob._alpha_cutoff) for every
+    road that asks whether a fragment is there: the pixel road, the
+    corner road's albedo pass and the punch-through z-pass. A road that
+    reads the threshold on its own is the next one to disagree, which is
+    how this was lost. (The two shading roads reach it through the one
+    alpha chain they both run since the rest of that chain was given to
+    the corner road: test_r255_alpha_chain holds the chain itself.)"""
     src = inspect.getsource(R)
     reads = re.findall(r'[^\n]*\bst\.alpha_threshold\b[^\n]*', src)
     compares = [ln for ln in reads if '>=' in ln or '<' in ln]
@@ -336,18 +339,23 @@ def test_a6_one_statement_for_every_road():
           in inspect.getsource(R.ShadeJob._alpha_cutoff)
           and compares[0].strip() in inspect.getsource(
               R.ShadeJob._alpha_cutoff), str(compares)[:200])
+    chain = inspect.getsource(R.ShadeJob._alpha_chain)
+    check('the alpha chain runs it before its alpha levels, the edge '
+          'blend and its law',
+          0 < chain.find('self._alpha_cutoff(')
+          < chain.find('surf.alpha_steps')
+          < chain.find('surf.edge_opacity')
+          < chain.find('self._alpha_law(')
+          and chain.count('self._alpha_cutoff(') == 1, chain[:60])
     batch = inspect.getsource(R.ShadeJob.shade_batch)
     albedo = batch[batch.index("rate_mode == 'ALBEDO'"):
                    batch.index("rate_mode == 'LIGHT'")]
-    check('the albedo pass runs it before its alpha levels and its law',
-          0 < albedo.find('self._alpha_cutoff(')
-          < albedo.find('surf.alpha_steps')
-          < albedo.find('self._alpha_law('), albedo[:60])
     pixel = batch[batch.index("rate_mode == 'LIGHT'"):]
-    check('the pixel road runs it before the edge blend and the law',
-          0 < pixel.find('self._alpha_cutoff(')
-          < pixel.find('surf.edge_opacity')
-          < pixel.find('self._alpha_law('))
+    check('the albedo pass and the pixel road each run that chain, and '
+          'neither tests the threshold on its own',
+          albedo.count('self._alpha_chain(') == 1
+          and pixel.count('self._alpha_chain(') == 1
+          and '_alpha_cutoff(' not in batch)
     check('the punch-through z-pass runs it',
           'ShadeJob._alpha_cutoff(' in inspect.getsource(R._promote_clip))
     # the statement itself: >= keeps, 0 is off, and float32 in is
