@@ -4133,24 +4133,15 @@ def _programs_sig(programs):
         for k, p in (programs or {}).items()))
 
 
-def _anime_ramp_sig(graph, images, programs=None):
-    """A cheap fingerprint of everything that can change the baked
-    ramp: the graph's nodes (arrays summarized), the pixels of any
-    image the graph names and (R253 review) the Coded Shader programs
-    the bake runs. Over-invalidation is harmless -- the bake is 4096
-    samples.
-
-    The programs are in it because the graph alone does not say what a
-    Coded Shader of the chain reads: without its program the node reads
-    zeros (n_halcyon_code), so a bake made by a caller that had none is
-    a table of zeros, and under a graph-only key it was served to every
-    later caller that had them. The node loop below also stops at the
-    material's own tree -- a group node's inner nodes are not walked --
-    while a program's key is its node's whole path, so a Coded Shader
-    inside a group is in the fingerprint through its program."""
-    bits = [('programs', _programs_sig(programs))]
-    for nid in sorted((graph.get('nodes') or {})):
-        nd = graph['nodes'][nid]
+def _ramp_tree_bits(tree, images):
+    """One node tree of a ramp bake's graph, described for
+    _anime_ramp_sig: every node's type, properties (arrays summarized),
+    inputs, and the pixels of an image it names -- and, under a group
+    node, the group's own tree the same way, to any depth."""
+    bits = []
+    nodes = (tree or {}).get('nodes') or {}
+    for nid in sorted(nodes, key=str):
+        nd = nodes[nid]
         props = []
         for k in sorted(nd.get('props', {})):
             v = nd['props'][k]
@@ -4164,15 +4155,54 @@ def _anime_ramp_sig(graph, images, programs=None):
                     px = images[v]
                 try:
                     a = np.asarray(px)
+                    # R255 (second review): beside the sum of every 13th
+                    # row -- rows 0 and 13 of a 16-row ramp image, so a
+                    # ramp repainted in any other row kept the signature
+                    # and both devices kept the old bake (1,024 of 4,096
+                    # LUT texels) -- the exact digest of the image, taken
+                    # once per prepared texture (mathx.held_digest)
                     props.append(('px', a.shape,
-                                  round(float(a[::13].sum()), 3)))
+                                  round(float(a[::13].sum()), 3),
+                                  M.held_digest(images[v], a)))
                 except Exception:                               # noqa: BLE001
                     pass
         ins = tuple((s.get('name'), str(s.get('default')),
                      tuple(s.get('link') or ()))
                     for s in nd.get('inputs', ()))
-        bits.append((nid, nd.get('bl_idname'), tuple(props), ins))
-    return hash(tuple(bits))
+        bit = (nid, nd.get('bl_idname'), tuple(props), ins)
+        inner = nd.get('group')
+        if inner:
+            # (which of the group's nodes hands its sockets out is the
+            # group's, not a property of any node)
+            bit += (str(inner.get('group_output')),
+                    _ramp_tree_bits(inner, images))
+        bits.append(bit)
+    return tuple(bits)
+
+
+def _anime_ramp_sig(graph, images, programs=None):
+    """A cheap fingerprint of everything that can change the baked
+    ramp: the graph's nodes (arrays summarized), the pixels of any
+    image the graph names and (R253 review) the Coded Shader programs
+    the bake runs. Over-invalidation is harmless -- the bake is 4096
+    samples.
+
+    The programs are in it because the graph alone does not say what a
+    Coded Shader of the chain reads: without its program the node reads
+    zeros (n_halcyon_code), so a bake made by a caller that had none is
+    a table of zeros, and under a graph-only key it was served to every
+    later caller that had them.
+
+    R255 (third review): the node groups' own trees are in it. The
+    walk stopped at the material's tree -- a group node was its type
+    and its sockets, nothing of what is inside -- so a ramp image
+    sampled INSIDE a group (a shared "toon ramp" group) was in no part
+    of the signature: repainted whole, every row, it kept the bake from
+    before on both devices, 4,096 of 4,096 LUT texels, and so did any
+    value edited inside a group. The second review gave the images this
+    walk can see their exact digest; it could not see these."""
+    return hash((('programs', _programs_sig(programs)),)
+                + _ramp_tree_bits(graph, images))
 
 
 #: R239: the SDF face-shadow bake's side (a square LUT swept over UV)

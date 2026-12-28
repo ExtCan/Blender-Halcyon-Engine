@@ -45,6 +45,38 @@ shows: one whose only Volumetric is a Sun's never drew a beam and is
 left on the new unit, where the slider's 0..4 is the working range --
 also when another scene of the same file drew one.
 
+GENERATED SPACE. R255 (field): 1.92.0 (R253) moved Generated texture
+coordinates onto the mesh's own box (Generated Space = OBJECT, the new
+default); before, they were measured over the object's WORLD box. A
+file saved before 1.92 has no stored Generated Space and read the new
+default, so a Brick on Generated over a turned castle wall drew
+vertical streaks where it had drawn bricks. The scene of an older file
+that shows Halcyon keeps the rule its textures were placed under
+(`_keep_world`): it is judged where its beams are, by the same reading
+of the same unstamped scenes, at every door that sorts scenes, and
+takes Generated Space = WORLD, once, before the stamp.
+
+    the scene ...                                   Generated Space
+    stamped (saved by 1.92.0 or later)              untouched
+    unstamped, in a file where another local
+      scene is stamped (a sorted file)              untouched: OBJECT
+    stored a Generated Space (somebody set it)      untouched
+    unstamped, it renders with Halcyon (or a
+      Halcyon render setting of it moved)           WORLD
+    unstamped, it shows a lamp whose Halcyon
+      dials moved                                   WORLD
+    unstamped, no sign of Halcyon                   untouched: OBJECT
+    made in this session                            untouched: OBJECT
+
+A file in which any local scene is stamped was saved by a version that
+stamps, and the rule is skipped for all of it, as the beam sort is
+(`sort_file`'s own_sorted gate): an unstamped scene in it came in
+after that save by no door that sorts (made while the add-on was off,
+or made local from a link) and is not told from a new one. The value
+written
+is stored and survives a render preset applied with its reset
+(`generated_space` is in presets.library.PRESERVED).
+
 THE STATE. Four facts, all stored in the file:
 
 * the stamp, `scene.halcyon.light_units_version`: this scene has been
@@ -169,6 +201,15 @@ another engine with no stamp (no sign of Halcyon in its bytes: its
 Volumetric is left as it is); a scene a script writes out with
 `libraries.write` before any save and appends elsewhere (it arrives
 unstamped, like an older scene).
+R255 (field), Generated Space: a scene of an older file that is linked
+and then made local keeps OBJECT (linking writes nothing onto it, and
+Make Local passes no door that sorts; the save then stamps it);
+objects appended or linked from an older file without their scene are
+drawn under the Generated Space of the scene they join, the default
+(OBJECT) in a scene made since 1.92; a startup file saved before 1.92
+with Halcyon in it gives its scenes WORLD at every File > New and
+prints the console line each time, until the startup file is saved
+again with this version.
 """
 
 import os
@@ -195,6 +236,11 @@ UNITS_VERSION = 1
 #: opens in watts, as its lamps were made. False stamps 'BI' onto every
 #: unsorted Area lamp of every older file, whatever it was rendered with
 HALCYON_FILES_ONLY = True
+#: R255 (field): this switch is the lamps' alone. The Generated Space a
+#: scene of an older file is given (_keep_world) follows the signs of
+#: Halcyon either way: a scene never rendered with Halcyon placed its
+#: textures under Blender's rule, which is the new default, so False
+#: here does not put a Cycles scene on the world box
 
 #: R254: the visible beam's unit changed with the same round. The old
 #: composite multiplied the marched scatter by energy / pi; a spot or
@@ -360,19 +406,21 @@ def file_is_sorted(data):
                for sc in getattr(data, 'scenes', ()))
 
 
+def scene_shows_halcyon(scene):
+    """True when a scene renders with Halcyon or carries a moved
+    Halcyon render setting."""
+    if getattr(getattr(scene, 'render', None), 'engine', '') == ENGINE:
+        return True
+    hs = getattr(scene, 'halcyon', None)
+    return hs is not None and group_touched(
+        hs, skip=('light_units_version',))
+
+
 def file_shows_halcyon(data):
     """True when the open file was worked on with Halcyon: a local scene
     renders with it, or carries a moved Halcyon render setting."""
-    for sc in getattr(data, 'scenes', ()):
-        if not _local(sc):
-            continue
-        if getattr(getattr(sc, 'render', None), 'engine', '') == ENGINE:
-            return True
-        hs = getattr(sc, 'halcyon', None)
-        if hs is not None and group_touched(
-                hs, skip=('light_units_version',)):
-            return True
-    return False
+    return any(_local(sc) and scene_shows_halcyon(sc)
+               for sc in getattr(data, 'scenes', ()))
 
 
 def _search(chunks, marks):
@@ -561,6 +609,55 @@ def _old_scenes(data, on_disk=None, only=None):
                 on_disk, b'SC', getattr(sc, 'name', ''))):
             continue
         out.append(sc)
+    return out
+
+
+def _keep_world(data, scenes, lamps=None):
+    """R255 (field): the older scenes keep the Generated Space their
+    procedural textures were placed under. A user opened a castle made
+    before 1.92 and found its bricks stretched into streaks: Generated
+    had moved from the world box to the mesh's own (R253), and a file
+    saved before it stores no Generated Space, so it read the new
+    default. `scenes` are the unstamped scenes a door is sorting (the
+    ones whose beams it judges), `lamps` the lamps the door may judge
+    (default: the lamps of `data`; a linked lamp's dials were moved in
+    another file and do not count). A scene of them takes Generated
+    Space = WORLD when nobody stored one and it shows Halcyon: it
+    renders with Halcyon or carries a moved Halcyon setting (what
+    file_shows_halcyon asks of every scene of a file), or it shows a
+    local lamp whose Halcyon dials moved (the sign keeps_bi reads on a
+    lamp). Each scene is judged by itself: a Cycles scene beside a
+    Halcyon one placed its textures under Blender's rule. Returns the
+    scenes it wrote, each named on the console once. Called before the
+    door writes anything else onto a lamp or a scene, so what it reads
+    is what the file held."""
+    if not scenes:
+        return []
+    pool = getattr(data, 'lights', ()) if lamps is None else lamps
+    dialled = [la for la in pool if _local(la) and group_touched(
+        getattr(la, 'halcyon', None), skip=('area_power',))]
+    shown = _shown(data, dialled, scenes) if dialled else {}
+    out = []
+    for sc in scenes:
+        hs = getattr(sc, 'halcyon', None)
+        if hs is None or not _local(sc) \
+                or not hasattr(hs, 'generated_space') \
+                or is_stored(hs, 'generated_space') is not False:
+            continue
+        its = shown.get(_key(sc), ())
+        if not (scene_shows_halcyon(sc) or its
+                or (its is None and dialled)):
+            continue
+        try:
+            hs.generated_space = 'WORLD'
+        except Exception:                                       # noqa: BLE001
+            continue
+        out.append(sc)
+        _say(('world', _said_key(sc)),
+             f"[Halcyon] '{getattr(sc, 'name', '?')}' was saved before "
+             '1.92: Generated Space is set to World box, the rule its '
+             'procedural textures were placed under (Render > Textures '
+             '> Generated Space)')
     return out
 
 
@@ -1008,6 +1105,15 @@ def sort_file(data=None, on_disk_only=False, scenes=None):
     own_sorted = file_is_sorted(data)
     own_halcyon = file_shows_halcyon(data)
     own_path = str(getattr(data, 'filepath', '') or '')
+    if not own_sorted:
+        # R255 (field): the Generated Space of the older scenes, judged
+        # on the same unstamped scenes as their beams below, before any
+        # lamp is written to
+        _keep_world(data, _old_scenes(
+            data, own_path if on_disk_only else None, scenes),
+            None if not on_disk_only else [
+                la for la in getattr(data, 'lights', ())
+                if own_path and file_holds_lamp(own_path, la.name)])
     for la in getattr(data, 'lights', ()):
         if not (_local(la) and _unsorted_area(la)):
             continue
@@ -1106,6 +1212,9 @@ def sort_import(items, data=None):
         if _local(la) and _beam_lamp(la) and str(getattr(
                 item, 'append_action', '') or '') != 'REUSE_LOCAL':
             arrived.append((la, path))
+    # R255 (field): the Generated Space of the older scenes that
+    # arrived, each judged by itself, before their lamps are divided
+    _keep_world(data, scenes)
     own = set()
     beams = []
     if scenes:

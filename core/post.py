@@ -243,9 +243,16 @@ def lamp_flares(rgb, st, sources):
     return (out + add).astype(np.float32)
 
 
+def lens_flare_on(st):
+    """R255 (field): whether the Lens Flare stage runs. The chain's
+    switch, and the viewport's re-projection reads it, so the two cannot
+    drift (gpu/realtime.post_moves)."""
+    return bool(st.lens_flare) and float(st.flare_intensity) > 0
+
+
 def lens_flare(rgb, st):
     """Ghost images of the bright spots mirrored through the frame centre."""
-    if not st.lens_flare or st.flare_intensity <= 0:
+    if not lens_flare_on(st):
         return rgb
     h, w = rgb.shape[:2]
     lum = M.luminance(rgb)
@@ -440,6 +447,13 @@ def interlace(rgb, st, frame=0):
     return out
 
 
+def crt_curvature_on(st):
+    """R255 (field): whether the CRT stage bows the picture (Curvature
+    on the glass). The stage's switch, and the viewport's re-projection
+    reads it (gpu/realtime.post_moves)."""
+    return bool(st.crt) and st.crt_curvature > 0
+
+
 def crt(rgb, st):
     if not st.crt:
         return rgb
@@ -453,7 +467,7 @@ def crt(rgb, st):
         rows = np.arange(h, dtype=np.float32)[:, None, None]
         s = 1.0 - st.crt_scanlines * (0.5 + 0.5 * np.cos(rows * np.pi))
         out = out * np.clip(s, 0.0, 1.0)
-    if st.crt_curvature > 0:
+    if crt_curvature_on(st):
         out = _barrel(out, st.crt_curvature)
     if st.crt_vignette > 0:
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -502,6 +516,20 @@ def _barrel(img, amount):
 
 
 # ------------------------------------------------------------ lens and depth
+
+
+def lens_stage(st):
+    """R255 (field): the name the Lens Distortion stage runs under, or
+    None when both its dials are at zero: one stage, two dials, named by
+    the one that is on. The chain's switch and its readback's name, and
+    the viewport's re-projection reads it (gpu/realtime.post_moves)."""
+    ld = abs(float(st.lens_distortion)) >= 1e-5
+    ca = abs(float(st.chromatic_aberration)) >= 1e-5
+    if ld and ca:
+        return 'lens distortion and chromatic aberration'
+    if ca:
+        return 'chromatic aberration'
+    return 'lens distortion' if ld else None
 
 
 def lens_distortion(rgb, st):
@@ -1054,6 +1082,10 @@ def process(image, st, frame=0, seed=0, target_size=None, allow_resize=True,
             return
         if fr is not None and fr.on_gpu:
             rgb = fr.down(stage, 'runs on the CPU')
+        elif fr is not None:
+            # R255 (review): the picture is down already -- no readback
+            # to log, and still a stage that ran on the CPU
+            fr.cpu.append((str(stage), 'runs on the CPU'))
         rgb = fn(rgb, *a, **k)
         if fr is not None:
             fr.rgb = rgb
@@ -1074,6 +1106,8 @@ def process(image, st, frame=0, seed=0, target_size=None, allow_resize=True,
                 rgb = fr.down(name, 'refused by name (the console says why)')
             else:
                 rgb = fr.rgb   # R251: a chain function may have read the frame back for its own tables; fr.rgb is current whenever the target is None
+                fr.cpu.append((str(name),
+                               'refused by name (the console says why)'))
         rgb = cpu_fn(rgb, *a, **k)
         if fr is not None:
             fr.rgb = rgb
@@ -1088,8 +1122,7 @@ def process(image, st, frame=0, seed=0, target_size=None, allow_resize=True,
     _cpu('glow', bool(st.glow) and float(st.glow_intensity) > 0, glow, st)
     _cpu('star filter', bool(st.star_filter) and float(st.star_intensity) > 0,
          star_filter, st)
-    _cpu('lens flare', bool(st.lens_flare) and float(st.flare_intensity) > 0,
-         lens_flare, st)
+    _cpu('lens flare', lens_flare_on(st), lens_flare, st)
     _cpu('lamp flares', bool(flare_sources), lamp_flares, st, flare_sources)
     # R251 C134: the optical printer's backlit mattes, summed on the
     # linear negative before the film stages. `gel` rides as a KEYWORD
@@ -1209,15 +1242,18 @@ def process(image, st, frame=0, seed=0, target_size=None, allow_resize=True,
     _cpu('interlace', str(st.interlace) != 'NONE', interlace, st, frame)
     if bool(st.crt):
         _gpu('crt', crt, st)
-    _cpu('lens distortion', abs(float(st.lens_distortion)) >= 1e-5
-         or abs(float(st.chromatic_aberration)) >= 1e-5, lens_distortion, st)
+    # R255 (second review): one stage, two dials, named by the one that
+    # is on -- Chromatic Aberration alone was handed back by the
+    # real-time road, in the panel, as 'lens distortion'
+    _lens = lens_stage(st)
+    _cpu(_lens or 'lens distortion', _lens is not None, lens_distortion, st)
     _cpu('jpeg', bool(st.jpeg_artifacts), jpeg_artifacts, st)
     if fr is not None:
         rgb = fr.finish()
         LAST_CHAIN.clear()
         LAST_CHAIN.update(resident=bool(fr.resident), stages=list(fr.stages),
                           readbacks=list(fr.readbacks), uploads=int(fr.uploads),
-                          gpu_stages=list(stages_gpu))
+                          gpu_stages=list(stages_gpu), cpu=list(fr.cpu))
         fr.release()
         if not getattr(st, '_viewport', False):
             _rb = '; '.join(f'{s} ({w})' for s, w in fr.readbacks)

@@ -978,8 +978,8 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
             w = int(getattr(region, 'width', 0) or 0) or 640
             h = int(getattr(region, 'height', 0) or 0) or 480
             settings = _viewport_settings(depsgraph.scene, w, h)
-            kind = _classify_updates(depsgraph) if vp.has_scene() \
-                else 'full'
+            kind = _classify_updates(depsgraph, vp.scene) \
+                if vp.has_scene() else 'full'
             # R254: what THIS viewport shows. H, Alt+H, the outliner's eye
             # on an object or on a collection, Local View and the
             # viewport's own object-type filter all report a bare Scene
@@ -995,6 +995,14 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
                                getattr(vp, '_visible_sig', None))
             if kind != 'full' and vis != getattr(vp, '_visible_sig', vis):
                 kind = 'full'
+            # R255 (review): hair is exported as ribbons turned to the
+            # scene camera. A camera that MOVED is in the update list;
+            # the active camera SWITCHED is a bare Scene update, which
+            # reads 'none' above -- the parked ribbons would keep facing
+            # the camera that was
+            if kind != 'full' and export.hair_eye_moved(vp.scene,
+                                                        depsgraph.scene):
+                kind = 'full'
             if kind == 'none':
                 # nothing renderable changed: keep the parked export.
                 # Blender fires view_update for EVERY depsgraph poke --
@@ -1004,7 +1012,22 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
                 # file) followed by a draft+refine cascade; the session
                 # read as 'incredibly laggy' while standing still.
                 # Settings edits still land (the cheap half), and a
-                # same-settings poke costs nothing at all
+                # same-settings poke costs nothing at all.
+                # R255 (review): the CLOCK lands too. A frame step that
+                # carries nothing the classifier counts -- a keyframed
+                # camera (no export since 1.93.0), or no keyframe at
+                # all -- left the parked export on the frame and the
+                # time of its last export, so everything timed froze in
+                # the viewport and rested at the wrong time
+                # (export.export_clock_into: a shallow copy, no mesh)
+                try:
+                    stepped = export.export_clock_into(vp.scene, depsgraph)
+                except Exception:                               # noqa: BLE001
+                    stepped = None
+                if stepped is not None:
+                    vp.set_scene(stepped, settings)
+                    self.tag_redraw()
+                    return
                 vp.set_settings(settings)
                 self.tag_redraw()
                 return
@@ -1093,8 +1116,7 @@ class HalcyonRenderEngine(bpy.types.RenderEngine):
             return
         try:
             tex = vp.texture(gpu)
-            with vp.lock:
-                _frect = vp.frame_rect
+            _frect = vp.blit_rect()
             if _frect is not None:
                 # camera-frame mode: the parked frame is the rect's own
                 # size -- clear the region to the placeholder colour
@@ -1210,14 +1232,30 @@ def _anim_eta_line(times, start, end, step, current, now=None):
             f'~{_fmt_span(left)} to go, done around {clock}')
 
 
-def _classify_updates(depsgraph):
+def _classify_updates(depsgraph, parked=None):
     """'none' | 'lights' | 'full' -- what this depsgraph poke invalidates.
 
     'lights' means every render-relevant update is a lamp: light data
     (colour, energy, spot angle -- arriving as the concrete subclass,
     SunLight et al) or a light OBJECT's transform. Those re-export
     through the cheap lights-only path; anything else that touches the
-    render re-exports fully, and pure UI churn not at all."""
+    render re-exports fully, and pure UI churn not at all.
+
+    R255: `parked` is the viewport's parked export, when the VIEWPORT
+    asks. A viewport frame is drawn from the view's own matrices
+    (_view_camera), never from the exported camera, so a camera that
+    moves or zooms changes nothing in that export -- and with Lock
+    Camera to View every step of an orbit moves the camera object: each
+    was a full re-export of every mesh for a picture whose scene had not
+    changed. With the parked export in hand, and none of its materials
+    holding a camera's frame (export._camera_bound: an Object Projection
+    node that picked one), a camera update is no update. What rides on
+    the camera -- a child, a lamp parented to it, an object that tracks
+    it -- reports its own update and is classified as before. Without
+    `parked` (the frame hold's handler, which a camera move DOES
+    retire) nothing changes."""
+    cam_free = parked is not None and \
+        getattr(parked, 'camera_bound', True) is False
     try:
         ups = list(getattr(depsgraph, 'updates', ()) or ())
     except Exception:                                           # noqa: BLE001
@@ -1251,6 +1289,10 @@ def _classify_updates(depsgraph):
             continue
         if tname == 'Object' and getattr(uid, 'type', '') == 'LIGHT':
             touched = True
+            continue
+        if cam_free and (tname == 'Camera' or (
+                tname == 'Object'
+                and getattr(uid, 'type', '') == 'CAMERA')):
             continue
         if tname == 'ShaderNodeTree' and lamp_trees and getattr(
                 getattr(uid, 'original', uid), 'session_uid',

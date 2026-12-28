@@ -246,7 +246,14 @@ def _ncc_fit(e8):
 class Texture:
     __slots__ = ('pixels', 'width', 'height', 'mips', 'name', 'colorspace', 'wrap',
                  'filter', 'quantized',
-                 'format', 'compress', 'sat', 'prep')  # R251: C074 / C024 / C088 / the prep tag (A12.13)
+                 'format', 'compress', 'sat', 'prep',  # R251: C074 / C024 / C088 / the prep tag (A12.13)
+                 # R255 (second review): a prepared texture can be held
+                 # WEAKLY (the punch-through memo ties its entries to the
+                 # textures its chains sampled and must not keep a
+                 # repainted one alive), and it remembers the exact
+                 # digest of its pixels (mathx.held_digest: the driver's
+                 # upload keys, taken once per texture, not per frame)
+                 '__weakref__', '_digest')
 
     def __init__(self, pixels, name='', colorspace='sRGB', wrap='REPEAT',
                  filt='NEAREST'):
@@ -270,6 +277,7 @@ class Texture:
         self.compress = 'NONE'
         self.sat = None
         self.prep = None
+        self._digest = None
 
     # ------------------------------------------------------------- authoring
     def to_linear(self):
