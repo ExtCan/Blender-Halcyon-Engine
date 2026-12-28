@@ -431,8 +431,61 @@ def write_images(outdir='.'):
     return 0
 
 
+#: the heartbeat's file, kept open for as long as the suite runs
+_HEARTBEAT = None
+
+
+def _heartbeat():
+    """R257 (CI): with HALCYON_SUITE_HEARTBEAT naming a file, a daemon
+    thread writes the Python stack of every other thread there, twenty
+    times a second, whenever it has changed.
+
+    A run that dies without a word leaves where it was: on pull request
+    5 the Windows / Python 3.11 job exited with code 1 inside the first
+    render of test_high_poly_shadow_maps_build_in_parallel_and_exact --
+    no failing check, no traceback, nothing from the fault handler --
+    and the last stack in this file is within a beat of that. It is a
+    Python thread on purpose: faulthandler.dump_traceback_later at this
+    rate reads other threads' frames without the interpreter lock and
+    brought the suite down by itself within seconds where it was tried.
+    Off unless the variable is set; the suite's own output and results
+    are untouched either way."""
+    global _HEARTBEAT
+    import os
+    path = os.environ.get('HALCYON_SUITE_HEARTBEAT')
+    if not path:
+        return
+    import threading
+    import traceback
+    fh = open(path, 'w', encoding='utf-8')
+    _HEARTBEAT = fh
+
+    def beat():
+        me = threading.get_ident()
+        last = None
+        while True:
+            time.sleep(0.05)
+            try:
+                stacks = []
+                for tid, frame in sorted(sys._current_frames().items()):
+                    if tid != me:
+                        stacks.append(f'thread {tid}:\n' + ''.join(
+                            traceback.format_stack(frame)[-12:]))
+                text = ''.join(stacks)
+                if text != last:
+                    last = text
+                    fh.write(f'--- {time.time():.3f}\n{text}')
+                    fh.flush()
+            except Exception:                                   # noqa: BLE001
+                pass
+
+    threading.Thread(target=beat, name='halcyon-suite-heartbeat',
+                     daemon=True).start()
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    _heartbeat()
     started = time.time()
     rc = run_tests()
     if '--images' in argv:
